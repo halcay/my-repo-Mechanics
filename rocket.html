@@ -1,0 +1,174 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#ffb38f}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#ffb38f55}
+.ticks i.hot{background:#ffb38f}
+.thr{position:fixed;z-index:6;left:20px;bottom:max(20px,env(safe-area-inset-bottom));width:92px;height:92px;border-radius:50%;border:1px solid #ffb38f88;background:#ffb38f12;color:#ffb38f;font:inherit;font-size:11px;letter-spacing:.15em;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none;transition:background .15s,box-shadow .15s}
+.thr.on{background:#ffb38f55;box-shadow:0 0 34px #ffb38faa;color:#fff}
+.hud{position:fixed;right:20px;top:max(18px,env(safe-area-inset-top));text-align:right;pointer-events:none;font-variant-numeric:tabular-nums;font-size:11px;letter-spacing:.12em;color:#8d8aa8;line-height:1.8}
+.hud b{display:block;font-size:24px;font-weight:200;color:#e9e7f5;letter-spacing:.04em}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.thr{bottom:124px;width:80px;height:80px}}
+</style></head><body>
+<button class="thr" id="thr">hold<br>to burn</button>
+<div class="hud"><b id="hv">0 m/s</b><span id="hh">0 m</span><br><span id="hs"></span></div>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="fr" type="range" min="0" max="60" step="1" value="10"><span id="fl">—</span></div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const G = 9.81;
+const SPLIT = { 1: [1], 2: [.75, .25], 3: [.62, .27, .11] };     // share of fuel and structure per stage
+const HGT = { 1: [1.2], 2: [.8, .5], 3: [.62, .42, .3] }, RAD = [.18, .14, .11];
+const W = world({
+  title: 'Rocket Equation', line: 'hold the button to burn, let go to coast · tap the rocket on the pad to change stages, in flight to drop one · slider sets the payload',
+  eq: '$$m\\frac{dv}{dt}=v_e\\,\\dot m_{\\text{out}}-mg$$$$\\Delta v=v_e\\ln\\frac{m_0}{m_f}-g\\,t_b$$$$\\Delta v_{\\text{staged}}=\\sum_i v_e\\ln\\frac{m_{0,i}}{m_{f,i}}$$',
+  notes: 'Tsiolkovsky (1903). Constant exhaust speed vₑ and burn rate while the button is held. Gravity loss g·t is why rockets burn hard and fast; coasting in between costs more. Doubling the fuel does not double Δv — the logarithm. Staging: the same total fuel and structure split into 2 or 3 stages; dropping an empty stage stops carrying its dead mass, so later burns start from a smaller m₀ and the Δv adds up to more. Fuel left in a dropped stage is lost. The check compares the simulated speed with Σ vₑ ln(m_before/m_after) − g·t over the flight so far. Scene height is compressed for display.',
+  params: { m0: { v: 100, min: 20, max: 400, label: 'rocket mass', unit: 'kg' }, frac: { v: .8, min: .1, max: .95, step: .01, label: 'fuel fraction' }, ve: { v: 300, min: 50, max: 1000, label: 'exhaust vₑ', unit: 'm/s' }, tb: { v: 6, min: 1, max: 20, step: .1, label: 'full burn time', unit: 's' }, pay: { v: 10, min: 0, max: 60, step: 1, label: 'payload', unit: 'kg' }, stages: { v: 1, min: 1, max: 3, step: 1, label: 'stages' }, g: { v: 1, min: 0, max: 1, step: 1, label: 'gravity on' } },
+  plots: [{ label: 'velocity: sim vs rocket equation', keys: ['v', 'v_eq'] }, { label: 'mass', keys: ['m'] }],
+  cam: [3, 3, 9], target: [0, 2.5, 0], integrator: 'rk4', dt: .001,
+  onParam: () => reset(), reset: () => reset(),
+});
+const { P } = W, SC = .004;   // metres → scene units (for height)
+const pad = new THREE.Mesh(new THREE.CylinderGeometry(.8, 1, .15, 32), W.mat(0x2a2a3c)); pad.position.y = .07; W.scene.add(pad);
+const rocket = new THREE.Group(); rocket.userData.tag = 'rocket'; W.scene.add(rocket);
+const hit = new THREE.Mesh(new THREE.CylinderGeometry(.45, .45, 2.4, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = 1.1; rocket.add(hit);
+let stages = [], cur = 0, nose;
+function build() {
+  rocket.children.slice().forEach(c => { if (c !== hit) rocket.remove(c); });
+  const n = P.stages, D = (1 - P.frac) * P.m0, F = P.frac * P.m0; let yb = 0;
+  stages = SPLIT[n].map((w, i) => {
+    const h = HGT[n][i], r = RAD[i], g = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(r * .92, r, h, 24), W.mat(i % 2 ? 0xd0d0e0 : 0xe9e7f5, { metalness: .5 })); body.position.y = h / 2; body.castShadow = true; g.add(body);
+    const fm = new THREE.Mesh(new THREE.CylinderGeometry(r * .94, r * 1.01, 1, 24), new THREE.MeshBasicMaterial({ color: 0x8fb8ff, transparent: true, opacity: .3 })); g.add(fm);
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.02, r * 1.02, .03, 24), W.mat(0x3a3a50)); ring.position.y = h; g.add(ring);
+    if (i === 0) for (let k = 0; k < 3; k++) { const fin = new THREE.Mesh(new THREE.BoxGeometry(.02, .3, .25), W.mat(0x8fb8ff)); fin.position.set(Math.cos(k * 2.1) * r, .15, Math.sin(k * 2.1) * r); fin.rotation.y = -k * 2.1; g.add(fin); }
+    else { const sk = new THREE.Mesh(new THREE.CylinderGeometry(r, RAD[i - 1] * .92, .1, 24), W.mat(0x55556a)); sk.position.y = .05; g.add(sk); }
+    g.position.y = yb; rocket.add(g);
+    const st = { dry: D * w, fuel: F * w, F0: F * w, g, fm, h, yb }; yb += h; return st;
+  });
+  const top = RAD[n - 1] * .92, nh = .25 + P.pay / 60 * .35;
+  nose = new THREE.Mesh(new THREE.ConeGeometry(top, nh, 24), W.mat(0xffb38f)); nose.position.y = yb + nh / 2; nose.castShadow = true; rocket.add(nose);
+  cur = 0;
+}
+// exhaust particles
+const NP = 1500, pp = new Float32Array(NP * 3), pv = new Float32Array(NP * 3), pl = new Float32Array(NP); let pi = 0;
+const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pp, 3));
+const parts = new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xffc080, size: .07, transparent: true, opacity: .8, blending: THREE.AdditiveBlending, depthWrite: false })); parts.frustumCulled = false; W.scene.add(parts);
+const debris = [];
+let y, mdot, maxH, flown, landed, airborne, dvEq, gLoss, tAir, throttle = false, autoT = 0;
+const massNow = () => P.pay + stages.slice(cur).reduce((s, st) => s + st.dry + st.fuel, 0);
+function reset() {
+  debris.forEach(d => W.scene.remove(d.obj)); debris.length = 0;
+  build(); mdot = P.m0 * P.frac / P.tb; y = [0, 0, massNow()];
+  maxH = 0; flown = false; landed = false; airborne = false; dvEq = 0; gLoss = 0; tAir = 0; W.t = 0; W.clear(); pp.fill(0); pl.fill(0);
+}
+reset();
+// ideal (gravity-free) Δv of a full burn for a given number of stages
+function dvIdeal(n) {
+  const D = (1 - P.frac) * P.m0, F = P.frac * P.m0; let m = P.pay + P.m0, dv = 0;
+  for (const w of SPLIT[n]) { dv += P.ve * Math.log(m / (m - F * w)); m -= (F + D) * w; }
+  return dv;
+}
+
+// ---------- sound (off by default): noise engine + thump on staging ----------
+let AC = null, soundOn = false, eg = null, lp = null;
+const snd = W.addBtn('♪', 'sound', () => {
+  if (!AC) {
+    AC = new AudioContext(); const len = AC.sampleRate * 2, b = AC.createBuffer(1, len, AC.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    const src = AC.createBufferSource(); src.buffer = b; src.loop = true; lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420;
+    eg = AC.createGain(); eg.gain.value = 0; src.connect(lp).connect(eg).connect(AC.destination); src.start();
+  }
+  soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; if (soundOn) AC.resume();
+});
+function thump() { if (!soundOn || !AC) return; const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(40, t + .3); g.gain.setValueAtTime(.4, t); g.gain.exponentialRampToValueAtTime(1e-4, t + .35); o.connect(g).connect(AC.destination); o.start(t); o.stop(t + .4); }
+
+// ---------- throttle (hold) ----------
+const thr = document.getElementById('thr');
+const setThr = on => { throttle = on; thr.classList.toggle('on', on); };
+const userThr = on => { autoThr = false; setThr(on); };
+thr.addEventListener('pointerdown', e => { thr.setPointerCapture(e.pointerId); if (landed) reset(); userThr(true); e.preventDefault(); });
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => thr.addEventListener(ev, () => userThr(false)));
+thr.addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat) { if (landed) reset(); userThr(true); e.preventDefault(); } });
+addEventListener('keyup', e => { if (e.code === 'Space') userThr(false); });
+
+// ---------- tap the rocket: stages on the pad, separation in flight ----------
+function dropStage() {
+  if (cur >= stages.length - 1) { W.toast('last stage — nothing to drop'); return; }
+  const st = stages[cur], lost = st.fuel, wp = st.g.getWorldPosition(new THREE.Vector3());
+  rocket.remove(st.g); st.g.position.copy(wp); W.scene.add(st.g);
+  debris.push({ obj: st.g, h: y[0], v: y[1], spin: (Math.random() - .5) * 2 });
+  y[2] -= st.dry + st.fuel; st.fuel = 0; cur++; thump();
+  W.toast(lost > .05 ? `stage dropped · ${lost.toFixed(1)} kg of fuel thrown away` : `stage ${cur} dropped · ${st.dry.toFixed(1)} kg less to push`);
+}
+let p0 = null;
+W.drag([rocket], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: (h, e) => { p0 = [e.clientX, e.clientY]; },
+  end: e => {
+    if (Math.hypot(e.clientX - p0[0], e.clientY - p0[1]) > 8) return;
+    if (!flown) { W.setParam('stages', P.stages % 3 + 1); reset(); W.toast(`${P.stages} stage${P.stages > 1 ? 's' : ''} · ideal Δv ${dvIdeal(P.stages).toFixed(0)} m/s (1 stage: ${dvIdeal(1).toFixed(0)})`); }
+    else if (!landed) dropStage();
+    else reset();
+  },
+});
+
+// ---------- payload slider ----------
+const sl = document.getElementById('fr'), fl = document.getElementById('fl'), ticks = document.getElementById('ticks');
+const tks = []; for (let m = 0; m <= 60; m += 10) { const i = document.createElement('i'); i.style.left = m / 60 * 100 + '%'; ticks.appendChild(i); tks.push([m, i]); }
+sl.oninput = () => { W.setParam('pay', +sl.value); reset(); };
+
+const f = (t, s) => { const on = burning, md = on ? mdot : 0, g = P.g ? G : 0;
+  let a = (md * P.ve) / s[2] - g; if (s[0] <= 0 && a < 0 && s[1] <= 0) a = 0; return [s[1], a, -md]; };
+let burning = false, idleT = 0, autoThr = false;
+const hv = document.getElementById('hv'), hh = document.getElementById('hh'), hs = document.getElementById('hs');
+W.run(dt => {
+  // idle: full burn, drop each stage as it empties, relaunch after landing
+  if (W.idle) {
+    if (!flown && (idleT += dt) > 3) { idleT = 0; setThr(true); autoThr = true; }
+    if (flown && !landed && stages[cur].fuel <= 1e-9 && cur < stages.length - 1 && (autoT += dt) > .4) { autoT = 0; dropStage(); }
+    if (landed && (idleT += dt) > 4) { idleT = 0; setThr(false); W.setParam('stages', 1 + Math.floor(Math.random() * 3)); reset(); }
+  } else { autoT = 0; if (autoThr) { autoThr = false; setThr(false); } }
+  const st = stages[cur];
+  burning = throttle && !landed && st.fuel > 1e-9;
+  if (burning) flown = true;
+  if (flown && !landed) W.substeps(dt, h => {
+    burning = throttle && st.fuel > 1e-9;
+    const g = P.g ? G : 0, liftable = y[0] > 0 || y[1] > 0 || (burning && mdot * P.ve > y[2] * g);
+    const m0 = y[2];
+    y = W.integrate(f, y, W.t, h);
+    const used = m0 - y[2]; st.fuel -= used;
+    if (st.fuel < 0) { y[2] -= st.fuel; st.fuel = 0; }
+    if (liftable) { airborne = true; dvEq += P.ve * Math.log(m0 / y[2]); gLoss += g * h; tAir += h; }
+    if (y[0] < 0) { y[0] = 0; if (y[1] < 0) { y[1] = 0; if (airborne) { landed = true; thump(); } } }
+  });
+  if (!(throttle && st.fuel > 1e-9)) burning = false;
+  maxH = Math.max(maxH, y[0]);
+  const hy = Math.min(y[0] * SC, 40);
+  rocket.position.y = .15 + hy - stages[cur].yb;
+  stages.forEach((s, i) => { if (i < cur) return; const k = s.fuel / s.F0; s.fm.scale.y = Math.max(.001, k * s.h * .9); s.fm.position.y = .03 + s.fm.scale.y / 2; });
+  // falling stages (metres, ballistic)
+  for (const d of debris) { if (d.h > 0) { d.v -= G * dt; d.h = Math.max(0, d.h + d.v * dt); d.obj.rotation.z += d.spin * dt; } d.obj.position.y = .15 + Math.min(d.h * SC, 40); d.obj.position.x = Math.min(3, d.obj.position.x + dt * .4); }
+  W.controls.target.y += (rocket.position.y + stages[cur].yb + 1 - W.controls.target.y) * .05; W.camera.position.y += (rocket.position.y + stages[cur].yb + 1.5 - W.camera.position.y) * .05;
+  for (let k = 0; k < (burning ? 14 : 0); k++) { const i = pi++ % NP; pp[i * 3] = (Math.random() - .5) * .15; pp[i * 3 + 1] = .15 + hy; pp[i * 3 + 2] = (Math.random() - .5) * .15; pv[i * 3] = (Math.random() - .5) * .6; pv[i * 3 + 1] = -P.ve * .012 * (.7 + Math.random() * .6); pv[i * 3 + 2] = (Math.random() - .5) * .6; pl[i] = 1; }
+  for (let i = 0; i < NP; i++) { if (pl[i] <= 0) continue; pl[i] -= dt * 1.2; pp[i * 3] += pv[i * 3] * dt; pp[i * 3 + 1] = Math.max(.1, pp[i * 3 + 1] + pv[i * 3 + 1] * dt); pp[i * 3 + 2] += pv[i * 3 + 2] * dt; if (pp[i * 3 + 1] <= .1) { pv[i * 3] *= 1.05; pv[i * 3 + 2] *= 1.05; } if (pl[i] <= 0) pp[i * 3 + 1] = -100; }
+  pg.attributes.position.needsUpdate = true;
+  if (eg) { eg.gain.setTargetAtTime(soundOn && burning ? .3 : 0, AC.currentTime, .04); lp.frequency.setTargetAtTime(300 + Math.min(900, Math.abs(y[1]) * .8), AC.currentTime, .1); }
+  // HUD + slider
+  const fuelLeft = stages.slice(cur).reduce((s, x) => s + x.fuel, 0);
+  hv.textContent = `${y[1].toFixed(0)} m/s`; hh.textContent = `${y[0].toFixed(0)} m · max ${maxH.toFixed(0)} m`;
+  hs.textContent = `stage ${cur + 1}/${stages.length} · fuel ${fuelLeft.toFixed(1)} kg${stages[cur].fuel <= 1e-9 && cur < stages.length - 1 ? ' · empty: tap rocket' : ''}`;
+  if (document.activeElement !== sl) sl.value = P.pay;
+  tks.forEach(([m, i]) => i.classList.toggle('hot', m === P.pay));
+  fl.textContent = `payload ${P.pay} kg · ideal Δv ${dvIdeal(P.stages).toFixed(0)} m/s`;
+  const vEq = dvEq - gLoss;
+  W.record({ t: W.t, v: y[1], v_eq: airborne && !landed ? vEq : y[1], m: y[2] });
+  const g = P.g ? G : 0, m0 = P.pay + P.m0, twr = mdot * P.ve / (m0 * (g || 1));
+  W.check(`ideal Δv (full burn, no gravity): ${[1, 2, 3].map(n => `${n} stage${n > 1 ? 's' : ' '} ${dvIdeal(n).toFixed(1)}`).join(' · ')} m/s\n  with gravity, one continuous burn: ${(dvIdeal(P.stages) - g * P.tb).toFixed(1)} m/s\nflight: v sim ${y[1].toFixed(3)} · Σvₑ ln(m_a/m_b) − g t = ${airborne ? (landed ? 'landed' : vEq.toFixed(3)) : '…'} m/s\nburn so far ${(dvEq).toFixed(1)} m/s, gravity loss ${gLoss.toFixed(1)} m/s, max height ${maxH.toFixed(1)} m${P.g ? `\nthrust/weight at lift-off ${twr.toFixed(2)}${twr < 1 ? ' — will not lift off until lighter' : ''}` : ''}`);
+});
+</script></body></html>

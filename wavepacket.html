@@ -1,0 +1,134 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#ffb38f}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.fbar canvas{width:100%;height:46px}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><canvas id="dc"></canvas><input id="kr" type="range" min="0.1" max="3" step="0.01" value="1.2"><span id="kl">—</span></div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const N = 360, SPAN = 12, K = 400;   // K = k/m in s⁻²
+const W = world({
+  title: 'Wave Packets', line: 'swipe along the chain to throw a packet — longer swipe, wider packet; faster swipe, faster packet · tap to drop one · slide κ',
+  eq: '$$\\ddot u_j=\\tfrac{k}{m}(u_{j+1}-2u_j+u_{j-1})$$$$\\omega(\\kappa)=2\\sqrt{k/m}\\,\\big|\\sin\\tfrac{\\kappa}{2}\\big|$$$$v_p=\\frac{\\omega}{\\kappa},\\qquad v_g=\\frac{d\\omega}{d\\kappa}=\\sqrt{k/m}\\cos\\tfrac{\\kappa}{2}$$',
+  notes: 'Gaussian packets on a discrete mass–spring lattice (dispersive, linear — packets pass through each other). Speeds are in sites per second. A swipe sets centre, direction, width σ ≈ swipe length / 3 and κ from swipe speed (faster → smaller κ → larger v_g). Orange rings: theory group positions. Blue ring: a crest moving at the phase velocity. The check fits the energy centroid’s velocity while a single packet is on the chain and away from the walls; with several packets the centroid is not one group velocity, so the fit pauses. Bottom curve: ω(κ), chord slope = v_p, tangent slope = v_g.',
+  params: { kap: { v: 1.2, min: .1, max: 3, step: .01, label: 'κ (rad/site)' }, sig: { v: 14, min: 5, max: 40, step: 1, label: 'width σ', unit: 'sites' } },
+  plots: [{ label: 'energy centroid (sites)', keys: ['xc', 'xg'] }],
+  cam: [0, 2, 9], target: [0, 1.4, 0], dt: .002,
+  onParam: () => { syncBar(); launch(); }, reset: () => launch(),
+});
+const { P } = W, Y0 = 1.4, dx = SPAN / N, X = j => -SPAN / 2 + j * dx;
+const beads = new THREE.InstancedMesh(new THREE.SphereGeometry(.022, 8, 6), W.mat(0xe9e7f5, { emissive: 0x222233 }), N); W.scene.add(beads);
+const lg = new THREE.BufferGeometry(), lp = new Float32Array(N * 3); lg.setAttribute('position', new THREE.BufferAttribute(lp, 3));
+const line = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: 0x8fb8ff, transparent: true, opacity: .6 })); line.frustumCulled = false; W.scene.add(line);
+const ring = c => { const m = new THREE.Mesh(new THREE.TorusGeometry(.12, .012, 8, 32), new THREE.MeshBasicMaterial({ color: c })); W.scene.add(m); return m; };
+const gRings = [0, 1, 2, 3].map(() => ring(0xffb38f)), pRing = ring(0x8fb8ff);
+// swipe guide
+const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+const sline = new THREE.Line(sg, new THREE.LineBasicMaterial({ color: 0xffb38f, transparent: true, opacity: .7 })); sline.visible = false; sline.frustumCulled = false; W.scene.add(sline);
+let u = new Float64Array(N), v = new Float64Array(N), packets = [], xs = [], vFit = NaN;
+const omega = k => 2 * Math.sqrt(K) * Math.abs(Math.sin(k / 2)), vgOf = k => Math.sqrt(K) * Math.cos(k / 2);
+function add(j0, kap, sig, dir) {   // superpose a packet travelling in direction dir (±1)
+  const w = omega(kap);
+  for (let j = 1; j < N - 1; j++) { const e = .35 * Math.exp(-((j - j0) ** 2) / (2 * sig ** 2)); u[j] += e * Math.cos(kap * (j - j0)); v[j] += dir * e * w * Math.sin(kap * (j - j0)); }
+  packets.push({ j0, kap, sig, dir, t0: W.t }); if (packets.length > 4) packets.shift();
+  xs = []; vFit = NaN; blip(kap);
+}
+function clearChain() { u = new Float64Array(N); v = new Float64Array(N); packets = []; xs = []; vFit = NaN; W.t = 0; W.clear(); }
+function launch() { clearChain(); add(N * .22, P.kap, P.sig, 1); }
+function collide() { clearChain(); add(N * .18, P.kap, P.sig, 1); add(N * .82, P.kap, P.sig, -1); }
+W.addBtn('▶', 'launch again', launch);
+W.addBtn('⇄', 'two packets from opposite ends', collide);
+W.addBtn('clear', 'calm the chain', clearChain);
+
+// ---------- bottom κ bar with a small dispersion curve ----------
+const sl = document.getElementById('kr'), kl = document.getElementById('kl'), dc = document.getElementById('dc');
+function syncBar() {
+  sl.value = P.kap; const vg = vgOf(P.kap), vp = omega(P.kap) / P.kap;
+  kl.textContent = `κ ${P.kap.toFixed(2)} · v_phase ${vp.toFixed(1)} · v_group ${vg.toFixed(1)} sites/s`;
+  const r = devicePixelRatio, w = dc.width = dc.clientWidth * r, h = dc.height = dc.clientHeight * r, g = dc.getContext('2d');
+  const KX = k => (k - .1) / 2.9 * w, WY = om => h - 3 * r - om / (2 * Math.sqrt(K)) * (h - 8 * r);
+  g.clearRect(0, 0, w, h); g.lineWidth = 1.3 * r; g.strokeStyle = '#8d8aa8'; g.beginPath();
+  for (let i = 0; i <= 80; i++) { const k = .1 + 2.9 * i / 80; i ? g.lineTo(KX(k), WY(omega(k))) : g.moveTo(KX(k), WY(omega(k))); } g.stroke();
+  const k0 = P.kap, w0 = omega(k0);
+  g.strokeStyle = '#8fb8ff'; g.beginPath(); g.moveTo(KX(0.1), WY(vp * .1)); g.lineTo(KX(k0), WY(w0)); g.stroke();           // chord from origin: v_p
+  g.strokeStyle = '#ffb38f'; g.beginPath(); g.moveTo(KX(k0 - .5), WY(w0 - vg * .5)); g.lineTo(KX(Math.min(3, k0 + .5)), WY(w0 + vg * (Math.min(3, k0 + .5) - k0))); g.stroke();   // tangent: v_g
+  g.fillStyle = '#e9e7f5'; g.beginPath(); g.arc(KX(k0), WY(w0), 3 * r, 0, 7); g.fill();
+}
+sl.oninput = () => { W.P.kap = +sl.value; W.setParam('kap', +sl.value); syncBar(); };
+sl.onchange = () => launch();
+addEventListener('resize', syncBar); syncBar();
+
+// ---------- pointer: swipe = throw a packet, tap = drop one ----------
+const hitPlane = new THREE.Mesh(new THREE.PlaneGeometry(SPAN, 1.6), new THREE.MeshBasicMaterial({ visible: false })); hitPlane.position.y = Y0; W.scene.add(hitPlane);
+const site = x => Math.max(2, Math.min(N - 3, (x + SPAN / 2) / dx));
+let sw = null;
+W.drag([hitPlane], {
+  start: h => { sw = { a: site(h.point.x), b: site(h.point.x), pts: [[performance.now(), site(h.point.x)]] }; },
+  move: p => { if (!sw) return; sw.b = site(p.x); sw.pts.push([performance.now(), sw.b]); if (sw.pts.length > 30) sw.pts.shift();
+    const a = sg.attributes.position.array; a.set([X(sw.a), Y0 + .5, 0, X(sw.b), Y0 + .5, 0]); sg.attributes.position.needsUpdate = true; sline.visible = Math.abs(sw.b - sw.a) > 4; },
+  end: () => {
+    if (!sw) return; sline.visible = false;
+    const len = Math.abs(sw.b - sw.a);
+    if (len < 4) {   // tap: drop a packet with the current κ, heading toward the far wall
+      add(sw.a, P.kap, P.sig, sw.a < N / 2 ? 1 : -1);
+    } else {
+      const now = performance.now(), rec = sw.pts.filter(q => now - q[0] < 160), q0 = rec[0] || sw.pts[0], q1 = sw.pts.at(-1);
+      const speed = Math.abs(q1[1] - q0[1]) / Math.max(.016, (q1[0] - q0[0]) / 1000);   // sites per second
+      const kap = +Math.max(.15, Math.min(2.9, 2.9 - 2.75 * Math.min(1, speed / 500))).toFixed(2), sig = Math.round(Math.max(5, Math.min(40, len / 3)));
+      W.setParam('kap', kap); W.setParam('sig', sig); syncBar();
+      add((sw.a + sw.b) / 2, kap, sig, Math.sign(sw.b - sw.a));
+    }
+    sw = null;
+  },
+});
+
+// ---------- sound: a short blip whose pitch follows ω(κ) ----------
+let ctx, soundOn = false;
+const snd = W.addBtn('♪', 'blip at launch (pitch ∝ ω)', () => { if (!ctx) ctx = new AudioContext(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+snd.style.opacity = .6;
+function blip(kap) { if (!soundOn || !ctx) return; const t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+  o.frequency.value = 120 + omega(kap) * 18; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.08, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .5);
+  o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + .55); }
+
+launch();
+const m4 = new THREE.Matrix4();
+let idleT = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 18) { idleT = 0; W.setParam('kap', +(.3 + Math.random() * 2.5).toFixed(2)); W.setParam('sig', 6 + Math.floor(Math.random() * 25)); syncBar(); Math.random() < .4 ? collide() : launch(); }
+  W.substeps(dt, h => {   // velocity Verlet, fixed ends
+    const a = j => K * ((u[j + 1] ?? 0) - 2 * u[j] + (u[j - 1] ?? 0));
+    for (let j = 1; j < N - 1; j++) v[j] += h / 2 * a(j);
+    for (let j = 1; j < N - 1; j++) u[j] += h * v[j];
+    for (let j = 1; j < N - 1; j++) v[j] += h / 2 * a(j);
+  });
+  let E = 0, Ex = 0;
+  for (let j = 0; j < N; j++) {
+    const e = .5 * v[j] ** 2 + (j < N - 1 ? .5 * K * (u[j + 1] - u[j]) ** 2 : 0); E += e; Ex += e * j;
+    m4.makeTranslation(X(j), Y0 + u[j], 0); beads.setMatrixAt(j, m4); lp[j * 3] = X(j); lp[j * 3 + 1] = Y0 + u[j];
+  }
+  beads.instanceMatrix.needsUpdate = true; lg.attributes.position.needsUpdate = true;
+  const xc = Ex / (E || 1);
+  gRings.forEach((r, i) => { const pk = packets[i]; r.visible = false; if (!pk) return;
+    const xg = pk.j0 + pk.dir * vgOf(pk.kap) * (W.t - pk.t0); pk.xg = xg;
+    r.visible = xg > 2 * pk.sig && xg < N - 2 * pk.sig; r.position.set(X(Math.max(0, Math.min(N - 1, xg))), Y0, 0); });
+  const pk = packets.length === 1 ? packets[0] : null;
+  pRing.visible = false;
+  if (pk) {
+    const vg = vgOf(pk.kap), vp = omega(pk.kap) / pk.kap, lam = 2 * Math.PI / pk.kap, te = W.t - pk.t0, off = (((vp - vg) * te) % lam + lam) % lam;   // a crest, kept inside the packet
+    pRing.position.set(X(Math.max(0, Math.min(N - 1, pk.xg + pk.dir * (off - (off > lam / 2 ? lam : 0))))), Y0 + .45, 0); pRing.visible = gRings[0].visible;
+    const clear = pk.dir > 0 ? xc < N - 3 * pk.sig : xc > 3 * pk.sig;
+    if (clear && te > .3) xs.push([W.t, xc]);
+    if (xs.length > 10) { let n = xs.length, st = 0, sx = 0, stt = 0, stx = 0; for (const [t, x] of xs) { st += t; sx += x; stt += t * t; stx += t * x; } vFit = (n * stx - st * sx) / (n * stt - st * st); }
+  }
+  W.record({ t: W.t, xc, xg: pk ? pk.xg : xc });
+  if (pk) { const vg = pk.dir * vgOf(pk.kap), vp = omega(pk.kap) / pk.kap;
+    W.check(`one packet, κ ${pk.kap.toFixed(2)}, σ ${pk.sig}, heading ${pk.dir > 0 ? 'right' : 'left'}\nv_phase  = ${vp.toFixed(2)} sites/s\nv_group  = ${vg.toFixed(2)} sites/s (theory)\nmeasured = ${isNaN(vFit) ? '…' : vFit.toFixed(2)} sites/s${isNaN(vFit) ? '' : `  (${((vFit - vg) / vg * 100).toFixed(2)} %)`}`);
+  } else W.check(packets.length ? `${packets.length} packets superposed — centroid fit paused\n${packets.map(q => `κ ${q.kap.toFixed(2)}: v_g ${(q.dir * vgOf(q.kap)).toFixed(2)} sites/s`).join('\n')}\nE total = ${E.toFixed(3)} (conserved, linear chain)` : 'chain at rest — swipe or tap to launch');
+});
+</script></body></html>

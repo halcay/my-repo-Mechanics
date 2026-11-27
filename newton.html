@@ -1,0 +1,128 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#a8f0b0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#a8f0b055}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="fr" type="range" min="0.2" max="10" step="0.1" value="2"><span id="fl">—</span></div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const W = world({
+  title: 'Newton’s Laws', line: 'flick a cart · tap it to stack weight · tap the spring to let it go · hold push',
+  eq: '$$\\text{I}\\quad F=0\\Rightarrow v=\\text{const}$$$$\\text{II}\\quad F=ma$$$$\\text{III}\\quad F_{12}=-F_{21}\\;\\Rightarrow\\; m_1v_1+m_2v_2=\\text{const}$$',
+  notes: 'Frictionless track. “push” (or space) applies a constant force F to the blue cart while held. “release” or tapping the spring lets the compressed spring between the carts expand; the carts also bounce off each other through that spring (elastic, so momentum and kinetic energy are both conserved across a bounce). A cart held by hand is moved kinematically and released with the pointer velocity. Tapping a cart adds a 0.5 kg block (wraps after 5 kg). Track ends are soft stops (they exert force, so momentum is only conserved between wall and hand contacts).',
+  params: { m1: { v: 1, min: .5, max: 5, step: .5, label: 'm blue', unit: 'kg' }, m2: { v: 2, min: .5, max: 5, step: .5, label: 'm orange', unit: 'kg' }, F: { v: 2, min: .2, max: 10, label: 'push F', unit: 'N' } },
+  plots: [{ label: 'velocities', keys: ['v1', 'v2'] }, { label: 'total momentum', keys: ['p'] }],
+  cam: [0, 3, 8], target: [0, .5, 0], dt: .0005, reset: () => reset(),
+  onParam: k => { if (k === 'F') syncBar(); stacks(); },
+});
+const { P } = W, HALF = 5, K = 60, L0 = .9;
+const track = new THREE.Mesh(new THREE.BoxGeometry(2 * HALF + .6, .06, .5), W.mat(0x2a2a3c)); track.position.y = .2; W.scene.add(track);
+const cart = c => { const g = new THREE.Group(); const b = new THREE.Mesh(new THREE.BoxGeometry(.6, .3, .4), W.mat(c)); b.castShadow = true; b.position.y = .4; g.add(b);
+  for (const x of [-.2, .2]) { const w = new THREE.Mesh(new THREE.CylinderGeometry(.07, .07, .44, 16), W.mat(0x222230)); w.rotation.x = Math.PI / 2; w.position.set(x, .27, 0); g.add(w); }
+  const hit = new THREE.Mesh(new THREE.BoxGeometry(.7, 1.6, .6), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = .8; g.add(hit); g.userData.hit = hit;
+  g.userData.blocks = Array.from({ length: 9 }, (_, i) => { const m = new THREE.Mesh(new THREE.BoxGeometry(.34, .1, .3), W.mat(0xb8b8cc, { metalness: .6 })); m.position.set(0, .6 + i * .11, 0); m.castShadow = true; m.visible = false; g.add(m); return m; });
+  W.scene.add(g); return g; };
+const c1 = cart(0x8fb8ff), c2 = cart(0xffb38f), sp = W.spring(0xc8c8e0, 8, .08);
+const spHit = new THREE.Mesh(new THREE.BoxGeometry(1, .6, .9), new THREE.MeshBasicMaterial({ visible: false })); W.scene.add(spHit);   // deeper than the cart boxes so it wins the pick between them
+const latch = new THREE.Mesh(new THREE.BoxGeometry(.04, .2, .3), W.mat(0xa8f0b0, { emissive: 0x224422 })); W.scene.add(latch);
+const arrow = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 1, 0xa8f0b0, .15, .1); W.scene.add(arrow);
+// blocks: a cart of mass m carries round(m/0.5) − 1 blocks on the 0.5 kg chassis
+function stacks() { [[c1, P.m1], [c2, P.m2]].forEach(([c, m]) => c.userData.blocks.forEach((b, i) => b.visible = i < Math.round(m / .5) - 1)); }
+stacks();
+let x1, x2, v1, v2, latched, pushing = false, aSamples = [], fromRest = false, held = 0, hx = 0, hv = 0;
+let coll = null, lastColl = null;   // spring contact bookkeeping
+function reset() { x1 = -.3; x2 = .3; v1 = v2 = 0; latched = true; W.t = 0; aSamples = []; fromRest = false; coll = lastColl = null; W.clear(); }
+reset();
+const release = () => { if (!latched) return; latched = false; fromRest = v1 === 0 && v2 === 0 && !held; coll = { skip: true, p: 0, ke: 0 }; };   // spring release adds stored energy: not a bounce
+const pb = W.addBtn('push', 'hold to push the blue cart', () => {});
+pb.onpointerdown = () => { pushing = true; aSamples = []; }; pb.onpointerup = pb.onpointerleave = () => { pushing = false; };
+addEventListener('keydown', e => { if (e.code === 'Space') { pushing = true; } }); addEventListener('keyup', e => { if (e.code === 'Space') pushing = false; });
+W.addBtn('release', 'release the spring', release);
+
+// ---------- push force bar ----------
+const sl = document.getElementById('fr'), fl = document.getElementById('fl'), ticks = document.getElementById('ticks');
+[1, 2, 5, 10].forEach(v => { const i = document.createElement('i'); i.style.left = ((v - .2) / 9.8 * 100) + '%'; ticks.appendChild(i); });
+function syncBar() { sl.value = P.F; fl.textContent = `push ${P.F.toFixed(1)} N`; }
+sl.oninput = () => { let v = +sl.value; for (const s of [1, 2, 5, 10]) if (Math.abs(v - s) < .15) v = s; W.setParam('F', v); syncBar(); };
+syncBar();
+
+// ---------- pointer: flick carts, tap = add weight, tap spring = release ----------
+let press = null, samples = [];
+W.drag(() => [c1.userData.hit, c2.userData.hit, spHit], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: (h, e) => {
+    const o = h.object;
+    press = { o: o === spHit ? 's' : o === c1.userData.hit ? 1 : 2, x0: h.point.x, moved: false, off: 0 };
+    if (press.o !== 's') press.off = (press.o === 1 ? x1 : x2) - h.point.x;
+    samples = [[performance.now(), h.point.x]];
+  },
+  move: p => {
+    if (!press || press.o === 's') return;
+    if (!press.moved && Math.abs(p.x - press.x0) < .05) return;
+    press.moved = true; held = press.o; hx = p.x + press.off; samples.push([performance.now(), p.x]); if (samples.length > 20) samples.shift();
+  },
+  end: () => {
+    if (!press) return;
+    if (press.o === 's') release();
+    else if (!press.moved) { const k = press.o === 1 ? 'm1' : 'm2'; W.setParam(k, P[k] >= 5 ? .5 : P[k] + .5); stacks(); }
+    else { const now = performance.now(), rec = samples.filter(q => now - q[0] < 90), a = rec[0] || samples[0], b = samples.at(-1);
+      const v = Math.max(-5, Math.min(5,(b[1] - a[1]) / Math.max(.016, (b[0] - a[0]) / 1000)));
+      if (held === 1) v1 = v; else v2 = v; if (latched) { v1 = v2 = v; } fromRest = false; }
+    held = 0; press = null;
+  },
+});
+
+let wallHit = false, handHit = false, idleT = 0, idleN = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 10) { idleT = 0; reset();
+    if (idleN++ % 2) setTimeout(() => release(), 800);
+    else { latched = false; x1 = -3; x2 = 2; v1 = 1.5; v2 = -.8; } }   // or two carts thrown at each other
+  wallHit = false; handHit = !!held;
+  const hold = held, tx = hx, n = Math.max(1, Math.round(dt / W.dt)); let k = 0;
+  // hand-held cart: move kinematically toward the pointer over this frame
+  const hx0 = hold === 1 ? x1 : hold === 2 ? x2 : 0;
+  W.substeps(dt, h => {
+    k++;
+    const wall = x => x > HALF ? -2000 * (x - HALF) : x < -HALF ? -2000 * (x + HALF) : 0;
+    const w1 = wall(x1), w2 = wall(x2); if (w1 || w2) { wallHit = true; fromRest = false; }
+    if (hold) { const xn = hx0 + (Math.max(-HALF, Math.min(HALF, tx)) - hx0) * k / n, xp = hold === 1 ? x1 : x2, vh = (xn - xp) / h;
+      if (latched) { x1 = hold === 1 ? xn : xn - .6; x2 = x1 + .6; v1 = v2 = vh; return; }
+      if (hold === 1) { x1 = xn; v1 = vh; } else { x2 = xn; v2 = vh; } }
+    if (latched) {   // spring held compressed: the two carts move as one body
+      const f = (pushing ? P.F : 0) + w1 + w2 - 2 * v1 * (w1 || w2 ? 1 : 0), a = f / (P.m1 + P.m2);
+      v1 = v2 = v1 + a * h; x1 += v1 * h; x2 += v2 * h;
+      if (pushing && !w1 && !w2) aSamples.push(a);
+      return;
+    }
+    const d = x2 - x1, fs = K * Math.max(0, L0 - d);   // spring pushes apart when compressed
+    let f1 = -fs + (pushing ? P.F : 0) + w1 - 2 * v1 * (w1 ? 1 : 0), f2 = fs + w2 - 2 * v2 * (w2 ? 1 : 0);
+    if (hold !== 1) { v1 += f1 / P.m1 * h; x1 += v1 * h; }
+    if (hold !== 2) { v2 += f2 / P.m2 * h; x2 += v2 * h; }
+    if (pushing && !fs && !w1 && !hold) aSamples.push(f1 / P.m1);
+    // bounce bookkeeping: momentum and kinetic energy before vs after a spring contact
+    const p = P.m1 * v1 + P.m2 * v2, ke = .5 * P.m1 * v1 * v1 + .5 * P.m2 * v2 * v2;
+    if (fs > 0 && !coll) coll = { p, ke, dirty: false };
+    if (coll && (w1 || w2 || hold || pushing)) coll.dirty = true;
+    if (coll && fs === 0) { if (!coll.skip) lastColl = { ...coll, p2: p, ke2: ke }; coll = null; }
+  });
+  c1.position.x = x1; c2.position.x = x2;
+  sp.set(new THREE.Vector3(x1 + .3, .4, 0), new THREE.Vector3(x2 - .3, .4, 0)); sp.visible = x2 - x1 < L0 + .6;
+  spHit.position.set((x1 + x2) / 2, .4, 0); spHit.scale.x = Math.max(.25, x2 - x1 - .6); if (x2 - x1 > L0 + .6) spHit.position.y = -10;   // (picking ignores .visible)
+  latch.visible = latched; latch.position.set((x1 + x2) / 2, .58, 0);
+  arrow.visible = pushing; arrow.position.set(x1 - .3 - P.F * .12, .4, 0); arrow.setLength(P.F * .12 + .01, .15, .1);
+  const p = P.m1 * v1 + P.m2 * v2;
+  W.record({ t: W.t, v1, v2, p });
+  const am = aSamples.length ? aSamples.reduce((a, b) => a + b, 0) / aSamples.length : NaN;
+  const lc = lastColl, rel = lc ? Math.abs(lc.p2 - lc.p) / Math.max(1e-6, Math.abs(lc.p) + Math.sqrt(2 * (P.m1 + P.m2) * lc.ke)) : 0;
+  W.check(`a = F/${latched ? '(m₁+m₂)' : 'm₁'} = ${(P.F / (latched ? P.m1 + P.m2 : P.m1)).toFixed(3)} m/s²\nmeasured  ${isNaN(am) ? '… (hold push)' : am.toFixed(3) + ' m/s²'}\np = m₁v₁+m₂v₂ = ${p.toFixed(4)} kg·m/s${handHit ? '  (hand contact)' : wallHit ? '  (wall contact)' : ''}\n` +
+    (fromRest ? `v₁/v₂ after release = −m₂/m₁ = ${(-P.m2 / P.m1).toFixed(3)}${v2 ? `, measured ${(v1 / v2).toFixed(3)}` : ''}\n` : '') +
+    (lc ? `last bounce: p ${lc.p.toFixed(3)} → ${lc.p2.toFixed(3)}, KE ${lc.ke.toFixed(3)} → ${lc.ke2.toFixed(3)} J${lc.dirty ? '  (external force during contact)' : `  (Δp ${(rel * 100).toFixed(2)} %)`}` : 'flick the carts together to test a bounce'));
+});
+</script></body></html>

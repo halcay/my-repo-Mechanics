@@ -1,0 +1,138 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#8fb8ff}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:14px}
+.ticks i{position:absolute;top:6px;width:1px;height:8px;background:#8fb8ff55}
+.ticks i.hot{background:#8fb8ff}
+.ticks b{position:absolute;top:-4px;font-size:9px;font-weight:400;color:#8d8aa8;transform:translateX(-50%)}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="tr" type="range" min="0" max="1000" value="400"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift } from './mech-core.js';
+
+const N = 240, LEN = 6, MU = .01;   // MU: linear density (kg/m), so T = μc²
+const W = world({
+  title: 'Standing Waves', line: 'grab the left end and shake it · tap the string to rest a finger · drag the string to pluck · slide the tension',
+  eq: '$$\\frac{\\partial^2 y}{\\partial t^2}=c^2\\frac{\\partial^2 y}{\\partial x^2}-\\gamma\\frac{\\partial y}{\\partial t},\\quad c=\\sqrt{T/\\mu}$$$$f_n=\\frac{n\\,c}{2L}$$',
+  notes: 'Leapfrog finite differences (second order in space and time). Left end is driven (or moved by hand), right end fixed. A light finger is a strong local damper at one site: modes with a node there pass, others are killed — so a finger at L/k leaves only harmonics n that are multiples of k. Tension ticks mark T at which the current drive frequency is the n-th harmonic, T = μ(2Lf/n)². With γ = 0, no finger and no drive the discrete energy is conserved.',
+  params: { f: { v: .5, min: .1, max: 3, step: .005, label: 'drive f', unit: 'Hz' }, c: { v: 3, min: 1, max: 6, label: 'wave speed c', unit: 'm/s' }, A: { v: .03, min: 0, max: .06, step: .001, label: 'drive amp', unit: 'm' }, g: { v: .06, min: 0, max: 1, step: .01, label: 'damping γ', unit: 's⁻¹' } },
+  plots: [{ label: 'y at ¼ L and ½ L', keys: ['yq', 'yh'] }, { label: 'energy', keys: ['E'] }],
+  cam: [0, 2.4, 8], target: [0, 1.6, 0], reset: () => reset(),
+  onParam: k => { if (k === 'f' || k === 'c') syncBar(); },
+});
+const { P } = W, Y0 = 1.6, dx = LEN / N;
+const X = i => -LEN / 2 + i * dx;
+const geo = new THREE.BufferGeometry(), pos = new Float32Array((N + 1) * 3); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xe9e7f5 })); line.frustumCulled = false; W.scene.add(line);
+const beads = new THREE.InstancedMesh(new THREE.SphereGeometry(.03, 8, 6), W.mat(0x8fb8ff, { emissive: 0x112244 }), N + 1); W.scene.add(beads);
+const ends = [0, N].map(i => { const m = new THREE.Mesh(new THREE.BoxGeometry(.12, .9, .3), W.mat(0x3a3a50)); m.position.set(X(i), Y0, 0); W.scene.add(m); return m; });
+const handle = new THREE.Mesh(new THREE.SphereGeometry(.11, 20, 14), W.mat(0x8fb8ff, { emissive: 0x16325a })); handle.position.set(X(0) - .12, Y0, 0); W.scene.add(handle);
+const endHit = new THREE.Mesh(new THREE.BoxGeometry(.6, 2.4, .6), new THREE.MeshBasicMaterial({ visible: false })); endHit.position.set(X(0) - .1, Y0, 0); W.scene.add(endHit);
+const nodeMarks = [];   // theoretical node positions for the nearest harmonic
+for (let k = 0; k < 12; k++) { const m = new THREE.Mesh(new THREE.RingGeometry(.05, .07, 20), new THREE.MeshBasicMaterial({ color: 0xffb38f, transparent: true, opacity: .5 })); m.visible = false; W.scene.add(m); nodeMarks.push(m); }
+const fingerMesh = new THREE.Mesh(new THREE.CapsuleGeometry(.06, .4, 6, 12), W.mat(0xe8c4b0, { metalness: 0, roughness: .8 })); fingerMesh.visible = false; fingerMesh.castShadow = true; W.scene.add(fingerMesh);
+let y, yo, driveOn = true, drag = false, hand = null, endY = null, finger = -1;
+function reset() { y = new Float64Array(N + 1); yo = new Float64Array(N + 1); W.t = 0; W.clear(); }
+reset();
+const db = W.addBtn('drive', 'toggle drive', () => { driveOn = !driveOn; db.style.opacity = driveOn ? 1 : .5; });
+W.addBtn('lift', 'lift the finger', () => setFinger(-1));
+function setFinger(j) { finger = j; fingerMesh.visible = j > 0; if (j > 0) fingerMesh.position.set(X(j), Y0 + .3, 0); }
+
+// ---------- tension bar: ticks at T where the drive is a harmonic ----------
+const CMIN = 1, CMAX = 6, T = c => MU * c * c, TMIN = T(CMIN), TMAX = T(CMAX);
+const sl = document.getElementById('tr'), tl = document.getElementById('tl'), ticks = document.getElementById('ticks');
+const toC = v => Math.sqrt((TMIN + (TMAX - TMIN) * v / 1000) / MU), toV = c => (T(c) - TMIN) / (TMAX - TMIN) * 1000;
+let harmC = [], glide = null;
+function syncBar() {
+  sl.value = toV(P.c); ticks.innerHTML = ''; harmC = [];
+  for (let n = 1; n <= 14; n++) { const c = 2 * LEN * P.f / n; if (c < CMIN || c > CMAX) continue; harmC.push([n, c]);
+    const i = document.createElement('i'); i.style.left = toV(c) / 10 + '%'; i.dataset.n = n; ticks.appendChild(i);
+    if (n <= 8) { const b = document.createElement('b'); b.textContent = n; b.style.left = toV(c) / 10 + '%'; ticks.appendChild(b); } }
+}
+sl.oninput = () => { glide = null; W.setParam('c', +toC(+sl.value).toFixed(3)); };
+sl.onchange = () => { const near = harmC.reduce((b, h) => !b || Math.abs(h[1] - P.c) < Math.abs(b[1] - P.c) ? h : b, null); if (near && Math.abs(near[1] - P.c) / near[1] < .04) glide = near[1]; };
+syncBar();
+
+// ---------- pointer: grab the end / tap = finger / drag = pluck ----------
+const hitPlane = new THREE.Mesh(new THREE.PlaneGeometry(LEN, 3), new THREE.MeshBasicMaterial({ visible: false })); hitPlane.position.y = Y0; W.scene.add(hitPlane);
+let press = null;
+W.drag([endHit, hitPlane], {
+  start: h => { press = { end: h.object === endHit, x0: h.point.x, y0: h.point.y, moved: false };
+    if (press.end) { press.was = driveOn; hand = Y0 + y[0]; driveOn = false; db.style.opacity = .5; } },
+  move: p => {
+    if (press.end) { hand = Y0 + Math.max(-.3, Math.min(.3, (p.y - Y0) * .5)); return; }   // geared down: small hand motions resonate best
+    if (!press.moved && Math.hypot(p.x - press.x0, p.y - press.y0) < .08) return;
+    if (!press.moved) { press.moved = true; drag = true; driveOn = false; db.style.opacity = .5; }
+    const j = Math.max(1, Math.min(N - 1, Math.round((p.x + LEN / 2) / dx))), a = Math.max(-.8, Math.min(.8, p.y - Y0));
+    for (let i = 0; i <= N; i++) { y[i] = yo[i] = i <= j ? a * i / j : a * (N - i) / (N - j); }
+  },
+  end: () => {
+    if (!press) return;
+    if (press.end) { hand = null; endY = y[0]; if (press.was) { driveOn = true; db.style.opacity = 1; } }
+    else if (!press.moved) {   // tap: rest a finger at the nearest site (snaps to L/k when close)
+      let j = Math.max(2, Math.min(N - 2, Math.round((press.x0 + LEN / 2) / dx)));
+      for (let k = 2; k <= 8; k++) for (let m = 1; m < k; m++) { const s = Math.round(N * m / k); if (Math.abs(s - j) <= 3) { j = s; k = 99; break; } }
+      setFinger(finger > 0 && Math.abs(finger - j) < 6 ? -1 : j);
+    }
+    drag = false; press = null;
+  },
+});
+
+// ---------- sound: the pitch of what the string is doing (×220) ----------
+let ctx, osc, gain, soundOn = false;
+const snd = W.addBtn('♪', 'hear the string', () => {
+  if (!ctx) { ctx = new AudioContext(); osc = ctx.createOscillator(); osc.type = 'sawtooth'; const lp = ctx.createBiquadFilter(); lp.frequency.value = 1400; gain = ctx.createGain(); gain.gain.value = 0; osc.connect(lp).connect(gain).connect(ctx.destination); osc.start(); }
+  soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6;
+});
+snd.style.opacity = .6;
+
+const fd = new Drift(.2, 2.2, 10, 25);
+const m4 = new THREE.Matrix4();
+let hs = 0, lastHand = Y0, fHand = NaN, handCross = [], idleT = 0;
+W.run(dt => {
+  if (W.idle) { if (!driveOn) { driveOn = true; db.style.opacity = 1; } W.setParam('f', +fd.update(dt).toFixed(3)); syncBar();
+    if ((idleT += dt) > 40) { idleT = 0; setFinger(finger > 0 ? -1 : Math.round(N / (2 + Math.floor(Math.random() * 3)))); } }
+  if (glide !== null) { W.setParam('c', P.c + (glide - P.c) * Math.min(1, dt * 4)); sl.value = toV(P.c); if (Math.abs(P.c - glide) < 1e-3) { W.setParam('c', glide); glide = null; } }
+  const h = .45 * dx / 6, r2 = (P.c * h / dx) ** 2;
+  if (hand !== null) hs += (hand - Y0 - hs) * Math.min(1, dt * 12); else hs = y[0];   // hand smoothed so jerks don't make steps
+  const y0from = hs, y0start = y[0];
+  if (!drag) { const n = Math.min(4000, Math.round(dt / h)); for (let s = 0; s < n; s++) {
+    const yn = new Float64Array(N + 1);
+    for (let i = 1; i < N; i++) yn[i] = 2 * y[i] - yo[i] + r2 * (y[i + 1] - 2 * y[i] + y[i - 1]) - P.g * h * (y[i] - yo[i]);
+    if (finger > 0) yn[finger] = y[finger] + (yn[finger] - y[finger]) * .8;   // light finger: local velocity damping
+    W.t += h;
+    if (endY !== null) { endY *= Math.exp(-h / .3); if (Math.abs(endY) < 1e-5) endY = null; }   // let go: the end eases back to rest
+    yn[0] = hand !== null ? y0start + (y0from - y0start) * (s + 1) / n : (endY || 0) + (driveOn ? P.A * Math.sin(2 * Math.PI * P.f * W.t) : 0);
+    yn[N] = 0; yo = y; y = yn;
+  } }
+  // hand rhythm: count upward zero-crossings of the hand
+  if (hand !== null) { const hy = hand - Y0; if (lastHand < 0 && hy >= 0) { handCross.push(W.t); if (handCross.length > 4) handCross.shift(); } lastHand = hy;
+    if (handCross.length > 1) fHand = (handCross.length - 1) / (handCross.at(-1) - handCross[0]); } else { handCross = []; lastHand = 0; }
+  let E = 0;
+  for (let i = 0; i <= N; i++) {
+    pos[i * 3] = X(i); pos[i * 3 + 1] = Y0 + y[i]; pos[i * 3 + 2] = 0;
+    m4.makeTranslation(X(i), Y0 + y[i], 0); beads.setMatrixAt(i, m4);
+    if (i < N) { const v = (y[i] - yo[i]) / h, s = (y[i + 1] - y[i]) / dx; E += .5 * (v * v + P.c * P.c * s * s) * dx; }
+  }
+  geo.attributes.position.needsUpdate = true; beads.instanceMatrix.needsUpdate = true;
+  ends[0].position.y = Y0 + y[0]; handle.position.y = Y0 + y[0];
+  handle.scale.setScalar(hand !== null ? 1.3 : 1);
+  const fNow = hand !== null && isFinite(fHand) ? fHand : P.f;
+  const n = Math.max(1, Math.round(2 * LEN * fNow / P.c)), fn = n * P.c / (2 * LEN);
+  const onRes = (driveOn || hand !== null) && Math.abs(fNow - fn) / fn < .03;
+  nodeMarks.forEach((m, k) => { m.visible = onRes && k <= n; m.position.set(-LEN / 2 + k * LEN / n, Y0, .01); });
+  [...ticks.querySelectorAll('i')].forEach(i => i.classList.toggle('hot', Math.abs(harmC.find(hh => hh[0] == i.dataset.n)[1] - P.c) / P.c < .015));
+  tl.textContent = `tension ${(T(P.c) * 1000).toFixed(0)} mN · c ${P.c.toFixed(2)} m/s · f₁ ${(P.c / 2 / LEN).toFixed(3)} Hz`;
+  if (ctx) { const ff = (driveOn || hand !== null ? fNow : P.c / 2 / LEN) * 220; osc.frequency.setTargetAtTime(Math.min(1800, Math.max(40, ff)), ctx.currentTime, .05);
+    gain.gain.setTargetAtTime(soundOn ? Math.min(.1, Math.sqrt(E) * .25) : 0, ctx.currentTime, .08); }
+  W.record({ t: W.t, yq: y[N / 4], yh: y[N / 2], E });
+  // finger: harmonic n survives only if sin(nπ x_f / L) ≈ 0
+  const fx = finger / N, pass = finger > 0 ? Math.abs(Math.sin(n * Math.PI * fx)) < .06 : true;
+  W.check(`nearest harmonic n = ${n}, fₙ = ${fn.toFixed(3)} Hz\n${hand !== null ? `driven by hand, ${isFinite(fHand) ? fHand.toFixed(3) + ' Hz' : '…'}` : `drive ${driveOn ? 'on' : 'off'}`}, detuning ${((fNow - fn) / fn * 100).toFixed(1)} %\n${finger > 0 ? `finger at ${fx.toFixed(3)} L → mode ${n} ${pass ? 'has a node there (passes)' : 'moves there (damped)'}\n` : ''}Courant c·dt/dx = ${(P.c * h / dx).toFixed(3)} (< 1 stable)\nE = ${E.toExponential(3)}${finger > 0 || P.g > 0 || driveOn || hand !== null ? '' : ' (conserved)'}`);
+});
+</script></body></html>

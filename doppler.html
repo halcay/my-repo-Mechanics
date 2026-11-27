@@ -1,0 +1,148 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#ffb38f}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#ffb38f55}
+.ticks i.hot{background:#ffb38f}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="mr" type="range" min="0" max="2" step="0.01" value="0.5"><span id="ml">—</span></div>
+<script type="module">
+import { world, THREE, Drift } from './mech-core.js';
+
+const W = world({
+  title: 'Doppler', line: 'drag the source to draw its path · drag the listeners · tap one to listen through it · slide the speed past mach 1',
+  eq: '$$f\'=\\frac{f}{1-\\dfrac{\\mathbf v_s\\cdot\\hat{\\mathbf n}}{c}}$$$$\\sin\\alpha=\\frac{c}{v_s}\\quad (v_s>c)$$',
+  notes: 'Stationary medium, stationary observers (drag the posts; tap one to select it). n̂ points from the emission point to the observer, v_s is the source velocity at emission. Drag the source to draw a path; on release it travels that path at the set speed (back and forth, or round if the path closes). Tap the source to return to the straight track. While held by hand the speed varies, so f\' theory per wavefront is only approximate there. The check measures the interval between successive wavefront arrivals at each observer.',
+  params: { v: { v: 1.5, min: 0, max: 6, step: .05, label: 'source speed', unit: 'm/s' }, c: { v: 3, min: 1, max: 6, step: .05, label: 'wave speed c', unit: 'm/s' }, f: { v: 2, min: .5, max: 5, step: .05, label: 'frequency f', unit: 'Hz' } },
+  plots: [{ label: "f' measured vs theory (selected listener)", keys: ['fm', 'ft'] }],
+  cam: [0, 11, 9], target: [0, 0, 0],
+  onParam: () => syncBar(),
+});
+const { P } = W, MAXR = 160, SEG = 96, XL = 9;
+W.grid.visible = false;
+const src = W.ball(.18, 0xffb38f, { emissive: 0x552211 });
+const srcHit = new THREE.Mesh(new THREE.SphereGeometry(.5, 12, 8), new THREE.MeshBasicMaterial({ visible: false })); src.add(srcHit);
+const OBC = [0xe9e7f5, 0xa8f0b0];
+const obs = OBC.map((c, i) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(.08, .08, .8, 12), W.mat(c)); m.position.set(i ? -3 : 2, .4, i ? -2.5 : 2.5); m.castShadow = true; W.scene.add(m);
+  const hit = new THREE.Mesh(new THREE.CylinderGeometry(.4, .4, 1, 10), new THREE.MeshBasicMaterial({ visible: false })); m.add(hit);
+  const halo = new THREE.Mesh(new THREE.RingGeometry(.22, .27, 32), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: .8, side: THREE.DoubleSide })); halo.rotation.x = -Math.PI / 2; halo.position.y = -.38; m.add(halo);
+  return { m, hit, halo, lastHit: NaN, fMeas: NaN, fTh: NaN, i }; });
+let sel = 0;
+const selectObs = i => { sel = i; obs.forEach(o => o.halo.visible = o.i === sel); };
+selectObs(0);
+const rings = Array.from({ length: MAXR }, () => {
+  const g = new THREE.BufferGeometry(), p = new Float32Array(SEG * 3);
+  for (let i = 0; i < SEG; i++) { const a = i / SEG * Math.PI * 2; p[i * 3] = Math.cos(a); p[i * 3 + 2] = Math.sin(a); }
+  g.setAttribute('position', new THREE.BufferAttribute(p, 3));
+  const l = new THREE.LineLoop(g, new THREE.LineBasicMaterial({ color: 0x8fb8ff, transparent: true })); l.position.y = .02; l.visible = false; W.scene.add(l);
+  return { l, te: 0, x: 0, z: 0, vx: 0, vz: 0, hit: [false, false], live: false };
+});
+
+// ---------- source path: default straight track, or a hand-drawn polyline ----------
+const pathG = new THREE.BufferGeometry(); pathG.setAttribute('position', new THREE.BufferAttribute(new Float32Array(600 * 3), 3));
+const pathLine = new THREE.Line(pathG, new THREE.LineBasicMaterial({ color: 0xffb38f, transparent: true, opacity: .3 })); pathLine.frustumCulled = false; W.scene.add(pathLine);
+let path, cum, closed = false, s = 0, dir = 1;
+function setPath(pts, isClosed) {
+  path = pts; closed = isClosed; cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  if (closed) { const a = pts.at(-1), b = pts[0]; cum.push(cum.at(-1) + Math.hypot(a[0] - b[0], a[1] - b[1])); path = [...pts, pts[0]]; }
+  const arr = pathG.attributes.position.array; path.forEach((p, i) => { if (i < 600) arr.set([p[0], .03, p[1]], i * 3); }); pathG.setDrawRange(0, Math.min(600, path.length)); pathG.attributes.position.needsUpdate = true;
+  s = 0; dir = 1;
+}
+const straight = () => setPath([[-XL, 0], [XL, 0]], false);
+straight();
+function along(sv) {   // position + unit tangent at arc length sv
+  const L = cum.at(-1); sv = Math.max(0, Math.min(L, sv)); let i = 1; while (i < cum.length - 1 && cum[i] < sv) i++;
+  const a = path[i - 1], b = path[i], seg = cum[i] - cum[i - 1] || 1e-9, k = (sv - cum[i - 1]) / seg;
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, (b[0] - a[0]) / seg, (b[1] - a[1]) / seg];
+}
+
+// ---------- pointer ----------
+let held = null, drawPts = [], handPos = null, press = null;
+W.drag([srcHit, ...obs.map(o => o.hit)], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 1, 0), -.2),
+  start: h => { press = { t: performance.now(), moved: 0, x: h.point.x, z: h.point.z };
+    if (h.object === srcHit) { held = 'src'; drawPts = [[src.position.x, src.position.z]]; handPos = [src.position.x, src.position.z]; }
+    else held = obs.find(o => o.hit === h.object).i; },
+  move: p => {
+    press.moved = Math.max(press.moved, Math.hypot(p.x - press.x, p.z - press.z));
+    const x = Math.max(-14, Math.min(14, p.x)), z = Math.max(-9, Math.min(9, p.z));
+    if (held === 'src') { handPos = [x, z]; const l = drawPts.at(-1); if (Math.hypot(x - l[0], z - l[1]) > .15 && drawPts.length < 590) drawPts.push([x, z]); }
+    else obs[held].m.position.set(x, .4, z);
+  },
+  end: () => {
+    const tap = press && press.moved < .15;
+    if (held === 'src') { if (tap) straight(); else if (drawPts.length > 3) { const a = drawPts[0], b = drawPts.at(-1); setPath(drawPts, Math.hypot(a[0] - b[0], a[1] - b[1]) < 1); } handPos = null; }
+    else if (held !== null && tap) selectObs(held);
+    held = null; press = null;
+  },
+});
+
+// ---------- Mach bar ----------
+const sl = document.getElementById('mr'), ml = document.getElementById('ml'), ticks = document.getElementById('ticks');
+[0, .5, 1, 1.5, 2].forEach(m => { const i = document.createElement('i'); i.style.left = (m / 2 * 100) + '%'; if (m === 1) i.className = 'hot'; ticks.appendChild(i); });
+let glide = null;
+function syncBar() { const M = P.v / P.c; sl.value = M; ml.textContent = `mach ${M.toFixed(2)}${M > 1 ? ` · cone ${(Math.asin(1 / M) * 180 / Math.PI).toFixed(0)}°` : M > .97 ? ' · sound barrier' : ''}`; }
+sl.oninput = () => { glide = null; W.setParam('v', +Math.min(6, +sl.value * P.c).toFixed(2)); syncBar(); };
+sl.onchange = () => { if (Math.abs(+sl.value - 1) < .06) glide = 1; };
+syncBar();
+
+// ---------- sound: the pitch heard by the selected listener ----------
+let ctx, osc, gain, soundOn = false;
+const snd = W.addBtn('♪', 'hear the selected listener', () => {
+  if (!ctx) { ctx = new AudioContext(); osc = ctx.createOscillator(); osc.type = 'triangle'; gain = ctx.createGain(); gain.gain.value = 0; osc.connect(gain).connect(ctx.destination); osc.start(); }
+  soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; if (!soundOn) gain.gain.setTargetAtTime(0, ctx.currentTime, .05);
+});
+snd.style.opacity = .6;
+
+const vd = new Drift(.3, 5, 8, 20);
+const thAvg = o => (o.fTh > 0 && o.fThPrev > 0) ? 2 / (1 / o.fTh + 1 / o.fThPrev) : NaN;
+let prevX = src.position.x, prevZ = 0, svx = 0, svz = 0;
+W.run(dt => {
+  if (W.idle) { W.setParam('v', +vd.update(dt).toFixed(2)); syncBar(); }
+  if (glide !== null) { const M = P.v / P.c, nm = M + (glide - M) * Math.min(1, dt * 4); W.setParam('v', +(Math.abs(nm - glide) < .005 ? glide : nm) * P.c); syncBar(); if (Math.abs(P.v / P.c - glide) < .005) glide = null; }
+  W.t += dt; const t = W.t;
+  let x, z, vx, vz;
+  if (handPos) { x = handPos[0]; z = handPos[1]; const ivx = (x - prevX) / dt, ivz = (z - prevZ) / dt, k = Math.min(1, dt * 12); svx += (ivx - svx) * k; svz += (ivz - svz) * k; vx = svx; vz = svz; }
+  else {
+    const L = cum.at(-1); s += dir * P.v * dt;
+    if (closed) s = ((s % L) + L) % L; else { if (s > L) { s = L; dir = -1; } if (s < 0) { s = 0; dir = 1; } }
+    const [px, pz, tx, tz] = along(s); x = px; z = pz; vx = dir * P.v * tx; vz = dir * P.v * tz; svx = vx; svz = vz;
+  }
+  prevX = x; prevZ = z;
+  src.position.set(x, .2, z);
+  if ((src.userData.ph = (src.userData.ph || 0) + P.f * dt) >= 1) {
+    src.userData.ph -= 1; const r = rings[(src.userData.ri = (src.userData.ri || 0) + 1) % MAXR];
+    const late = src.userData.ph / P.f;   // emission happened this long before the frame end: back-date it
+    Object.assign(r, { te: t - late, x: x - vx * late, z: z - vz * late, vx, vz, hit: [false, false], live: true }); r.l.visible = true;
+  }
+  for (const r of rings) {
+    if (!r.live) continue;
+    const R = P.c * (t - r.te); if (R > 30) { r.live = false; r.l.visible = false; continue; }
+    r.l.position.set(r.x, .02, r.z); r.l.scale.set(R || 1e-3, 1, R || 1e-3); r.l.material.opacity = Math.max(0, .8 - R / 30);
+    for (const o of obs) {
+      const dxo = o.m.position.x - r.x, dzo = o.m.position.z - r.z, d = Math.hypot(dxo, dzo);
+      if (!r.hit[o.i] && R >= d) {
+        r.hit[o.i] = true;
+        const ta = r.te + d / P.c;   // crossing time, interpolated inside the frame
+        if (!isNaN(o.lastHit) && Math.abs(ta - o.lastHit) > 1e-6) o.fMeas = 1 / Math.abs(ta - o.lastHit);
+        o.lastHit = ta; o.fThPrev = o.fTh; o.fTh =P.f / (1 - (r.vx * dxo + r.vz * dzo) / (d || 1e-9) / P.c);
+        o.m.scale.setScalar(1.25);
+        if (o.i === sel && soundOn && ctx) { gain.gain.cancelScheduledValues(ctx.currentTime); gain.gain.setTargetAtTime(.09, ctx.currentTime, .01); gain.gain.setTargetAtTime(.035, ctx.currentTime + .06, .1); }
+      }
+    }
+  }
+  obs.forEach(o => o.m.scale.lerp(new THREE.Vector3(1, 1, 1), .15));
+  const S = obs[sel];
+  if (soundOn && ctx && isFinite(S.fMeas)) osc.frequency.setTargetAtTime(Math.min(2000, Math.max(40, S.fMeas * 110)), ctx.currentTime, .05);
+  W.record({ t, fm: isFinite(S.fMeas) ? S.fMeas : 0, ft: isFinite(thAvg(S)) ? thAvg(S) : 0 });
+  const M = Math.hypot(vx, vz) / P.c;
+  W.check(`Mach ${M.toFixed(2)}${M > 1 ? `, cone half-angle ${(Math.asin(1 / M) * 180 / Math.PI).toFixed(1)}°` : ''}${handPos ? '  (by hand — approximate)' : closed ? '  (closed path)' : path.length > 2 ? '  (drawn path)' : ''}\n` +
+    obs.map(o => { const fa = thAvg(o); return `${o.i === sel ? '▸' : ' '} listener ${o.i + 1}: f' now ${isFinite(o.fTh) && o.fTh > 0 ? o.fTh.toFixed(3) : '…'} Hz, theory over last interval ${isFinite(fa) ? fa.toFixed(3) : '…'} Hz, measured ${isFinite(o.fMeas) ? o.fMeas.toFixed(3) : '…'} Hz`; }).join('\n') +
+    `\n(arrivals interpolated within the frame; interval theory = harmonic mean of the two wavefronts' f')`);
+});
+</script></body></html>

@@ -1,0 +1,119 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#ffb38f}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#ffb38f55}
+.ticks i.hot{background:#ffb38f}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="dr" type="range" min="-6" max="6" step="0.05" value="4"><span id="dl">—</span></div>
+<script type="module">
+import { world, THREE, Drift } from './mech-core.js';
+
+const W = world({
+  title: 'Beats', line: 'tap a fork to strike it · hold it to mute · slide the rider to detune · tap the middle ball to strike both',
+  eq: '$$a_1\\cos\\omega_1 t+a_2\\cos\\omega_2 t,\\quad |x|_{\\text{env}}=\\sqrt{a_1^2+a_2^2+2a_1a_2\\cos(\\omega_1-\\omega_2)t}$$$$f_{\\text{beat}}=|f_1-f_2|,\\qquad a_i\\propto e^{-t/\\tau}$$',
+  notes: 'Visual frequencies are the audio frequencies divided by 40. Each strike adds amplitude; both forks ring down with the same time constant τ, so the amplitude ratio (and hence the beat depth 2·min(a)/(a₁+a₂)) stays fixed between strikes. The rider on fork B lowers its pitch the further it sits toward the prong tip (f₂ = f₁ + 6 − 12·h, h = rider height). The check times successive maxima of the normalised envelope.',
+  params: { f1: { v: 220, min: 200, max: 240, step: .1, label: 'f₁', unit: 'Hz' }, f2: { v: 224, min: 200, max: 240, step: .1, label: 'f₂', unit: 'Hz' }, tau: { v: 8, min: 1, max: 30, step: .5, label: 'ring time τ', unit: 's' } },
+  plots: [{ label: 'x₁ + x₂', keys: ['sum', 'env'] }],
+  cam: [0, 2.2, 8], target: [0, 1.6, 0],
+  onParam: k => { if (k === 'f2' || k === 'f1') syncBar(); },
+});
+const { P } = W;
+function fork(x, color) {
+  const g = new THREE.Group(); g.position.set(x, 0, 0); W.scene.add(g);
+  const stem = W.rod(0xaaaacc, .04); stem.removeFromParent(); g.add(stem); W.setRod(stem, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0));
+  const prongs = [-1, 1].map(s => { const m = new THREE.Mesh(new THREE.BoxGeometry(.07, 1.4, .07), W.mat(color, { metalness: .8, roughness: .2 })); m.castShadow = true; g.add(m); m.userData.s = s; return m; });
+  const base = new THREE.Mesh(new THREE.BoxGeometry(.3, .07, .07), W.mat(color, { metalness: .8 })); base.position.y = 1; g.add(base);
+  const hit = new THREE.Mesh(new THREE.BoxGeometry(.7, 2.5, .5), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = 1.25; g.add(hit);
+  const glow = W.mat(color, { metalness: .8, roughness: .2 });
+  return { g, prongs, hit, set: amp => prongs.forEach(p => { p.position.set(p.userData.s * (.12 + amp * .05), 1.7, 0); p.rotation.z = -p.userData.s * amp * .05; }) };
+}
+const fA = fork(-2.2, 0x8fb8ff), fB = fork(2.2, 0xffb38f);
+// rider: a small clamp on fork B's outer prong
+const rider = new THREE.Mesh(new THREE.BoxGeometry(.16, .12, .16), W.mat(0xe9e7f5, { metalness: .6, roughness: .3 })); rider.castShadow = true;
+fB.prongs[1].add(rider);
+const riderHit = new THREE.Mesh(new THREE.BoxGeometry(.5, .4, .9), new THREE.MeshBasicMaterial({ visible: false })); riderHit.position.x = .12; rider.add(riderHit);
+const riderH = d => (6 - d) / 12, riderD = h => 6 - 12 * h;   // h ∈ [0,1] from prong root to tip
+const placeRider = () => { rider.position.set(.06, -.65 + Math.max(0, Math.min(1, riderH(P.f2 - P.f1))) * 1.3, 0); };
+const sumBall = W.ball(.14, 0xe9e7f5); const trace = W.trail(0xe9e7f5, 900);
+
+// ---------- bottom detune bar ----------
+const sl = document.getElementById('dr'), dl = document.getElementById('dl'), ticks = document.getElementById('ticks');
+for (let d = -6; d <= 6; d++) { const i = document.createElement('i'); i.style.left = ((d + 6) / 12 * 100) + '%'; if (d === 0) i.className = 'hot'; ticks.appendChild(i); }
+let glide = null;
+function setDetune(d) { d = Math.max(-6, Math.min(6, d)); W.setParam('f2', +(P.f1 + d).toFixed(2)); syncBar(); }
+function syncBar() { const d = P.f2 - P.f1; sl.value = d; dl.textContent = `Δf ${d >= 0 ? '+' : '−'}${Math.abs(d).toFixed(2)} Hz · ${Math.abs(d) < .005 ? 'no beats' : Math.abs(d).toFixed(2) + ' beats/s'}`; placeRider(); }
+sl.oninput = () => { glide = null; setDetune(+sl.value); };
+sl.onchange = () => { if (Math.abs(+sl.value) < .4) glide = 0; };   // near unison slides onto it
+syncBar();
+
+// ---------- amplitudes, strikes ----------
+let aA = 1, aB = 1, holdA = false, holdB = false, flash = 0;
+const strike = which => { if (which !== 'B') aA = Math.min(1.6, aA + 1); if (which !== 'A') aB = Math.min(1.6, aB + 1); ping(which); };
+
+// pointer: rider drag / fork tap / fork hold / ball tap
+let press = null;
+W.drag(() => [riderHit, fA.hit, fB.hit, sumBall], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: (h, e) => {
+    const o = h.object;
+    press = { o: o === riderHit ? 'rider' : o === sumBall ? 'ball' : (o.parent === fA.g ? 'A' : 'B'), t: performance.now(), held: false };
+    if (press.o === 'A' || press.o === 'B') press.timer = setTimeout(() => { press.held = true; if (press.o === 'A') holdA = true; else holdB = true; }, 320);
+  },
+  move: p => { if (press?.o === 'rider') { glide = null; const h = (p.y - 1.05) / 1.3; setDetune(riderD(Math.max(0, Math.min(1, h)))); } },
+  end: () => {
+    if (!press) return; clearTimeout(press.timer);
+    if ((press.o === 'A' || press.o === 'B') && !press.held) strike(press.o);
+    if (press.o === 'ball') strike('both');
+    if (press.o === 'rider' && Math.abs(P.f2 - P.f1) < .4) glide = 0;
+    holdA = holdB = false; press = null;
+  },
+});
+
+// ---------- sound ----------
+let ctx, o1, o2, g1, g2, on = false;
+const snd = W.addBtn('♪', 'sound', () => {
+  if (!ctx) { ctx = new AudioContext(); [o1, o2] = [0, 1].map(() => ctx.createOscillator()); [g1, g2] = [0, 1].map(() => ctx.createGain());
+    [[o1, g1], [o2, g2]].forEach(([o, g]) => { g.gain.value = 0; o.connect(g).connect(ctx.destination); o.start(); }); }
+  on = !on; snd.style.opacity = on ? 1 : .6;
+});
+snd.style.opacity = .6;
+function ping(which) { flash = 1; if (!on || !ctx) return; const t = ctx.currentTime;   // a short metallic strike transient
+  const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = (which === 'B' ? P.f2 : P.f1) * 6.2; g.gain.setValueAtTime(.05, t); g.gain.exponentialRampToValueAtTime(.0001, t + .25); o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + .3); }
+W.addBtn('strike', 'strike both forks', () => strike('both'));
+
+const drift = new Drift(.3, 5, 10, 30);
+let peaks = [], prevE = 0, prev2 = 0, idleT = 0, idleN = 0, quietT = 0, lastD = P.f2 - P.f1;
+W.run(dt => {
+  if (W.idle) { if ((idleT += dt) > 9) { idleT = 0; strike('both'); if (++idleN % 4 === 0) glide = +(drift.update(30) * (Math.random() < .5 ? -1 : 1)).toFixed(1); } }   // new detune now and then, held long enough to time
+  if (glide !== null) { const d = P.f2 - P.f1, nd = d + (glide - d) * Math.min(1, dt * 4); setDetune(Math.abs(nd - glide) < .01 ? glide : nd); if (Math.abs(P.f2 - P.f1 - glide) < .01) glide = null; }
+  const d = P.f2 - P.f1; if (Math.abs(d - lastD) > .03) { peaks = []; lastD = d; }   // timing restarts when the detune moves
+  // ring-down (mute = fast decay while held)
+  const k = 1 / P.tau; aA *= Math.exp(-dt * (holdA ? 12 : k)); aB *= Math.exp(-dt * (holdB ? 12 : k));
+  if (aA < .02 && aB < .02) { if ((quietT += dt) > 4) { quietT = 0; strike('both'); } } else quietT = 0;
+  if (ctx) { const t0 = ctx.currentTime; o1.frequency.setTargetAtTime(P.f1, t0, .05); o2.frequency.setTargetAtTime(P.f2, t0, .05);
+    g1.gain.setTargetAtTime(on ? .06 * Math.min(1, aA) : 0, t0, .03); g2.gain.setTargetAtTime(on ? .06 * Math.min(1, aB) : 0, t0, .03); }
+  W.t += dt;
+  const w1 = 2 * Math.PI * P.f1 / 40, w2 = 2 * Math.PI * P.f2 / 40, t = W.t;
+  const x1 = aA * Math.cos(w1 * t), x2 = aB * Math.cos(w2 * t);
+  const env = Math.sqrt(Math.max(0, aA * aA + aB * aB + 2 * aA * aB * Math.cos((w1 - w2) * t)));
+  fA.set(x1); fB.set(x2);
+  flash *= Math.exp(-dt * 5); sumBall.scale.setScalar(1 + flash * .4);
+  sumBall.position.set(0, 1.9 + (x1 + x2) * .45, 0);
+  trace.position.x -= dt * .5; trace.push(new THREE.Vector3(-trace.position.x, sumBall.position.y + 1.2, -2));
+  if (trace.position.x < -40) { trace.position.x = 0; trace.reset(); }
+  // envelope peak timing: normalise by a₁+a₂ (common decay cancels, ratio fixed between strikes)
+  const en = (aA + aB) > 1e-6 ? env / (aA + aB) : 0;
+  if (prevE > prev2 && prevE >= en) { peaks.push(t); if (peaks.length > 4) peaks.shift(); }
+  prev2 = prevE; prevE = en;
+  W.record({ t, sum: x1 + x2, env });
+  const depth = (aA + aB) > 1e-6 ? 2 * Math.min(aA, aB) / (aA + aB) : 0;
+  const Tb = 40 / Math.abs(d || 1e-9), meas = peaks.length > 1 ? (peaks.at(-1) - peaks[0]) / (peaks.length - 1) : NaN;
+  W.check(`beat (audio) = ${Math.abs(d).toFixed(2)} Hz\nvisual beat period theory = ${Math.abs(d) < .005 ? '∞' : Tb.toFixed(3) + ' s'}\nmeasured = ${isNaN(meas) ? '…' : meas.toFixed(3)} s\namplitudes a₁ ${aA.toFixed(2)}, a₂ ${aB.toFixed(2)} → beat depth ${(depth * 100).toFixed(0)} %${depth < .1 ? '  (strike both to hear beats)' : ''}`);
+});
+</script></body></html>

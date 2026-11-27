@@ -1,0 +1,165 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0;height:8px}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="wr" type="range" min="-15" max="15" step="0.5" value="0"><span id="wl">no wind</span></div>
+<script type="module">
+import { world, THREE, rnd } from './mech-core.js';
+
+const G = 9.81;
+const TYPES = [
+  { n: 'ping-pong ball', vt: 9, r: .12, c: 0xf5f5f0 },
+  { n: 'tennis ball', vt: 22, r: .2, c: 0xd8f050 },
+  { n: 'baseball', vt: 42, r: .22, c: 0xf0ece0 },
+  { n: 'shot put', vt: 140, r: .3, c: 0x5a5a66 },
+];
+const W = world({
+  title: 'Air Drag', line: 'pull back from the cannon to aim · tap a ball on the rack · tap the ground for a target · slide the wind',
+  eq: '$$\\text{none:}\\;\\ddot{\\mathbf r}=\\mathbf g$$$$\\text{linear:}\\;\\ddot{\\mathbf r}=\\mathbf g-\\tfrac1\\tau(\\dot{\\mathbf r}-\\mathbf w)$$$$\\text{quadratic:}\\;\\ddot{\\mathbf r}=\\mathbf g-\\tfrac{g}{v_t^2}|\\dot{\\mathbf r}-\\mathbf w|(\\dot{\\mathbf r}-\\mathbf w)$$$$x_{\\text{lin}}(t)=wt+(u_x-w)\\tau(1-e^{-t/\\tau}),\\quad\\tau=v_t/g$$',
+  notes: 'White: vacuum parabola. Blue: linear (Stokes) drag, valid for tiny or slow objects. Orange: quadratic drag, what balls and people actually feel. Drag acts on the velocity relative to the air, so a horizontal wind w enters as (v − w); the vacuum throw ignores it. With drag the best angle drops below 45° and the path is no longer symmetric. Both drag models are scaled so their terminal speed is v_t; the rack sets v_t to typical values (ping-pong ≈ 9, tennis ≈ 22, baseball ≈ 42, shot put ≈ 140 m/s). The dashed arc while aiming is the vacuum prediction.',
+  params: { v0: { v: 22, min: 5, max: 30, label: 'speed', unit: 'm/s' }, ang: { v: 45, min: 5, max: 85, step: .5, label: 'angle', unit: '°' }, vt: { v: 22, min: 5, max: 160, label: 'terminal v_t', unit: 'm/s' }, wind: { v: 0, min: -15, max: 15, step: .5, label: 'wind w', unit: 'm/s' } },
+  plots: [{ label: 'height', keys: ['y0', 'y1', 'y2'] }],
+  cam: [-5, 9, 34], target: [-5, 6, 0], integrator: 'rk4', dt: .002,
+  onParam: k => { if (k === 'wind') syncWind(); launch(); }, reset: () => launch(),
+});
+const { P } = W, X0 = -24, MY = .6;
+W.grid.scale.setScalar(1.2);
+
+// ---------- sound (off by default) ----------
+let AC = null, snd = false;
+const sb = W.addBtn('♪', 'sound', () => { snd = !snd; if (snd && !AC) AC = new AudioContext(); AC?.resume(); sb.style.opacity = snd ? 1 : .6; }); sb.style.opacity = .6;
+function tone(f0, f1, dur, vol, type = 'sine') {
+  if (!snd || !AC) return; const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.type = type;
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(1e-4, t + dur);
+  o.connect(g).connect(AC.destination); o.start(t); o.stop(t + dur + .02);
+}
+
+// ---------- scene ----------
+const cols = [0xe9e7f5, 0x8fb8ff, 0xffb38f], balls = cols.map(c => W.ball(.25, c)), trails = cols.map(c => W.trail(c, 1500));
+const cannon = new THREE.Mesh(new THREE.CylinderGeometry(.18, .25, 1.4, 16), W.mat(0x55556a)); W.scene.add(cannon);
+const handle = new THREE.Mesh(new THREE.SphereGeometry(1.8, 12, 8), new THREE.MeshBasicMaterial({ visible: false })); handle.position.set(X0, MY, 0); W.scene.add(handle);
+const landMarks = cols.map(c => { const m = new THREE.Mesh(new THREE.RingGeometry(.3, .4, 24), new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide })); m.rotation.x = -Math.PI / 2; m.position.y = .02; m.visible = false; W.scene.add(m); return m; });
+// aiming: vacuum arc + rubber band
+const NA = 120, arcP = new Float32Array(NA * 3), arcG = new THREE.BufferGeometry(); arcG.setAttribute('position', new THREE.BufferAttribute(arcP, 3));
+const arc = new THREE.Line(arcG, new THREE.LineDashedMaterial({ color: 0xe9e7f5, dashSize: .5, gapSize: .35, transparent: true, opacity: .5 })); arc.frustumCulled = false; arc.visible = false; W.scene.add(arc);
+const bandG = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+const band = new THREE.Line(bandG, new THREE.LineBasicMaterial({ color: 0xffb38f })); band.frustumCulled = false; band.visible = false; W.scene.add(band);
+function drawArc() {
+  const a = P.ang * Math.PI / 180, ux = P.v0 * Math.cos(a), uy = P.v0 * Math.sin(a), T = 2 * uy / G;
+  for (let j = 0; j < NA; j++) { const t = T * j / (NA - 1); arcP.set([X0 + ux * t, uy * t - G * t * t / 2 + .25, 0], j * 3); }
+  arcG.attributes.position.needsUpdate = true; arc.computeLineDistances();
+}
+function aimCannon() { const a = P.ang * Math.PI / 180; cannon.position.set(X0, .5, 0); cannon.rotation.z = -(Math.PI / 2 - a); }
+// rack of ball types
+const shelf = new THREE.Mesh(new THREE.BoxGeometry(4.9, .3, .9), W.mat(0x3a3a4c, { metalness: .2 })); shelf.position.set(X0 + 3.65, .15, 3); W.scene.add(shelf);
+const rack = TYPES.map((ty, i) => { const m = W.ball(ty.r, ty.c, i === 3 ? { metalness: .8, roughness: .3 } : { metalness: 0, roughness: .7 }); m.position.set(X0 + 2 + i * 1.1, ty.r + .3, 3); return m; });
+const selRing = new THREE.Mesh(new THREE.RingGeometry(.38, .46, 32), new THREE.MeshBasicMaterial({ color: 0xffb38f, side: THREE.DoubleSide })); selRing.rotation.x = -Math.PI / 2; W.scene.add(selRing);
+let type = 1;
+function setType(i, quiet) {
+  type = i; const ty = TYPES[i]; W.setParam('vt', ty.vt); balls.forEach(b => b.scale.setScalar(ty.r / .25));
+  selRing.position.set(rack[i].position.x, .31, 3); if (!quiet) { W.toast(`${ty.n} · terminal speed ≈ ${ty.vt} m/s`); tone(500 + i * 120, 700 + i * 120, .08, .08); }
+  launch();
+}
+// target on the ground
+const target = new THREE.Mesh(new THREE.RingGeometry(.7, 1, 40), new THREE.MeshBasicMaterial({ color: 0xa8f0b0, side: THREE.DoubleSide, transparent: true, opacity: .8 }));
+target.rotation.x = -Math.PI / 2; target.position.y = .03; target.visible = false; W.scene.add(target);
+let tgt = null, hitMsg = '';
+// wind streaks
+const NP = 260, wp = new Float32Array(NP * 3);
+for (let i = 0; i < NP; i++) wp.set([rnd(-34, 34), rnd(.5, 18), rnd(-6, 6)], i * 3);
+const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.BufferAttribute(wp, 3));
+const wpts = new THREE.Points(wg, new THREE.PointsMaterial({ color: 0x8d8aa8, size: .09, transparent: true, opacity: .5 })); wpts.frustumCulled = false; W.scene.add(wpts);
+
+// ---------- wind slider ----------
+const wr = document.getElementById('wr'), wl = document.getElementById('wl'), ticks = document.getElementById('ticks');
+for (const v of [-10, -5, 0, 5, 10]) { const i = document.createElement('i'); i.style.left = ((v + 15) / 30 * 100) + '%'; if (!v) i.className = 'hot'; ticks.appendChild(i); }
+function syncWind() { wr.value = P.wind; wl.textContent = Math.abs(P.wind) < .25 ? 'no wind' : `wind ${Math.abs(P.wind).toFixed(1)} m/s ${P.wind > 0 ? '→' : '←'}`; }
+wr.oninput = () => { W.setParam('wind', +wr.value); syncWind(); };
+wr.onchange = () => { let v = +wr.value; for (const t of [-10, -5, 0, 5, 10]) if (Math.abs(v - t) < .8) v = t; W.setParam('wind', v); syncWind(); launch(); };
+
+// ---------- physics ----------
+let S, landed, ranges, best = null, maxErr = 0;
+const accs = [
+  s => [0, -G],
+  s => { const tau = P.vt / G; return [-(s[2] - P.wind) / tau, -G - s[3] / tau]; },
+  s => { const rx = s[2] - P.wind, sp = Math.hypot(rx, s[3]), k = G / P.vt ** 2; return [-k * sp * rx, -G - k * sp * s[3]]; },
+];
+function launch() {
+  const a = P.ang * Math.PI / 180; S = [0, 1, 2].map(() => [0, 0, P.v0 * Math.cos(a), P.v0 * Math.sin(a)]); landed = [false, false, false]; ranges = [NaN, NaN, NaN];
+  trails.forEach(t => t.reset()); landMarks.forEach(m => m.visible = false); W.t = 0; W.clear(); maxErr = 0; hitMsg = '';
+  if (tgt !== null) target.material.color.set(0xa8f0b0);
+  aimCannon();
+}
+launch(); setType(1, true);
+
+// ---------- pointer: pull back to aim, tap rack / ground ----------
+let aiming = false;
+W.drag([handle], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: () => { aiming = true; drawArc(); },
+  move: p => {
+    const dx = X0 - p.x, dy = MY - p.y, L = Math.hypot(dx, dy); if (L < .4) return;
+    const A = Math.max(5, Math.min(85, Math.atan2(dy, dx) * 180 / Math.PI));
+    W.setParam('ang', +A.toFixed(1)); W.setParam('v0', +Math.max(5, Math.min(30, L * 3)).toFixed(1));
+    aimCannon(); drawArc(); arc.visible = band.visible = true;
+    const bp = bandG.attributes.position; bp.setXYZ(0, X0, MY, 0); bp.setXYZ(1, p.x, p.y, 0); bp.needsUpdate = true;
+  },
+  end: () => { aiming = false; arc.visible = band.visible = false; launch(); tone(160, 60, .25, .25, 'triangle'); },
+});
+const el = W.renderer.domElement; let td = null;
+el.addEventListener('pointerdown', e => { td = [e.clientX, e.clientY]; });
+el.addEventListener('pointerup', e => {
+  const tap = td && Math.hypot(e.clientX - td[0], e.clientY - td[1]) < 6; td = null; if (!tap || W.pick(e, [handle])) return;
+  const h = W.pick(e, rack); if (h) { setType(rack.indexOf(h.object)); return; }
+  const p = W.rayPlane(e, new THREE.Plane(new THREE.Vector3(0, 1, 0), 0));
+  if (p && p.x > X0 + 2 && Math.abs(p.z) < 10) { tgt = p.x; target.position.x = p.x; target.visible = true; target.material.color.set(0xa8f0b0); W.toast(`target at ${(p.x - X0).toFixed(1)} m — hit it with the orange ball`); }
+});
+
+// ---------- buttons ----------
+W.addBtn('▶', 'throw again', launch);
+W.addBtn('best', 'search the best angle for quadratic drag', () => {   // brute-force best angle with drag (and wind)
+  let bestA = 0, bestR = 0;
+  for (let A = 10; A <= 60; A += .5) { const a = A * Math.PI / 180; let s = [0, 0, P.v0 * Math.cos(a), P.v0 * Math.sin(a)], t = 0;
+    while (s[1] >= 0 && t < 60) { s = W.integrate((tt, q) => { const d = accs[2](q); return [q[2], q[3], d[0], d[1]]; }, s, t, .005); t += .005; }
+    if (s[0] > bestR) { bestR = s[0]; bestA = A; } }
+  best = [bestA, bestR, P.vt, P.wind]; W.setParam('ang', bestA); W.toast(`best angle ≈ ${bestA}°`); launch();
+});
+
+// ---------- loop ----------
+let idleT = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 8) { idleT = 0;
+    W.setParam('ang', +rnd(20, 65).toFixed(1)); W.setParam('v0', +rnd(15, 30).toFixed(1));
+    W.setParam('wind', Math.round(rnd(-6, 6) * 2) / 2); syncWind(); setType(Math.floor(Math.random() * 4), true); }
+  // wind streaks
+  for (let i = 0; i < NP; i++) { let x = wp[i * 3] + (P.wind + .3 * Math.sin(i)) * dt; if (x > 34) x -= 68; if (x < -34) x += 68; wp[i * 3] = x; }
+  wg.attributes.position.needsUpdate = true; wpts.material.opacity = .12 + Math.min(.5, Math.abs(P.wind) / 20);
+  const ev = [];
+  if (!aiming) W.substeps(dt, h => {
+    S = S.map((s, i) => { if (landed[i]) return s;
+      const n = W.integrate((t, q) => { const d = accs[i](q); return [q[2], q[3], d[0], d[1]]; }, s, W.t, h);
+      if (n[1] < 0) { const f = s[1] / (s[1] - n[1]); ranges[i] = s[0] + f * (n[0] - s[0]); landed[i] = true; ev.push(i); return [ranges[i], 0, 0, 0]; }
+      return n; });
+    if (!landed[1]) { const tau = P.vt / G, ux = P.v0 * Math.cos(P.ang * Math.PI / 180), t = W.t + h;
+      maxErr = Math.max(maxErr, Math.abs(S[1][0] - (P.wind * t + (ux - P.wind) * tau * (1 - Math.exp(-t / tau))))); }
+  });
+  for (const i of ev) {
+    tone(320 - i * 60, 120, .12, .12, 'triangle');
+    if (i === 2 && tgt !== null) { const miss = X0 + ranges[2] - tgt;
+      if (Math.abs(miss) < 1) { hitMsg = 'hit!'; target.material.color.set(0xffb38f); W.toast('hit!'); tone(880, 1320, .3, .12); }
+      else hitMsg = `missed by ${miss.toFixed(1)} m (${miss > 0 ? 'long' : 'short'})`; }
+  }
+  S.forEach((s, i) => { const p = new THREE.Vector3(X0 + s[0], s[1] + .25, (i - 1) * .02); balls[i].position.copy(p); if (!landed[i]) trails[i].push(p); else { landMarks[i].visible = true; landMarks[i].position.x = X0 + ranges[i]; } });
+  W.record({ t: W.t, y0: S[0][1], y1: S[1][1], y2: S[2][1] });
+  const a = P.ang * Math.PI / 180, Rv = P.v0 ** 2 * Math.sin(2 * a) / G;
+  W.check(`${TYPES[type].n}, v_t ${P.vt.toFixed(0)} m/s, wind ${P.wind.toFixed(1)} m/s\nthrow ${P.v0.toFixed(1)} m/s at ${P.ang.toFixed(1)}°\nrange: vacuum ${isNaN(ranges[0]) ? '…' : ranges[0].toFixed(2)} m (theory ${Rv.toFixed(2)})\n       linear ${isNaN(ranges[1]) ? '…' : ranges[1].toFixed(2)} m\n       quadratic ${isNaN(ranges[2]) ? '…' : ranges[2].toFixed(2)} m\nlinear x(t) = wt+(uₓ−w)τ(1−e^(−t/τ)) max error ${maxErr.toExponential(2)} m${best ? `\nbest angle (quadratic, v_t ${best[2].toFixed(0)}, w ${best[3]}) ≈ ${best[0]}°, ${best[1].toFixed(2)} m` : ''}${tgt !== null ? `\ntarget ${(tgt - X0).toFixed(1)} m: ${hitMsg || '…'}` : ''}`);
+});
+</script></body></html>

@@ -1,0 +1,171 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.found{position:fixed;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;pointer-events:none;z-index:4}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="ks" type="range" min="0" max="1000" value="100"><span id="kl">—</span></div>
+<script type="module">
+import { world, THREE, rnd } from './mech-core.js';
+
+const TAU = 2 * Math.PI, KMAX = 8, KC = .971635, KA0 = TAU, KA1 = Math.sqrt(TAU * TAU + 16);
+const W = world({
+  title: 'kicked rotor', line: 'slide the kick strength · tap the torus to start an orbit there · tap the wheel to spin it at random',
+  eq: '$$p_{n+1}=p_n+K\\sin\\theta_n,\\qquad \\theta_{n+1}=\\theta_n+p_{n+1}$$$$\\det\\frac{\\partial(\\theta_{n+1},p_{n+1})}{\\partial(\\theta_n,p_n)}=\\begin{vmatrix}1+K\\cos\\theta&1\\\\K\\cos\\theta&1\\end{vmatrix}=1$$$$D=\\lim\\frac{\\langle(p_n-p_0)^2\\rangle}{n}\\approx\\frac{K^2}{2}\\big[1-2J_2(K)-2J_1^2(K)+2J_2^2(K)+2J_3^2(K)\\big]$$',
+  notes: 'A wheel with an off-centre weight gets a short downward impulse once per period (the hammer); in between it spins freely. Strobed after each kick this is exactly Chirikov’s standard map. The torus shows θ around the ring and p (mod 2π) around the tube. K_c ≈ 0.9716 is where the last rotational KAM torus (golden winding number) breaks and p can wander without bound. For 2π ≤ K ≤ √(4π² + 16) ≈ 7.45 accelerator modes exist: islands where p gains 2πm every kick. Diffusion check: 1500 rotors, θ₀ uniform, p₀ = 0, 200 kicks; quasilinear D = K²/2, with the Rechester–White correction (Bessel J_n) — valid for large K and away from accelerator modes.',
+  params: { kr: { v: 2, min: .5, max: 12, step: .5, label: 'kicks per second' }, n: { v: 30, min: 5, max: 80, step: 1, label: 'background orbits' } },
+  plots: [{ label: 'lead orbit p (unwrapped)', keys: ['p'] }, { label: 'twin separation, log10', keys: ['lsep'] }],
+  cam: [1.5, 4.6, 8.2], target: [1, 1.8, 0],
+  reset: () => { setK(K); startLead(rnd(0, TAU), rnd(0, TAU)); },
+});
+const { P } = W;
+
+// ---------- discoveries ----------
+const PAGE = 'kicked', KINDS = { kam: 'the last golden torus', chain: 'island chain', accel: 'accelerator mode', diffusion: 'diffusion', center: 'resting at the centre', twins: 'twins parted' };
+const fc = document.createElement('div'); fc.className = 'found'; document.body.appendChild(fc);
+const getF = () => { try { return JSON.parse(localStorage.getItem('mech-found')) || {}; } catch (_) { return {}; } };
+const showF = () => { const m = getF()[PAGE] || {}; fc.textContent = `found ${Object.keys(KINDS).filter(k => m[k]).length}/${Object.keys(KINDS).length}`; };
+function discover(id) { const a = getF(), m = a[PAGE] = a[PAGE] || {}; if (m[id]) return; m[id] = true; try { localStorage.setItem('mech-found', JSON.stringify(a)); } catch (_) {} W.toast('found · ' + KINDS[id]); showF(); }
+showF();
+
+const wrap = x => ((x % TAU) + TAU) % TAU;
+let K = .8;
+
+// ---------- torus phase portrait ----------
+const R0 = 2.1, r0 = .75, tor = new THREE.Group(); tor.position.set(-1.2, 2.3, 0); tor.rotation.x = .35; W.scene.add(tor);
+const tmesh = new THREE.Mesh(new THREE.TorusGeometry(R0, r0 * .97, 48, 120), new THREE.MeshStandardMaterial({ color: 0x141428, transparent: true, opacity: .55, roughness: .8, depthWrite: false }));
+tmesh.rotation.x = Math.PI / 2; tor.add(tmesh);
+const tHit = new THREE.Mesh(new THREE.TorusGeometry(R0, r0, 24, 80), new THREE.MeshBasicMaterial({ visible: false })); tHit.rotation.x = Math.PI / 2; tor.add(tHit);
+const tpos = (th, p, out, rr = r0) => { const c = R0 + rr * Math.cos(p); out[0] = c * Math.cos(th); out[1] = rr * Math.sin(p); out[2] = -c * Math.sin(th); };
+const ND = 160000, dpos = new Float32Array(ND * 3), dcol = new Float32Array(ND * 3), dgeo = new THREE.BufferGeometry();
+dgeo.setAttribute('position', new THREE.BufferAttribute(dpos, 3)); dgeo.setAttribute('color', new THREE.BufferAttribute(dcol, 3));
+const dots = new THREE.Points(dgeo, new THREE.PointsMaterial({ size: .02, vertexColors: true, transparent: true, opacity: .95, depthWrite: false })); dots.frustumCulled = false; tor.add(dots);
+let dn = 0, dw = 0; const TP = [0, 0, 0];
+function addDot(th, p, c) { tpos(th, p, TP, r0 * 1.01); dpos.set(TP, dw * 3); dcol.set([c.r, c.g, c.b], dw * 3); dw = (dw + 1) % ND; dn = Math.min(ND, dn + 1); }
+const leadMark = new THREE.Mesh(new THREE.SphereGeometry(.06, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff })); tor.add(leadMark);
+
+// ---------- wheel + hammer ----------
+const WR = 1.1, wheel = new THREE.Group(); wheel.position.set(4.2, 1.7, .4); W.scene.add(wheel);
+const rimM = new THREE.Mesh(new THREE.TorusGeometry(WR, .05, 12, 64), W.mat(0x9a9ab8)); wheel.add(rimM);
+for (let i = 0; i < 6; i++) { const s = new THREE.Mesh(new THREE.BoxGeometry(.03, WR * 2, .03), W.mat(0x6a6a88)); s.rotation.z = i * Math.PI / 6; wheel.add(s); }
+const bob = new THREE.Mesh(new THREE.SphereGeometry(.16, 24, 16), W.mat(0xf5c080, { emissive: 0xf5c080, emissiveIntensity: 0 })); wheel.add(bob);
+const ghost = new THREE.Mesh(new THREE.SphereGeometry(.16, 24, 16), W.mat(0x8fb8ff, { transparent: true, opacity: .3 })); wheel.add(ghost);
+const axle = W.rod(0x55556a, .05); W.setRod(axle, new THREE.Vector3(4.2, 0, .4), new THREE.Vector3(4.2, 1.7, .4));
+const wHit = new THREE.Mesh(new THREE.CircleGeometry(WR + .2, 32), new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })); wheel.add(wHit);
+const hammer = new THREE.Group(); hammer.position.set(4.2, 3.4, .4); W.scene.add(hammer);
+const head = new THREE.Mesh(new THREE.BoxGeometry(.5, .22, .3), W.mat(0x8a5a3a, { metalness: .1 })); head.position.y = -.1; hammer.add(head);
+const field = new THREE.Mesh(new THREE.CylinderGeometry(WR * 1.05, WR * 1.05, .02, 48, 1, true), new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: 0, side: THREE.DoubleSide })); field.rotation.x = Math.PI / 2; wheel.add(field);
+
+// ---------- orbits ----------
+let orbits = [], lead = null;
+function addOrbit(th, p, col, n) { orbits.push({ th, p, col, left: n }); }
+function seed() { orbits = []; for (let i = 0; i < P.n; i++) addOrbit(rnd(0, TAU), rnd(0, TAU), new THREE.Color().setHSL(rnd(0, 1), .6, .6), 1200); }
+function startLead(th, p) {
+  lead = { th, p: p, pu: p, p0: p, tw: th + 1e-9, twp: p, n: 0, thu: 0, hist: [], parted: false };
+  addOrbit(th, p, new THREE.Color(0xffffff), 4000);
+  if (K < 4 && Math.hypot(wrap(th) - Math.PI, Math.min(wrap(p), TAU - wrap(p))) < .04) discover('center');
+}
+function kickLead() {
+  const L = lead; L.p += K * Math.sin(L.th); L.th += L.p; L.twp += K * Math.sin(L.tw); L.tw += L.twp; L.n++;
+  L.hist.push(L.p); if (L.hist.length > 400) L.hist.shift();
+  L.thu += wrap(L.p);
+  addDot(wrap(L.th), wrap(L.p), new THREE.Color(0xffe0a0));
+  const sep = Math.abs(Math.atan2(Math.sin(L.tw - L.th), Math.cos(L.tw - L.th)));
+  if (sep > 1 && !L.parted) { L.parted = true; discover('twins'); }
+  // accelerator: p grows by 2πm every kick
+  if (L.hist.length > 30) { const h = L.hist, n = h.length; let ok = true; const m = Math.round((h[n - 1] - h[n - 2]) / TAU); if (m === 0) ok = false; for (let i = n - 25; i < n && ok; i++) if (Math.abs(h[i] - h[i - 1] - m * TAU) > .2) ok = false; if (ok) discover('accel'); else if (K > KC && Math.abs(L.p - L.p0) > 6 * Math.PI) discover('diffusion'); }
+  // island chain: regular orbit with rational rotation number m/q, q ≥ 3
+  if (L.n === 400 && sep < 1e-5) { const rho = L.thu / L.n / TAU; for (let q = 3; q <= 12; q++) { const m = Math.round(rho * q); if (m > 0 && m < q && Math.abs(rho - m / q) < 1.5e-3) { discover('chain'); W.toast(`island chain · winding ${m}/${q}`); break; } } }
+  return sep;
+}
+
+// ---------- K slider ----------
+const ks = document.getElementById('ks'), kl = document.getElementById('kl'), ticks = document.getElementById('ticks');
+const MARK = [[KC, 'last torus'], [KA0, 'accelerator modes'], [KA1, '']];
+const tickEls = MARK.map(([k]) => { const i = document.createElement('i'); i.style.left = k / KMAX * 100 + '%'; ticks.appendChild(i); return i; });
+let dirty = 0;
+function setK(k) {
+  K = k; ks.value = k / KMAX * 1000; seed(); dn = dw = 0; dirty = .35;
+  const m = Math.abs(k - KC) < 1e-4 ? 'last torus' : k >= KA0 && k <= KA1 ? 'accelerator window' : k < KC ? 'tori intact' : 'global chaos';
+  kl.textContent = `K = ${k.toFixed(4)} · ${m}`; tickEls.forEach((t, i) => t.classList.toggle('hot', Math.abs(MARK[i][0] - k) < .02));
+  if (Math.abs(k - KC) < 1e-4) discover('kam');
+  if (lead) addOrbit(lead.th, lead.p, new THREE.Color(0xffffff), 4000);
+}
+ks.oninput = () => setK(+ks.value / 1000 * KMAX);
+ks.onchange = () => { if (Math.abs(K - KC) < .05) setK(KC); else if (Math.abs(K - KA0) < .15) { setK(6.6); W.toast('try the islands near θ = π/2, p = 0'); } };
+setK(.8); startLead(.3, 1.2);
+
+// ---------- diffusion ensemble + Jacobian check ----------
+const NE = 1500, NK = 200;
+let diff = null;
+function bessel(n, x) { let s = 0; const M = 400; for (let i = 0; i <= M; i++) { const t = Math.PI * i / M, w = i === 0 || i === M ? .5 : 1; s += w * Math.cos(n * t - x * Math.sin(t)); } return s / M; }
+function ensemble() {
+  let s2 = 0; for (let j = 0; j < NE; j++) { let th = TAU * (j + Math.random()) / NE, p = 0; for (let n = 0; n < NK; n++) { p += K * Math.sin(th); th += p; } s2 += p * p; }
+  const D = s2 / NE / NK, J1 = bessel(1, K), J2 = bessel(2, K), J3 = bessel(3, K);
+  diff = { K, D, ql: K * K / 2, rw: K * K / 2 * (1 - 2 * J2 - 2 * J1 * J1 + 2 * J2 * J2 + 2 * J3 * J3) };
+}
+function jac(th, p, n) {
+  const f = (a, b) => { for (let i = 0; i < n; i++) { b += K * Math.sin(a); a += b; } return [a, b]; }, h = 1e-6;
+  const a1 = f(th + h, p), a2 = f(th - h, p), b1 = f(th, p + h), b2 = f(th, p - h);
+  const J = [(a1[0] - a2[0]) / 2 / h, (b1[0] - b2[0]) / 2 / h, (a1[1] - a2[1]) / 2 / h, (b1[1] - b2[1]) / 2 / h];
+  return J[0] * J[3] - J[1] * J[2];
+}
+
+// ---------- sound ----------
+let ac = null, soundOn = false;
+const sb = W.addBtn('♪', 'hear the hammer', () => { ac = ac || new AudioContext(); ac.resume(); soundOn = !soundOn; sb.style.opacity = soundOn ? 1 : .6; });
+function knock(v, f) { if (!soundOn) return; const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime; o.type = 'square'; o.frequency.value = f; g.gain.setValueAtTime(Math.min(.08, .005 + v * .012), t); g.gain.exponentialRampToValueAtTime(1e-4, t + .09); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .1); }
+W.addBtn('clear', 'clear the portrait', () => { dn = dw = 0; seed(); });
+
+// ---------- pointer ----------
+let pd = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { pd = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!pd || Math.hypot(e.clientX - pd[0], e.clientY - pd[1]) > 6) return; pd = null;
+  const hit = W.pick(e, [tHit, wHit]); if (!hit) return;
+  if (hit.object === wHit) { startLead(lead.th, rnd(-8, 8)); W.toast(`spun · p = ${lead.p.toFixed(2)}`); return; }
+  const l = tor.worldToLocal(hit.point.clone()), th = wrap(Math.atan2(-l.z, l.x)), rho = Math.hypot(l.x, l.z) - R0, p = wrap(Math.atan2(l.y, rho));
+  startLead(th, p); W.toast(`θ = ${th.toFixed(2)}, p = ${p.toFixed(2)}`);
+});
+
+// ---------- loop ----------
+let phase = 0, idleT = 0, glide = null, hamT = 0, sep = 1e-9;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 22) { idleT = 0; const r = Math.random(); if (r < .3) glide = r < .06 ? KC : r < .12 ? 6.6 : rnd(.3, 7.8); else startLead(rnd(0, TAU), rnd(0, TAU)); }
+  if (glide !== null) { const k = K + (glide - K) * Math.min(1, dt * 2); setK(Math.abs(k - glide) < 1e-3 ? glide : k); if (K === glide) glide = null; }
+  if (dirty > 0 && (dirty -= dt) <= 0) ensemble();
+  // background orbits
+  for (const o of orbits) { if (o.left <= 0) continue; for (let i = 0; i < 6 && o.left > 0; i++, o.left--) { o.p += K * Math.sin(o.th); o.th += o.p; addDot(wrap(o.th), wrap(o.p), o.col); } }
+  orbits = orbits.filter(o => o.left > 0);
+  while (orbits.length < P.n) addOrbit(rnd(0, TAU), rnd(0, TAU), new THREE.Color().setHSL(rnd(0, 1), .6, .6), 1200);
+  dgeo.setDrawRange(0, dn); dgeo.attributes.position.needsUpdate = true; dgeo.attributes.color.needsUpdate = true;
+  // the wheel, strobed by the kicks
+  phase += dt * P.kr; W.t += dt;
+  while (phase >= 1) { phase -= 1; const v = Math.abs(K * Math.sin(lead.th)); sep = kickLead(); hamT = 1; knock(v, 160 + 40 * wrap(lead.p)); W.record({ t: W.t, p: lead.p, lsep: Math.log10(sep + 1e-16) }); }
+  const spin = wrap(lead.p) > Math.PI ? wrap(lead.p) - TAU : wrap(lead.p);   // show the aliased spin (strobe view)
+  const a = lead.th + spin * phase, ag = lead.tw + spin * phase;
+  bob.position.set(WR * Math.sin(a), WR * Math.cos(a), .06); ghost.position.set(WR * Math.sin(ag), WR * Math.cos(ag), .1);
+  ghost.visible = sep > .02;
+  hamT *= .85; head.position.y = -.1 - .35 * hamT; field.material.opacity = .25 * hamT * Math.min(1, K / 3); bob.material.emissiveIntensity = hamT * .8;
+  tpos(wrap(lead.th), wrap(lead.p), TP, r0 * 1.04); leadMark.position.set(...TP);
+  const L = [`K = ${K.toFixed(4)}   lead: θ = ${wrap(lead.th).toFixed(3)}, p = ${lead.p.toFixed(3)} (unwrapped), kicks ${lead.n}`,
+    `twin separation (start 1e-9): ${sep.toExponential(2)}`, '',
+    `area preservation (finite-difference Jacobian at lead point):`,
+    `  1 kick:  |det J − 1| = ${Math.abs(jac(lead.th, lead.p, 1) - 1).toExponential(2)}`,
+    `  5 kicks: |det J − 1| = ${Math.abs(jac(lead.th, lead.p, 5) - 1).toExponential(2)}  (grows with stretching: round-off, not physics)`, ''];
+  if (diff) {
+    L.push(`diffusion, ${NE} rotors × ${NK} kicks at K = ${diff.K.toFixed(3)}:`, `  measured D      = ${diff.D.toFixed(3)}`, `  quasilinear K²/2 = ${diff.ql.toFixed(3)}  (ratio ${(diff.D / diff.ql).toFixed(3)})`, `  Rechester–White  = ${diff.rw.toFixed(3)}  (ratio ${(diff.D / diff.rw).toFixed(3)})`);
+    if (diff.K < 4) L.push('  K < 4: islands and cantori dominate — quasilinear theory not expected to hold');
+    if (diff.K >= KA0 && diff.K <= KA1) L.push('  accelerator window: rotors caught in the islands make ⟨Δp²⟩ grow like n², D is anomalous');
+    L.push('  statistical error of D ≈ ' + (Math.SQRT2 / Math.sqrt(NE) * 100).toFixed(1) + ' %');
+  } else L.push('diffusion: waiting for K to settle…');
+  W.check(L.join('\n'));
+});
+</script></body></html>

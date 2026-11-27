@@ -1,0 +1,163 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#ffb38f}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#ffb38f55}
+.ticks i.hot{background:#8fb8ff;width:2px}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="fr" type="range" min="0.2" max="5" step="0.05" value="2"><span id="fl">—</span></div>
+<script type="module">
+import { world, THREE, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Collisions', line: 'drag a glider and flick it · tap a glider to swap its bumper · tap the empty track to place a third glider',
+  eq: '$$m_1u_1+m_2u_2=m_1v_1+m_2v_2$$$$e=\\frac{v_2-v_1}{u_1-u_2}$$$$v_1=\\frac{m_1u_1+m_2u_2+m_2e(u_2-u_1)}{m_1+m_2}$$$$\\Delta K=-\\tfrac12\\frac{m_1m_2}{m_1+m_2}(1-e^2)(u_1-u_2)^2$$',
+  notes: 'Air track, no friction. Each glider carries a bumper: spring (e = 1), rubber (e set below) or clay (e = 0, they stick). A pair collides with the smaller of its two e values. The contact is a stiff spring–dashpot whose damping gives that e, so the outcome is computed, not assumed; the check compares the latest two-body impact with the closed form. Impacts touched by a hand, a wall or a third glider during contact are flagged, since the two-body formula no longer applies. Track ends are bumpers with e = 0.8, so total momentum changes there.',
+  params: { m1: { v: 1, min: .2, max: 5, label: 'm blue', unit: 'kg' }, m2: { v: 2, min: .2, max: 5, label: 'm orange', unit: 'kg' }, m3: { v: 1, min: .2, max: 5, label: 'm green', unit: 'kg' }, u1: { v: 1.5, min: -3, max: 3, step: .05, label: 'u blue', unit: 'm/s' }, u2: { v: -.5, min: -3, max: 3, step: .05, label: 'u orange', unit: 'm/s' }, e: { v: .5, min: 0, max: 1, step: .01, label: 'rubber e' } },
+  plots: [{ label: 'velocities', keys: ['v1', 'v2', 'v3'] }, { label: 'momentum and kinetic energy', keys: ['p', 'K'] }],
+  cam: [0, 3, 8], target: [0, .4, 0], dt: .0001,
+  onParam: () => launch(), reset: () => launch(),
+});
+const { P } = W, HALF = 5, KC = 2e5, WALL_E = .8, VMAX = 4;
+const TYPES = [{ name: 'spring', e: () => 1, color: 0xa8f0b0, f: 1200 }, { name: 'rubber', e: () => P.e, color: 0x55556a, f: 520 }, { name: 'clay', e: () => 0, color: 0xc89060, f: 160 }];
+const track = new THREE.Mesh(new THREE.BoxGeometry(2 * HALF + .8, .1, .3), W.mat(0x2a2a3c)); track.position.y = .2; track.userData.tag = 'track'; W.scene.add(track);
+[-1, 1].forEach(s => { const e = new THREE.Mesh(new THREE.BoxGeometry(.08, .35, .4), W.mat(0x55556a)); e.position.set(s * (HALF + .34), .38, 0); W.scene.add(e); });
+const flash = new THREE.PointLight(0xffffff, 0, 3); W.scene.add(flash);
+function makeGlider(id, name, color, mk) {
+  const mesh = new THREE.Group(), body = new THREE.Mesh(new THREE.BoxGeometry(.54, .25, .45), W.mat(color)); body.castShadow = true; mesh.add(body);
+  const bump = [-1, 1].map(s => { const b = new THREE.Mesh(new THREE.BoxGeometry(.03, .18, .32), W.mat(0xa8f0b0, { roughness: .8 })); b.position.x = s * .285; mesh.add(b); return b; });
+  mesh.userData = { tag: 'glider', id }; W.scene.add(mesh);
+  return { id, name, mesh, bump, m: mk, type: 0, x: 0, v: 0, held: false, xT: 0, on: true };
+}
+const gl = [makeGlider(0, 'blue', 0x8fb8ff, () => P.m1), makeGlider(1, 'orange', 0xffb38f, () => P.m2), makeGlider(2, 'green', 0xa8f0b0, () => P.m3)];
+gl[2].on = false; gl[2].mesh.visible = false;
+function paint(g) { const T = TYPES[g.type]; g.bump.forEach(b => { b.material.color.setHex(T.color); b.scale.set(g.type === 2 ? 2.2 : 1, 1, 1); }); }
+gl.forEach(paint);
+let stuck = new Set(), contacts = new Map(), last = null, wallHit = false;
+function launch() {
+  gl[0].x = -2.5; gl[0].v = P.u1; gl[1].x = 2.5; gl[1].v = P.u2; gl[2].x = 4.2; gl[2].v = 0;
+  gl.forEach(g => g.held = false); stuck.clear(); contacts.clear(); last = null; W.t = 0; W.clear();
+}
+launch();
+W.addBtn('▶', 'launch again', launch);
+const b3 = W.addBtn('3rd', 'add / remove the green glider', () => { gl[2].on = !gl[2].on; gl[2].mesh.visible = gl[2].on; b3.style.opacity = gl[2].on ? 1 : .6; if (gl[2].on) { gl[2].x = freeSpot(4.2); gl[2].v = 0; } unstick(gl[2]); });
+// damping coefficient for target restitution (linear spring-dashpot): e = exp(-ζπ/√(1-ζ²))
+function dampFor(e, mu) { if (e >= 1) return 0; const l = Math.log(Math.max(e, 1e-4)), z = -l / Math.sqrt(Math.PI ** 2 + l * l); return 2 * z * Math.sqrt(KC * mu); }
+const unstick = g => { for (const k of [...stuck]) if (k.split('-').includes(String(g.id))) stuck.delete(k); };
+function freeSpot(x) {   // nearest x on the track not overlapping other active gliders
+  for (let d = 0; d < 10; d += .05) for (const s of [1, -1]) { const c = Math.max(-HALF, Math.min(HALF, x + s * d)); if (gl.every(g => !g.on || g === gl[2] || Math.abs(g.x - c) > .65)) return c; }
+  return x;
+}
+
+// ---------- sound (off by default) ----------
+let AC = null, soundOn = false;
+const snd = W.addBtn('♪', 'sound', () => { if (!AC) AC = new AudioContext(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; if (soundOn) AC.resume(); });
+function blip(f, dur, vol, type = 'square') {
+  if (!soundOn || !AC || vol < .003) return; const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+  o.type = type; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * .6, t + dur);
+  g.gain.setValueAtTime(Math.min(.25, vol), t); g.gain.exponentialRampToValueAtTime(1e-4, t + dur); o.connect(g).connect(AC.destination); o.start(t); o.stop(t + dur + .02);
+}
+const sounds = [];
+
+// ---------- pointer: drag + flick, tap to swap bumper, tap track to place green ----------
+const tagOf = o => { while (o && !o.userData.tag) o = o.parent; return o ? o.userData : {}; };
+let grab = null, p0 = null, moved = false, hist = [];
+W.drag(() => [track, ...gl.filter(g => g.on).map(g => g.mesh)], {
+  start: (h, e) => {
+    const u = tagOf(h.object); grab = u.tag === 'glider' ? gl[u.id] : 'track'; p0 = [e.clientX, e.clientY, h.point.x]; moved = false;
+    if (grab !== 'track') { hist = [[performance.now(), grab.x]]; }
+  },
+  move: (p, _, e) => {
+    if (Math.hypot(e.clientX - p0[0], e.clientY - p0[1]) > 6 && !moved) { moved = true; if (grab !== 'track') { grab.held = true; grab.xT = grab.x; unstick(grab); } }
+    if (!moved || grab === 'track') return;
+    // limit to the free space between neighbours
+    let lo = -HALF, hi = HALF; for (const g of gl) if (g.on && g !== grab) { if (g.x < grab.x) lo = Math.max(lo, g.x + .6); else hi = Math.min(hi, g.x - .6); }
+    grab.xT = Math.max(lo, Math.min(hi, p.x)); hist.push([performance.now(), grab.xT]); if (hist.length > 12) hist.shift();
+  },
+  end: () => {
+    if (grab === 'track') { if (!moved) { const g = gl[2]; g.on = true; g.mesh.visible = true; b3.style.opacity = 1; unstick(g); g.x = freeSpot(Math.max(-HALF, Math.min(HALF, p0[2]))); g.v = 0; } }
+    else if (grab) {
+      if (moved) {   // flick: velocity from the last ~80 ms of pointer motion
+        const now = performance.now(), h = hist.filter(q => now - q[0] < 90); let v = 0;
+        if (h.length >= 2) { const a = h[0], b = h[h.length - 1]; v = (b[1] - a[1]) / Math.max(.016, (b[0] - a[0]) / 1000); }
+        grab.v = Math.max(-VMAX, Math.min(VMAX, v)); grab.held = false;
+      } else { grab.type = (grab.type + 1) % TYPES.length; paint(grab); unstick(grab); W.toast(`${grab.name}: ${TYPES[grab.type].name} bumper · e = ${(+TYPES[grab.type].e().toFixed(2))}`); }
+    }
+    grab = null;
+  },
+});
+
+// ---------- orange mass slider: snaps to simple ratios of blue ----------
+const sl = document.getElementById('fr'), fl = document.getElementById('fl'), ticks = document.getElementById('ticks');
+const RAT = [.5, 1, 2, 3, 4];
+const tk = RAT.map(() => { const i = document.createElement('i'); ticks.appendChild(i); return i; });
+sl.oninput = () => { let m = +sl.value; for (const r of RAT) if (Math.abs(m - r * P.m1) < .06) m = r * P.m1; W.setParam('m2', +m.toFixed(2)); contacts.forEach(c => c.clean = false); };
+
+let idleT = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 7) {
+    idleT = 0; W.setParam('m1', +rnd(.3, 4).toFixed(1)); W.setParam('m2', +rnd(.3, 4).toFixed(1)); W.setParam('u1', +rnd(.5, 2.5).toFixed(2)); W.setParam('u2', +rnd(-2, .5).toFixed(2)); W.setParam('e', +Math.random().toFixed(2));
+    gl[0].type = Math.floor(Math.random() * 3); gl[1].type = Math.floor(Math.random() * 3); gl.forEach(paint); launch();
+  }
+  const act = gl.filter(g => g.on);
+  const n = Math.max(1, Math.min(2000, Math.round(dt / W.dt)));
+  act.forEach(g => { if (g.held) g.dx = (g.xT - g.x) / n; });
+  W.substeps(dt, h => {
+    act.sort((a, b) => a.x - b.x);
+    const F = new Array(act.length).fill(0);
+    let nContact = 0;
+    for (let i = 0; i + 1 < act.length; i++) {
+      const a = act[i], b = act[i + 1], key = Math.min(a.id, b.id) + '-' + Math.max(a.id, b.id);
+      const ma = a.m(), mb = b.m(), e = Math.min(TYPES[a.type].e(), TYPES[b.type].e());
+      if (stuck.has(key)) {
+        if (a.held || b.held) { stuck.delete(key); continue; }
+        const vv = (ma * a.v + mb * b.v) / (ma + mb); a.v = b.v = vv; continue;
+      }
+      const gap = b.x - a.x - .6;
+      if (gap < 0) {
+        nContact++;
+        let c = contacts.get(key);
+        if (!c) { c = { a, b, ua: a.v, ub: b.v, ma, mb, e, clean: !a.held && !b.held, t: W.t }; contacts.set(key, c);
+          sounds.push([TYPES[a.type].e() < TYPES[b.type].e() ? TYPES[a.type].f : TYPES[b.type].f, Math.abs(a.v - b.v) * .06]); }
+        if (a.held || b.held) c.clean = false;
+        const mu = a.held ? mb : b.held ? ma : ma * mb / (ma + mb), cd = dampFor(e, mu);
+        let f = KC * -gap + cd * (a.v - b.v); if (f < 0) f = 0;
+        F[i] -= f; F[i + 1] += f;
+        // clay: once the approach speed has been absorbed (relative velocity reaches zero) they move as one
+        if (e < .02 && a.v - b.v <= 1e-3 && !a.held && !b.held) { const vv = (ma * a.v + mb * b.v) / (ma + mb); a.v = b.v = vv; F[i] += f; F[i + 1] -= f; stuck.add(key); finish(key, c, vv, vv); }
+      } else if (contacts.has(key)) { const c = contacts.get(key); finish(key, c, a.v, b.v); }
+    }
+    if (nContact > 1) contacts.forEach(c => c.clean = false);
+    act.forEach((g, i) => {
+      if (g.held) { g.v = g.dx / h; g.x += g.dx; return; }
+      g.v += F[i] / g.m() * h; g.x += g.v * h;
+      if (Math.abs(g.x) > HALF && g.x * g.v > 0) { g.x = Math.sign(g.x) * HALF; g.v = -WALL_E * g.v; contacts.forEach(c => { if (c.a === g || c.b === g) c.clean = false; }); sounds.push([300, Math.abs(g.v) * .03]); }
+    });
+  });
+  function finish(key, c, va, vb) { contacts.delete(key); last = { ...c, va, vb }; }
+  if (sounds.length) { const s = sounds.reduce((a, b) => b[1] > a[1] ? b : a); blip(s[0], .05, s[1]); sounds.length = 0; }
+  let anyC = contacts.size > 0;
+  for (const g of gl) { g.mesh.position.set(g.x, .38, 0); g.mesh.children[0].scale.y = .7 + .3 * Math.sqrt(g.m()); }
+  flash.position.set(act.reduce((s, g) => s + g.x, 0) / act.length, .8, .5); flash.intensity = anyC ? 4 : flash.intensity * .9;
+  // slider
+  if (document.activeElement !== sl) sl.value = P.m2;
+  RAT.forEach((r, i) => { tk[i].style.left = (r * P.m1 - .2) / 4.8 * 100 + '%'; tk[i].style.display = r * P.m1 <= 5 ? '' : 'none'; tk[i].classList.toggle('hot', Math.abs(P.m2 - r * P.m1) < 1e-6); });
+  fl.textContent = `orange ${P.m2.toFixed(2)} kg · blue ${P.m1.toFixed(2)} kg${gl[2].on ? ` · green ${P.m3.toFixed(2)} kg` : ''}`;
+  const p = act.reduce((s, g) => s + g.m() * g.v, 0), K = act.reduce((s, g) => s + .5 * g.m() * g.v * g.v, 0);
+  W.record({ t: W.t, v1: gl[0].v, v2: gl[1].v, v3: gl[2].on ? gl[2].v : 0, p, K });
+  let txt;
+  if (!last) txt = gl[0].v <= gl[1].v && !gl[2].on && !contacts.size ? 'no impact yet (u blue ≤ u orange: flick one)' : 'waiting for an impact…';
+  else {
+    const { a, b, ua, ub, ma, mb, e, va, vb, clean } = last, M = ma + mb, pT = ma * ua + mb * ub;
+    const ea = (pT + mb * e * (ub - ua)) / M, eb = (pT + ma * e * (ua - ub)) / M, mu = ma * mb / M;
+    const dK = -.5 * mu * (1 - e * e) * (ua - ub) ** 2, dKs = .5 * ma * va * va + .5 * mb * vb * vb - .5 * ma * ua * ua - .5 * mb * ub * ub;
+    txt = `last impact ${a.name}–${b.name} (${TYPES[a.type].name}/${TYPES[b.type].name}, e = ${e.toFixed(2)})\nbefore  u = ${ua.toFixed(4)}, ${ub.toFixed(4)}\ntheory  v = ${ea.toFixed(4)}, ${eb.toFixed(4)}\nsim     v = ${va.toFixed(4)}, ${vb.toFixed(4)}\nΔK theory ${dK.toFixed(4)} J, sim ${dKs.toFixed(4)} J${clean ? '' : '\n(disturbed by a hand, wall or third glider — two-body theory does not apply)'}`;
+  }
+  W.check(`${txt}\ntotal p = ${p.toFixed(4)} kg·m/s, K = ${K.toFixed(4)} J`);
+});
+</script></body></html>

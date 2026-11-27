@@ -1,0 +1,245 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="vr" type="range" min="0" max="1000" step="1" value="500"><span id="vl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const CEN = new THREE.Vector3(0, 2, 0);
+const W = world({
+  title: 'Tennis Racket', line: 'flick an object to toss it · tap a coloured axis to spin about it · tap the object to catch · slide how steady the hand is',
+  eq: '$$I_1\\dot\\omega_1=(I_2-I_3)\\,\\omega_2\\omega_3,\\quad I_2\\dot\\omega_2=(I_3-I_1)\\,\\omega_3\\omega_1,\\quad I_3\\dot\\omega_3=(I_1-I_2)\\,\\omega_1\\omega_2$$$$2E=\\sum I_i\\omega_i^2,\\qquad L^2=\\sum I_i^2\\omega_i^2,\\qquad \\dot q=\\tfrac12\\,q\\otimes(0,\\boldsymbol\\omega)$$$$L^2>2EI_2:\\ \\ \\nu^2=\\frac{(I_3-I_2)(L^2-2EI_1)}{I_1I_2I_3},\\ k^2=\\frac{(I_2-I_1)(2EI_3-L^2)}{(I_3-I_2)(L^2-2EI_1)}$$$$\\omega_2\\propto\\operatorname{sn}(\\nu t,k),\\qquad T_{flip}=\\frac{2K(k)}{\\nu}$$',
+  notes: 'Torque-free rigid body in microgravity (Landau & Lifshitz §37). I₁ < I₂ < I₃ are computed from the same boxes the objects are drawn from: phone 71×147×8 mm, 170 g; racket = handle, throat, a 16-piece elliptic frame and the string bed, 310 g; T-handle (Dzhanibekov’s wing nut) = 90 mm bar + 60 mm stem, 55 g. For L² < 2EI₂ swap indices 1 ↔ 3. ω₂ (the intermediate component) changes sign once per T_flip; K(k) by the arithmetic–geometric mean. The hand error rotates the spin axis by the chosen angle in a random direction. The ghost copy starts with the axis turned a further 0.05°. Bumping a wall only reverses the drift velocity (spin unchanged). Verlet does not apply to this first-order state and falls back to rk4.',
+  params: { spin: { v: 12, min: 3, max: 30, step: .5, label: 'toss spin', unit: 'rad/s' }, twin: { v: .05, min: 0, max: 1, step: .01, label: 'ghost offset', unit: '°' } },
+  plots: [{ label: 'body ω₁ ω₂ ω₃ (rad/s)', keys: ['w1', 'w2', 'w3'] }, { label: 'polhode: ω₂ vs ω₁', keys: ['w1', 'w2'], xy: true }],
+  cam: [0, 2.6, 6.2], target: [0, 2, 0], integrator: 'rk4', dt: .002,
+  reset: () => { choose(cur); },
+});
+const { P } = W;
+W.floor.visible = W.grid.visible = false; W.scene.fog = null;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'racket', DISC = { flip: 'it flips by itself', major: 'steady about the largest axis', minor: 'steady about the smallest axis', patient: 'a very steady hand: 8 s before the first flip', twin: 'twins disagree', tee: 'the wing nut flipped ten times', racket: 'the racket flips — the theorem’s namesake' };
+const loadJ = k => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (e) { return {}; } };
+const saveJ = (k, o) => { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+function found(id) { const a = loadJ('mech-found'); a[PAGE] = { ...(a[PAGE] || {}) }; if (a[PAGE][id]) return; a[PAGE][id] = true; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = () => { const s = loadJ('mech-score')[PAGE]; return typeof s === 'number' ? s : (s && s.best) || 0; };
+let score = 0, bestV = bestOf(), goalTxt = '';
+function goal(t) { const h = `${t}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalTxt) { goalTxt = h; goalEl.innerHTML = h; } }
+function win(pts, msg) { score += pts; bestV = Math.max(bestV, score); const s = loadJ('mech-score'), o = s[PAGE] && typeof s[PAGE] === 'object' ? s[PAGE] : {}; s[PAGE] = { ...o, best: bestV, last: score }; saveJ('mech-score', s); goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sound', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05) { if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, actx.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- cabin ----------
+const tex = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
+const panelTex = tex(256, 256, (c, w, h) => { c.fillStyle = '#c9ccd2'; c.fillRect(0, 0, w, h); c.strokeStyle = '#9a9ea8'; c.lineWidth = 3; c.strokeRect(4, 4, w - 8, h - 8); c.fillStyle = '#8a8e98'; for (const [x, y] of [[14, 14], [w - 14, 14], [14, h - 14], [w - 14, h - 14]]) { c.beginPath(); c.arc(x, y, 4, 0, 7); c.fill(); } c.fillStyle = '#e2e4e8'; c.fillRect(30, 40, 90, 50); c.fillStyle = '#5a6a8a'; c.fillRect(150, 150, 60, 12); });
+panelTex.wrapS = panelTex.wrapT = THREE.RepeatWrapping; panelTex.repeat.set(4, 3);
+const cabin = new THREE.Mesh(new THREE.BoxGeometry(9, 6, 9), W.mat(0xffffff, { map: panelTex, side: THREE.BackSide, metalness: .1, roughness: .7 })); cabin.position.y = 2; cabin.receiveShadow = true; W.scene.add(cabin);
+W.scene.add(new THREE.PointLight(0xfff2e0, 18, 20)).position.set(0, 4.5, 2);
+const earthTex = tex(512, 256, (c, w, h) => { c.fillStyle = '#1d4f9a'; c.fillRect(0, 0, w, h); c.fillStyle = '#3f7a3a'; for (let i = 0; i < 18; i++) { c.beginPath(); c.ellipse(rnd(0, w), rnd(40, h - 40), rnd(20, 70), rnd(10, 40), rnd(0, 3), 0, 7); c.fill(); } c.fillStyle = '#ffffffaa'; for (let i = 0; i < 40; i++) { c.beginPath(); c.ellipse(rnd(0, w), rnd(0, h), rnd(10, 50), rnd(3, 8), rnd(-.3, .3), 0, 7); c.fill(); } });
+earthTex.wrapS = THREE.RepeatWrapping;
+const win1 = new THREE.Mesh(new THREE.CircleGeometry(1.1, 48), new THREE.MeshBasicMaterial({ map: earthTex })); win1.position.set(-1.6, 2.6, -4.48); W.scene.add(win1);
+const frame = new THREE.Mesh(new THREE.TorusGeometry(1.15, .08, 12, 48), W.mat(0x8a8e98, { metalness: .8 })); frame.position.copy(win1.position); W.scene.add(frame);
+const rail = W.mat(0xe0b040, { metalness: .3, roughness: .5 });
+for (const [x, z, ry] of [[-4.4, 0, 0], [4.4, 0, 0], [0, -4.4, Math.PI / 2]]) { const r = new THREE.Mesh(new THREE.CylinderGeometry(.04, .04, 6, 10), rail); r.rotation.z = Math.PI / 2; r.rotation.y = ry + Math.PI / 2; r.position.set(x, 1.0, z); W.scene.add(r); }
+// floating clutter (drifting)
+const pen = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .5, 10), W.mat(0x2a5ad0, { metalness: .2 })); W.scene.add(pen);
+const note = new THREE.Mesh(new THREE.PlaneGeometry(.3, .3), W.mat(0xf5e070, { metalness: 0, side: THREE.DoubleSide })); W.scene.add(note);
+const dr = [0, 1, 2, 3, 4, 5].map(() => new Drift(-1, 1, 10, 30));
+
+// ---------- objects from boxes ----------
+const OBJ = {
+  phone: { name: 'phone', ds: 7, boxes: [[.17, .071, .147, .008, 0, 0, 0]] },
+  racket: { name: 'tennis racket', ds: 3.2, boxes: (() => { const b = [[.10, .028, .20, .024, 0, -.26, 0], [.03, .02, .10, .015, 0, -.115, 0], [.02, .22, .29, .002, 0, .10, 0]]; for (let i = 0; i < 16; i++) { const a = i / 16 * Math.PI * 2; b.push([.16 / 16, .02, .02, .018, .12 * Math.cos(a), .10 + .155 * Math.sin(a), 0]); } return b; })() },
+  tee: { name: 'wing nut (T-handle)', ds: 13, boxes: [[.03, .09, .014, .014, 0, 0, 0], [.025, .014, .06, .014, 0, -.037, 0]] },
+};
+for (const o of Object.values(OBJ)) {
+  let m = 0; const c = [0, 0, 0]; for (const b of o.boxes) { m += b[0]; for (let k = 0; k < 3; k++) c[k] += b[0] * b[4 + k]; } for (let k = 0; k < 3; k++) c[k] /= m;
+  const I = [0, 0, 0]; for (const [bm, sx, sy, sz, x, yy, z] of o.boxes) { const d = [x - c[0], yy - c[1], z - c[2]]; I[0] += bm * (sy * sy + sz * sz) / 12 + bm * (d[1] * d[1] + d[2] * d[2]); I[1] += bm * (sx * sx + sz * sz) / 12 + bm * (d[0] * d[0] + d[2] * d[2]); I[2] += bm * (sx * sx + sy * sy) / 12 + bm * (d[0] * d[0] + d[1] * d[1]); }
+  Object.assign(o, { m, c, I, ord: [0, 1, 2].sort((a, b) => I[a] - I[b]) });
+}
+function visual(key, ghost) {
+  const o = OBJ[key], g = new THREE.Group(), inner = new THREE.Group(); g.add(inner); inner.position.set(-o.c[0], -o.c[1], -o.c[2]); g.scale.setScalar(o.ds);
+  const gm = c => ghost ? new THREE.MeshBasicMaterial({ color: 0x9ee7f0, transparent: true, opacity: .18, wireframe: true }) : c;
+  const add = (geo, mat, x = 0, yy = 0, z = 0) => { const m = new THREE.Mesh(geo, gm(mat)); m.position.set(x, yy, z); m.castShadow = !ghost; inner.add(m); return m; };
+  if (key === 'phone') {
+    const scr = tex(128, 256, (c, w, h) => { const gr = c.createLinearGradient(0, 0, w, h); gr.addColorStop(0, '#2a3a7a'); gr.addColorStop(1, '#7a3a6a'); c.fillStyle = gr; c.fillRect(0, 0, w, h); const cols = ['#ff6b6b', '#ffd93d', '#6bcB77', '#4d96ff', '#f5f5f5', '#ff9f45']; for (let r = 0; r < 5; r++) for (let q = 0; q < 4; q++) { c.fillStyle = cols[(r * 4 + q) % 6]; c.beginPath(); c.roundRect(10 + q * 29, 30 + r * 38, 20, 20, 5); c.fill(); } c.fillStyle = '#fff'; c.font = '20px sans-serif'; c.fillText('12:34', 38, 22); });
+    const side = W.mat(0x30323a, { metalness: .8, roughness: .3 });
+    add(new THREE.BoxGeometry(.071, .147, .008), [side, side, side, side, W.mat(0xffffff, { map: scr, emissive: 0xffffff, emissiveMap: scr, emissiveIntensity: .35, roughness: .1 }), W.mat(0x1c1c22, { roughness: .4 })]);
+    add(new THREE.BoxGeometry(.022, .03, .003), W.mat(0x111111), -.016, .05, -.005);
+  } else if (key === 'racket') {
+    add(new THREE.BoxGeometry(.028, .20, .024), W.mat(0xf0f0f0, { metalness: 0, roughness: .8 }), 0, -.26, 0);
+    add(new THREE.BoxGeometry(.03, .03, .026), W.mat(0x222222), 0, -.365, 0);
+    [-1, 1].forEach(s => { const t = add(new THREE.BoxGeometry(.012, .12, .015), W.mat(0xc02828, { metalness: .3 }), s * .02, -.11, 0); t.rotation.z = s * .25; });
+    const curve = new THREE.EllipseCurve(0, .10, .12, .155), pts = curve.getPoints(64).map(p => new THREE.Vector3(p.x, p.y, 0));
+    add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 96, .009, 8, true), W.mat(0xc02828, { metalness: .3, roughness: .35 }));
+    if (!ghost) { const sp = []; for (let x = -.11; x <= .11; x += .016) { const h = .155 * Math.sqrt(Math.max(0, 1 - (x / .12) ** 2)) * .97; sp.push(x, .10 - h, 0, x, .10 + h, 0); } for (let yy = -.145; yy <= .145; yy += .016) { const w = .12 * Math.sqrt(Math.max(0, 1 - (yy / .155) ** 2)) * .97; sp.push(-w, .10 + yy, 0, w, .10 + yy, 0); } const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)); inner.add(new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ color: 0xf0f0e0 }))); }
+  } else {
+    const brass = W.mat(0xd4a84a, { metalness: .9, roughness: .3 });
+    add(new THREE.CylinderGeometry(.007, .007, .09, 16).rotateZ(Math.PI / 2), brass);
+    [-1, 1].forEach(s => add(new THREE.SphereGeometry(.009, 12, 8), brass, s * .045, 0, 0));
+    add(new THREE.CylinderGeometry(.007, .007, .06, 16), brass, 0, -.037, 0);
+    add(new THREE.CylinderGeometry(.011, .011, .012, 6), brass, 0, -.062, 0);
+  }
+  if (!ghost) { const hit = new THREE.Mesh(new THREE.SphereGeometry(key === 'racket' ? .3 : key === 'phone' ? .09 : .06, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); hit.userData.tag = { t: 'obj' }; g.add(hit); }
+  return g;
+}
+// principal-axis handles (minor red, intermediate gold, major blue)
+const AXC = [0xff6b6b, 0xf5d76e, 0x6ba8ff];
+const axG = new THREE.Group(); W.scene.add(axG);
+const axes = [0, 1, 2].map(r => { const m = new THREE.Mesh(new THREE.CylinderGeometry(.025, .025, 1, 8), new THREE.MeshBasicMaterial({ color: AXC[r], transparent: true, opacity: .75 })); const hit = new THREE.Mesh(new THREE.CylinderGeometry(.12, .12, 1, 6), new THREE.MeshBasicMaterial({ visible: false })); hit.userData.tag = { t: 'axis', r }; m.add(hit); axG.add(m); return m; });
+
+// ---------- physics ----------
+let cur = 'phone', O = OBJ.phone, obj = null, ghost = null, y = null, yg = null, pos = new THREE.Vector3(), vel = new THREE.Vector3(), state = 'held', flips = 0, flipsG = 0, sgn = 0, sgnG = 0, flipT = [], tossT = 0, tossAxis = 1, firstFlip = null;
+function fb(s) { const I = O.I, [qw, qx, qy, qz, a, b, c] = s; return [-.5 * (qx * a + qy * b + qz * c), .5 * (qw * a + qy * c - qz * b), .5 * (qw * b + qz * a - qx * c), .5 * (qw * c + qx * b - qy * a), (I[1] - I[2]) * b * c / I[0], (I[2] - I[0]) * c * a / I[1], (I[0] - I[1]) * a * b / I[2]]; }
+const f = (t, s) => fb(s);
+const norm = s => { const n = Math.hypot(s[0], s[1], s[2], s[3]); for (let i = 0; i < 4; i++) s[i] /= n; return s; };
+const INT = (fn, s, t, h) => { if (W.method !== 'verlet') return W.integrate(fn, s, t, h); const m = W.method; W.method = 'rk4'; const r = W.integrate(fn, s, t, h); W.method = m; return r; };
+const E = s => .5 * (O.I[0] * s[4] ** 2 + O.I[1] * s[5] ** 2 + O.I[2] * s[6] ** 2);
+const Lb = s => [O.I[0] * s[4], O.I[1] * s[5], O.I[2] * s[6]];
+const Lw = s => new THREE.Vector3(...Lb(s)).applyQuaternion(new THREE.Quaternion(s[1], s[2], s[3], s[0]));
+let E0 = 0, Lw0 = new THREE.Vector3();
+function choose(k) {
+  cur = k; O = OBJ[k];
+  if (obj) W.scene.remove(obj); if (ghost) W.scene.remove(ghost);
+  obj = visual(k, false); ghost = visual(k, true); W.scene.add(obj); W.scene.add(ghost);
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(.3, -.4, .1));
+  y = [q.w, q.x, q.y, q.z, 0, 0, 0]; yg = y.slice(); state = 'held'; pos.copy(CEN); vel.set(0, 0, 0); flips = flipsG = 0; W.clear();
+  const L = [O.ds * .9, O.ds * .9, O.ds * .9]; axes.forEach((a, r) => { a.scale.y = (k === 'racket' ? .6 : k === 'phone' ? .32 : .2) * O.ds; });
+}
+// toss with the axis (body frame) turned by err degrees in a random direction
+function tossBody(axisB, w, errDeg = errOf()) {
+  const a = new THREE.Vector3(...axisB).normalize(), p = new THREE.Vector3(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).cross(a).normalize();
+  const turn = (v, d) => v.clone().applyAxisAngle(p, d * Math.PI / 180);
+  const v1 = turn(a, errDeg), v2 = turn(a, errDeg + P.twin);
+  y = [y[0], y[1], y[2], y[3], v1.x * w, v1.y * w, v1.z * w]; yg = [y[0], y[1], y[2], y[3], v2.x * w, v2.y * w, v2.z * w];
+  state = 'fly'; flips = flipsG = 0; sgn = sgnG = 0; flipT = []; tossT = 0; firstFlip = null; E0 = E(y); Lw0 = Lw(y); W.clear();
+  vel.set(rnd(-.05, .05), rnd(.02, .08), rnd(-.05, .05)); pos.copy(CEN);
+  const dom = [0, 1, 2].reduce((b, i) => Math.abs(a.getComponent(i)) > Math.abs(a.getComponent(b)) ? i : b, 0); tossAxis = O.ord.indexOf(dom);
+  blip(500 + tossAxis * 150, .12); missed = false;
+}
+const axisVec = r => { const v = [0, 0, 0]; v[O.ord[r]] = 1; return v; };
+function catchIt() {
+  if (state !== 'fly') return; state = 'held';
+  if (chI === 0 && !W.idle) { if (flips === tgtN) { win(10 * tgtN, `${tgtN} flips, caught`); nextCh(); } else W.toast(`caught after ${flips} flip${flips === 1 ? '' : 's'} · wanted ${tgtN}`); }
+  blip(300, .15);
+}
+// analytic flip interval
+function agm(a, b) { for (let i = 0; i < 40 && Math.abs(a - b) > 1e-15; i++) [a, b] = [(a + b) / 2, Math.sqrt(a * b)]; return a; }
+function flipTheory(s) {
+  const [i1, i2, i3] = O.ord.map(i => O.I[i]), e2 = 2 * E(s), L2 = Lb(s).reduce((a, b) => a + b * b, 0);
+  let nu2, k2;
+  if (L2 > e2 * i2) { nu2 = (i3 - i2) * (L2 - e2 * i1) / (i1 * i2 * i3); k2 = (i2 - i1) * (e2 * i3 - L2) / ((i3 - i2) * (L2 - e2 * i1)); }
+  else { nu2 = (i2 - i1) * (e2 * i3 - L2) / (i1 * i2 * i3); k2 = (i3 - i2) * (L2 - e2 * i1) / ((i2 - i1) * (e2 * i3 - L2)); }
+  if (!(nu2 > 0) || !(k2 >= 0) || k2 >= 1) return { T: Infinity, k2 };
+  const K = Math.PI / (2 * agm(1, Math.sqrt(1 - k2)));
+  return { T: 2 * K / Math.sqrt(nu2), k2, polhode: L2 > e2 * i2 ? 'around the largest axis' : 'around the smallest axis' };
+}
+
+// ---------- pointer ----------
+let ptr = null;
+const tagOf = o => { while (o && !o.userData.tag) o = o.parent; return o ? o.userData.tag : null; };
+W.drag(() => [obj, ...axes], {
+  plane: h => new THREE.Plane().setFromNormalAndCoplanarPoint(W.camera.getWorldDirection(new THREE.Vector3()), h.point),
+  start: (h, e) => { ptr = { tag: tagOf(h.object), sx: e.clientX, sy: e.clientY, moved: 0, hist: [] }; },
+  move: (p, h, e) => { const q = ptr; if (!q) return; q.moved = Math.max(q.moved, Math.hypot(e.clientX - q.sx, e.clientY - q.sy)); q.hist.push([performance.now(), e.clientX, e.clientY]); if (q.hist.length > 8) q.hist.shift(); },
+  end: () => {
+    const q = ptr; ptr = null; if (!q) return;
+    if (q.moved < 6) { if (q.tag?.t === 'axis') { if (state === 'fly') state = 'held'; tossBody(axisVec(q.tag.r), P.spin); } else if (state === 'fly') catchIt(); else tossBody(axisVec(1), P.spin); return; }
+    const now = performance.now(), r = q.hist.filter(z => now - z[0] < 150); if (r.length < 2) return;
+    const a = r[0], b = r[r.length - 1], dt = Math.max(.01, (b[0] - a[0]) / 1000), dx = (b[1] - a[1]) / dt, dy = -(b[2] - a[2]) / dt, sp = Math.hypot(dx, dy);
+    const cam = W.camera, right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0), up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1), fwd = cam.getWorldDirection(new THREE.Vector3());
+    const dragW = right.multiplyScalar(dx).add(up.multiplyScalar(dy)).normalize(), axW = fwd.clone().negate().cross(dragW).normalize().negate();
+    const axB = axW.applyQuaternion(new THREE.Quaternion(y[1], y[2], y[3], y[0]).invert());
+    if (state === 'fly') state = 'held';
+    tossBody([axB.x, axB.y, axB.z], Math.max(4, Math.min(30, sp / 60)), 0);
+  },
+});
+
+// ---------- slider: hand steadiness ----------
+const sl = document.getElementById('vr'), vl = document.getElementById('vl'), ticksEl = document.getElementById('ticks');
+const toE = v => .01 * 2000 ** (v / 1000), toV = e => 1000 * Math.log(e / .01) / Math.log(2000);
+const TK = [.1, .5, 1, 2, 5, 10].map(e => { const i = document.createElement('i'); i.style.left = toV(e) / 10 + '%'; ticksEl.appendChild(i); return [e, i]; });
+const errOf = () => toE(+sl.value);
+sl.value = toV(2);
+sl.onchange = () => { const e = errOf(), n = TK.reduce((b, t) => Math.abs(Math.log(t[0] / e)) < Math.abs(Math.log(b / e)) ? t[0] : b, 1); if (Math.abs(Math.log(n / e)) < .12) sl.value = toV(n); };
+
+// ---------- keys ----------
+let charge = null;
+W.key('Space', 'toss about the middle axis (hold for more spin)', on => { if (on) charge = performance.now(); else if (charge) { const k = Math.min(1, (performance.now() - charge) / 1200); charge = null; if (state === 'fly') state = 'held'; tossBody(axisVec(1), P.spin * (.6 + 1.2 * k)); } }, true);
+W.key('a', 'toss about the smallest axis', () => { state = 'held'; tossBody(axisVec(0), P.spin); });
+W.key('s', 'toss about the middle axis', () => { state = 'held'; tossBody(axisVec(1), P.spin); });
+W.key('d', 'toss about the largest axis', () => { state = 'held'; tossBody(axisVec(2), P.spin); });
+W.key('c', 'catch', catchIt);
+W.key('1', 'phone', () => choose('phone')); W.key('2', 'tennis racket', () => choose('racket')); W.key('3', 'wing nut', () => choose('tee'));
+W.addBtn('phone', 'phone (1)', () => choose('phone')); W.addBtn('racket', 'tennis racket (2)', () => choose('racket')); W.addBtn('nut', 'wing nut (3)', () => choose('tee'));
+
+// ---------- challenges ----------
+let chI = 0, tgtN = 3, missed = false;
+function nextCh() { chI = (chI + 1) % 3; tgtN = 2 + Math.floor(Math.random() * 4); }
+const CH = () => [`flip it exactly ${tgtN}× then catch (C / tap) · ${flips}`, `toss so it does not flip for 10 s · ${state === 'fly' && !flips ? tossT.toFixed(1) : '0.0'}`, `make the ghost twin fall two flips apart · ${flips} vs ${flipsG}`][chI];
+
+// ---------- idle ----------
+const eDrift = new Drift(.2, 8, 10, 30); let idleNext = 1;
+
+// ---------- loop ----------
+choose('phone');
+let chkT = 0, plotT = 0;
+W.run(dt => {
+  dr.forEach(d => d.update(dt));
+  pen.position.set(2.5 + dr[0].v * .8, 3 + dr[1].v * .6, -2 + dr[2].v); pen.rotation.set(W.t * .1 + dr[3].v, dr[4].v * 2, dr[5].v);
+  note.position.set(-2.8 + dr[2].v * .6, 1.2 + dr[0].v * .5, 1 + dr[4].v); note.rotation.set(dr[5].v * 2, W.t * .07, dr[1].v);
+  earthTex.offset.x += dt * .004;
+  if (W.idle) { if ((idleNext -= dt) < 0) { if (state === 'fly' && Math.random() < .4) state = 'held'; else { eDrift.update(rnd(5, 15)); sl.value = toV(eDrift.v); const r = Math.random(); if (r < .15) choose(['phone', 'racket', 'tee'][Math.floor(Math.random() * 3)]); tossBody(axisVec(r < .7 ? 1 : r < .85 ? 0 : 2), P.spin * rnd(.7, 1.3)); } idleNext = rnd(8, 25); } }
+  if (state === 'fly') {
+    tossT += dt;
+    W.substeps(dt, h => {
+      y = norm(INT(f, y, W.t, h)); yg = norm(INT(f, yg, W.t, h));
+      const w2 = y[4 + O.ord[1]], wn = Math.hypot(y[4], y[5], y[6]), s = Math.abs(w2) > .5 * wn ? Math.sign(w2) : 0;
+      if (s) { if (sgn && s !== sgn) { flips++; flipT.push(W.t); if (firstFlip === null) firstFlip = tossT; blip(700 + flips * 60, .08); } sgn = s; }
+      const g2 = yg[4 + O.ord[1]], gn = Math.hypot(yg[4], yg[5], yg[6]), sg = Math.abs(g2) > .5 * gn ? Math.sign(g2) : 0;
+      if (sg) { if (sgnG && sg !== sgnG) flipsG++; sgnG = sg; }
+    });
+    pos.addScaledVector(vel, dt); for (const k of ['x', 'z']) if (Math.abs(pos[k]) > 2.5) { vel[k] *= -1; pos[k] = Math.sign(pos[k]) * 2.5; } if (pos.y > 3.6 || pos.y < .8) { vel.y *= -1; pos.y = Math.max(.8, Math.min(3.6, pos.y)); }
+    if (flips >= 1) { found('flip'); if (cur === 'racket') found('racket'); }
+    if (cur === 'tee' && flips >= 10) found('tee');
+    if (firstFlip !== null && firstFlip > 8 && tossAxis === 1) found('patient');
+    if (!flips && tossT > 12 && tossAxis === 2) found('major');
+    if (!flips && tossT > 12 && tossAxis === 0) found('minor');
+    if (Math.abs(flips - flipsG) >= 2) found('twin');
+    if (!W.idle) {
+      if (chI === 1 && !flips && tossT > 10 && !missed) { missed = true; win(15, tossAxis === 1 ? 'ten calm seconds about the middle axis!' : 'ten calm seconds'); nextCh(); }
+      if (chI === 2 && Math.abs(flips - flipsG) >= 2 && !missed) { missed = true; win(20, 'the twins went separate ways'); nextCh(); }
+    }
+  } else { pos.lerp(CEN, Math.min(1, dt * 3)); W.t += dt; }
+  obj.position.copy(pos); obj.quaternion.set(y[1], y[2], y[3], y[0]);
+  ghost.position.copy(pos); ghost.quaternion.set(yg[1], yg[2], yg[3], yg[0]); ghost.visible = state === 'fly';
+  axG.position.copy(pos); axG.quaternion.copy(obj.quaternion); axG.visible = state !== 'fly';
+  axes.forEach((a, r) => { const v = new THREE.Vector3(...axisVec(r)); a.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), v); });
+  TK.forEach(([e, i]) => i.classList.toggle('hot', Math.abs(Math.log(errOf() / e)) < .02));
+  vl.textContent = `hand error ${errOf() < 1 ? errOf().toFixed(2) : errOf().toFixed(1)}° · ${O.name} · ${state === 'fly' ? `flips ${flips}` : 'in hand'}`;
+  goal(CH());
+  if ((plotT += dt) > .03 && state === 'fly') { plotT = 0; W.record({ t: W.t, w1: y[4 + O.ord[0]], w2: y[4 + O.ord[1]], w3: y[4 + O.ord[2]], E: E(y) }); }
+  if ((chkT += dt) > .25) { chkT = 0;
+    const Is = O.ord.map(i => O.I[i]), th = flipTheory(y), Lnow = Lw(y), dE = (E(y) - E0) / (E0 || 1), dL = Lnow.clone().sub(Lw0).length() / (Lw0.length() || 1);
+    const meas = flipT.length > 1 ? (flipT[flipT.length - 1] - flipT[0]) / (flipT.length - 1) : NaN;
+    W.check(`${O.name}, m = ${(O.m * 1000).toFixed(0)} g, ${W.method === 'verlet' ? 'rk4 (verlet n/a)' : W.method}, dt = ${W.dt}\nI₁ I₂ I₃ = ${Is.map(v => v.toExponential(3)).join(', ')} kg·m²\n${state === 'fly' ? `ω body = (${[0, 1, 2].map(r => y[4 + O.ord[r]].toFixed(2)).join(', ')}) rad/s\nΔE/E = ${dE.toExponential(2)} ${Math.abs(dE) < 1e-6 ? '✓' : '✗'}   |ΔL_world|/|L| = ${dL.toExponential(2)} ${dL < 1e-6 ? '✓' : '✗'}\nflips ${flips} (ghost ${flipsG})\nflip interval measured ${isFinite(meas) ? meas.toFixed(4) + ' s' : '—'}\n2K(k)/ν = ${isFinite(th.T) ? th.T.toFixed(4) + ' s' : '∞ (no flipping)'}, k² = ${th.k2.toFixed(6)}${isFinite(meas) && isFinite(th.T) ? `\nrel. diff ${((meas / th.T - 1)).toExponential(2)} ${Math.abs(meas / th.T - 1) < .01 ? '✓' : '(few flips yet)'}` : ''}\npolhode ${th.polhode || '—'}\n|q| − 1 = ${(Math.hypot(y[0], y[1], y[2], y[3]) - 1).toExponential(1)}` : 'in hand'}`);
+  }
+});
+</script></body></html>

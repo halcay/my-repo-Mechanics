@@ -1,0 +1,99 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script></head><body>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const G = 9.81, KMAX = 3;
+const W = world({
+  title: 'Coupled Pendulums', line: 'swing or tap a bob · slide the spring’s ends up or down the strings · tap the faint ghost for a third pendulum',
+  eq: '$$\\ddot\\theta_j=-\\tfrac{g}{L}\\theta_j-\\kappa\\,(2\\theta_j-\\theta_{j-1}-\\theta_{j+1})\\quad(\\text{missing neighbours dropped})$$$$\\kappa=\\frac{k\\,a^2}{mL^2},\\qquad \\Omega_n^2=\\frac gL+4\\kappa\\sin^2\\frac{n\\pi}{2N}$$$$\\boldsymbol\\theta(t)=\\sum_n \\mathbf v_n\\Big[(\\mathbf v_n\\!\\cdot\\!\\boldsymbol\\theta_0)\\cos\\Omega_n t+\\frac{\\mathbf v_n\\!\\cdot\\!\\dot{\\boldsymbol\\theta}_0}{\\Omega_n}\\sin\\Omega_n t\\Big]$$$$N=2:\\;T_{\\text{exchange}}=\\frac{2\\pi}{\\Omega_1-\\Omega_0}$$',
+  notes: 'Linearised (small-angle) chain of 2 or 3 identical pendulums joined by springs attached at distance a below the pivots; κ = KMAX·(a/L)² with KMAX = 3 s⁻², so sliding the attachment changes κ. Normal modes v_n[j] ∝ cos(nπ(j+½)/N). Every release, tap (velocity kick), change of κ or L restarts the modal solution from the current θ, θ̇; the check is the largest deviation from it.',
+  params: { L: { v: 2, min: .5, max: 3, label: 'length L', unit: 'm' }, kap: { v: 1, min: .02, max: 3, step: .01, label: 'coupling κ', unit: 's⁻²' } },
+  plots: [{ label: 'θ₁, θ₂, θ₃', keys: ['th1', 'th2', 'th3'] }, { label: 'energy share', keys: ['E1', 'E2', 'E3'] }],
+  cam: [0, 2, 7.5], target: [0, 1.7, 0], integrator: 'rk4', dt: .002,
+  onParam: () => rebase(), reset: () => reset(),
+});
+const { P } = W, TOP = 3.6, cl = (v, a, b) => Math.max(a, Math.min(b, v));
+const COL = [0x8fb8ff, 0xffb38f, 0xa8f0b0];
+const bar = new THREE.Mesh(new THREE.BoxGeometry(4.4, .07, .3), W.mat(0x3a3a50)); bar.position.y = TOP; W.scene.add(bar);
+const rods = COL.map(() => W.rod(0x9a9ab8, .015)), bobs = COL.map(c => W.ball(.18, c));
+const springs = [0, 1].map(() => W.spring(0xc8c8e0, 12, .05));
+const knobs = COL.map(() => W.ball(.07, 0xf5e6c0, { emissive: 0x332a10 }));
+const knobHits = knobs.map(k => { const h = new THREE.Mesh(new THREE.SphereGeometry(.2, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); k.add(h); return h; });   // bigger touch target
+const ghost = W.ball(.18, 0xffffff, { transparent: true, opacity: .1 }), ghostRod = W.rod(0xffffff, .01); ghostRod.material.transparent = true; ghostRod.material.opacity = .1;
+let N = 2;
+const xs = () => N === 2 ? [-.8, .8] : [-1.6, 0, 1.6];
+const sFrac = () => Math.sqrt(P.kap / KMAX);   // a / L
+// state y = [θ…, θ̇…]; modal reference from (Y0, t0)
+let y = [.25, 0, 0, 0], Y0 = y.slice(), t0 = 0, maxErr = 0;
+const modes = () => Array.from({ length: N }, (_, n) => {
+  const v = Array.from({ length: N }, (_, j) => Math.cos(n * Math.PI * (j + .5) / N)), s = Math.hypot(...v);
+  return { v: v.map(a => a / s), W: Math.sqrt(G / P.L + 4 * P.kap * Math.sin(n * Math.PI / (2 * N)) ** 2) };
+});
+let M = modes();
+function rebase() { M = modes(); Y0 = y.slice(); t0 = W.t; }
+function reset(a = .25, which = 0) { y = new Array(2 * N).fill(0); y[which] = a; W.clear(); maxErr = 0; rebase(); }
+function setN(n) { const th = y.slice(0, N), om = y.slice(N); N = n; y = new Array(2 * N).fill(0); for (let j = 0; j < Math.min(N, th.length); j++) { y[j] = th[j]; y[N + j] = om[j]; } maxErr = 0; rebase(); }
+const exactAt = t => { const out = new Array(N).fill(0); for (const m of M) { let q = 0, v = 0; for (let j = 0; j < N; j++) { q += m.v[j] * Y0[j]; v += m.v[j] * Y0[N + j]; } const c = q * Math.cos(m.W * t) + v / m.W * Math.sin(m.W * t); for (let j = 0; j < N; j++) out[j] += m.v[j] * c; } return out; };
+const f = (t, s) => { const g = G / P.L, d = new Array(2 * N); for (let j = 0; j < N; j++) { let c = 0; if (j > 0) c += s[j] - s[j - 1]; if (j < N - 1) c += s[j] - s[j + 1]; d[j] = s[N + j]; d[N + j] = -g * s[j] - P.kap * c; } return d; };
+const pos = (th, x0, l) => new THREE.Vector3(x0 + l * Math.sin(th), TOP - l * Math.cos(th), 0);
+
+// ---------- sound: each pendulum a note, loud while it holds the energy ----------
+let actx = null, soundOn = false, voices = [];
+const snd = W.addBtn('♪', 'hear the energy pass between them', () => {
+  if (!actx) { actx = new AudioContext(); voices = [262, 330, 392].map(fq => { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = fq; g.gain.value = 0; o.connect(g).connect(actx.destination); o.start(); return g; }); }
+  actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6;
+});
+const nb = W.addBtn('3', 'two or three pendulums', () => { setN(N === 2 ? 3 : 2); nb.textContent = N === 2 ? '3' : '2'; });
+
+// ---------- pointer ----------
+let grab = null; const samples = [];
+W.drag(() => [...bobs.slice(0, N), ...knobHits.slice(0, N), ...(N === 2 ? [ghost] : [])], {
+  start: (h, e) => { const o = h.object; grab = { bi: bobs.indexOf(o), ki: knobHits.indexOf(o), ghost: o === ghost, sx: e.clientX, sy: e.clientY, moved: 0, pulling: false }; samples.length = 0; },
+  move: (p, h, e) => {
+    const g = grab; g.moved = Math.max(g.moved, Math.hypot(e.clientX - g.sx, e.clientY - g.sy)); if (g.moved < 6) return;
+    if (g.ki >= 0) { const s = cl((TOP - p.y) / P.L, .08, 1); W.setParam('kap', +(KMAX * s * s).toFixed(3)); rebase(); return; }
+    if (g.bi >= 0) {
+      const i = g.bi, x0 = xs()[i], th = cl(Math.atan2(p.x - x0, TOP - p.y), -.6, .6);
+      if (!g.pulling) { y = new Array(2 * N).fill(0); g.pulling = true; }   // grabbing one stills the others
+      y[i] = th; samples.push([performance.now(), th]);
+    }
+  },
+  end: () => {
+    const g = grab; grab = null; if (!g) return;
+    if (g.pulling) {
+      const now = performance.now(), s = samples.filter(q => now - q[0] < 110); let v = 0;
+      if (s.length >= 2 && now - s[s.length - 1][0] < 60) v = (s[s.length - 1][1] - s[0][1]) / Math.max(.016, (s[s.length - 1][0] - s[0][0]) / 1000);
+      y[N + g.bi] = cl(v, -2, 2); maxErr = 0; W.clear(); rebase(); return;
+    }
+    if (g.moved > 8) return;
+    if (g.ghost) { nb.onclick(); W.toast('third pendulum'); }
+    else if (g.bi >= 0) { y[N + g.bi] += .5 * (g.bi === N - 1 ? -1 : 1); rebase(); }   // tap = push
+    else if (g.ki >= 0) W.toast(`κ = ${P.kap.toFixed(2)} s⁻² · exchange every ${(2 * Math.PI / (M[1].W - M[0].W)).toFixed(1)} s`);
+  },
+});
+
+let idleT = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 40) { idleT = 0; if (Math.random() < .3) setN(N === 2 ? 3 : 2), nb.textContent = N === 2 ? '3' : '2'; W.setParam('kap', +(.1 + Math.random() * .8).toFixed(2)); reset(.15 + Math.random() * .2, Math.random() < .5 ? 0 : N - 1); }
+  const pulling = grab && grab.pulling;
+  if (!pulling) W.substeps(dt, h => {
+    y = W.integrate(f, y, W.t, h);
+    const e = exactAt(W.t + h - t0); for (let j = 0; j < N; j++) maxErr = Math.max(maxErr, Math.abs(y[j] - e[j]));
+  });
+  const X = xs(), a = sFrac() * P.L, g = G / P.L, Es = [];
+  for (let j = 0; j < 3; j++) {
+    const on = j < N; rods[j].visible = bobs[j].visible = knobs[j].visible = on; if (!on) { Es.push(0); continue; }
+    const p = pos(y[j], X[j], P.L); W.setRod(rods[j], new THREE.Vector3(X[j], TOP, 0), p); bobs[j].position.copy(p);
+    knobs[j].position.copy(pos(y[j], X[j], a)); Es.push(.5 * y[N + j] ** 2 + .5 * g * y[j] ** 2);
+  }
+  springs.forEach((s, j) => { s.visible = j < N - 1; if (s.visible) s.set(knobs[j].position, knobs[j + 1].position); });
+  ghost.visible = ghostRod.visible = N === 2;
+  if (N === 2) { const p = new THREE.Vector3(2.1, TOP - P.L, 0); ghost.position.copy(p); W.setRod(ghostRod, new THREE.Vector3(2.1, TOP, 0), p); }
+  const tot = Es.reduce((s, e) => s + e, 0) || 1;
+  if (soundOn) voices.forEach((v, j) => v.gain.setTargetAtTime(.06 * Es[j] / tot * Math.min(1, tot / .05), actx.currentTime, .05));
+  else if (voices.length) voices.forEach(v => v.gain.setTargetAtTime(0, actx.currentTime, .05));
+  W.record({ t: W.t, th1: y[0], th2: y[1], th3: N > 2 ? y[2] : 0, E1: Es[0] / tot, E2: Es[1] / tot, E3: Es[2] / tot });
+  W.check(`N = ${N}, κ = ${P.kap.toFixed(3)} s⁻², a/L = ${sFrac().toFixed(2)}\nΩ = ${M.map(m => m.W.toFixed(4)).join(', ')} rad/s\n${N === 2 ? `exchange period = ${(2 * Math.PI / (M[1].W - M[0].W)).toFixed(2)} s\n` : ''}max |θ − θ_modes| = ${maxErr.toExponential(2)} rad\nmethod ${W.method}, dt ${W.dt}`);
+});
+</script></body></html>

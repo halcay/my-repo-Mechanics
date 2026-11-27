@@ -1,0 +1,175 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0;height:8px}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="ar" type="range" min="0" max="5" step="0.01" value="1.2"><span id="al">air</span></div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const G = 9.81;
+// typical objects: mass and terminal speed in sea-level air (ρ = 1.2) fix the drag area C_d·A
+const TYPES = [
+  { n: 'feather', m: .0006, vt: .6, c: 0xf4f0ff },
+  { n: 'paper', m: .005, vt: 1.6, c: 0xffffff },
+  { n: 'coin', m: .0075, vt: 10, c: 0xd8b060 },
+  { n: 'steel ball', m: .51, vt: 95, c: 0x9a9ab8 },
+  { n: 'skydiver', m: 80, vt: 55, c: 0xff8f6a, chute: 5 },
+];
+TYPES.forEach(t => { t.A = 2 * t.m * G / (1.2 * t.vt ** 2); if (t.chute) t.Ac = 2 * t.m * G / (1.2 * t.chute ** 2); });
+const W = world({
+  title: 'Terminal Velocity', line: 'tap the shelf to swap objects · drag one up to drop it from there · tap the skydiver to open the chute · slide the air',
+  eq: '$$m\\dot v=mg-\\tfrac12\\rho C_dAv^2$$$$v_t=\\sqrt{\\frac{2mg}{\\rho C_dA}},\\qquad v(t)=v_t\\tanh\\!\\Big(\\frac{g(t-t_0)}{v_t}+\\operatorname{artanh}\\frac{v_0}{v_t}\\Big)$$$$v>v_t:\\quad v(t)=v_t\\coth\\!\\Big(\\frac{g(t-t_0)}{v_t}+\\operatorname{arcoth}\\frac{v_0}{v_t}\\Big)$$',
+  notes: 'Each object has a mass m and a drag area C_d·A chosen so its terminal speed in sea-level air is typical (feather ≈ 0.6, paper ≈ 1.6, coin ≈ 10, steel ball ≈ 95, skydiver ≈ 55 m/s, under canopy ≈ 5 m/s). Whenever the drag area or the air density changes mid-fall, the analytic solution restarts from the current speed v₀ at t₀: below v_t it is the tanh branch, above it (an opened parachute) the coth branch. The parachute opens instantly here; real canopies take 2–3 s, which keeps the peak deceleration survivable. Meters on the right: speed as a fraction of the current terminal speed (line = 1). Height is drawn compressed.',
+  params: { H: { v: 300, min: 20, max: 3000, label: 'max height', unit: 'm' }, rho: { v: 1.2, min: 0, max: 5, step: .01, label: 'air ρ', unit: 'kg/m³' } },
+  plots: [{ label: 'speed', keys: ['v1', 'v2', 'v3'] }],
+  cam: [0, 3.5, 10], target: [-.6, 3, 0], integrator: 'rk4', dt: .002,
+  onParam: k => { if (k === 'rho') { airChanged(); syncAir(); } else dropAll(); }, reset: () => dropAll(),
+});
+const { P } = W, TOPY = 6, BASE = .3, LX = [-1.2, 0, 1.2];
+
+// ---------- sound (off by default) ----------
+let AC = null, snd = false;
+const sb = W.addBtn('♪', 'sound', () => { snd = !snd; if (snd && !AC) AC = new AudioContext(); AC?.resume(); sb.style.opacity = snd ? 1 : .6; }); sb.style.opacity = .6;
+function tone(f0, f1, dur, vol, type = 'sine') {
+  if (!snd || !AC) return; const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.type = type;
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(1e-4, t + dur);
+  o.connect(g).connect(AC.destination); o.start(t); o.stop(t + dur + .02);
+}
+
+// ---------- object meshes ----------
+function mk(ti) {
+  const ty = TYPES[ti], g = new THREE.Group(), body = new THREE.Group(); g.add(body); g.userData.body = body;
+  const add = (geo, o, mat) => { const m = new THREE.Mesh(geo, mat || W.mat(ty.c, o)); m.castShadow = true; body.add(m); return m; };
+  if (ty.n === 'feather') { add(new THREE.SphereGeometry(.22, 16, 8), { metalness: 0, roughness: .9 }).scale.set(1, .06, .32); add(new THREE.CylinderGeometry(.006, .006, .5, 6), { metalness: 0 }).rotation.z = Math.PI / 2; }
+  else if (ty.n === 'paper') add(new THREE.BoxGeometry(.42, .004, .3), { metalness: 0, roughness: 1 });
+  else if (ty.n === 'coin') add(new THREE.CylinderGeometry(.13, .13, .025, 32), { metalness: .9, roughness: .25 });
+  else if (ty.n === 'steel ball') add(new THREE.SphereGeometry(.18, 32, 20), { metalness: .95, roughness: .15 });
+  else {
+    add(new THREE.CapsuleGeometry(.07, .32, 4, 10), { metalness: 0, roughness: .7 }).rotation.z = Math.PI / 2;
+    add(new THREE.SphereGeometry(.06, 12, 8), {}, W.mat(0xe8c4b0, { metalness: 0 })).position.x = -.25;
+    const can = new THREE.Group(); can.position.y = 1.1; can.visible = false; g.add(can); g.userData.canopy = can;
+    can.add(new THREE.Mesh(new THREE.SphereGeometry(.7, 24, 10, 0, Math.PI * 2, 0, Math.PI / 2.4), W.mat(0xff8f6a, { metalness: 0, roughness: .8, side: THREE.DoubleSide })));
+    const lp = []; for (let k = 0; k < 8; k++) { const a = k / 8 * Math.PI * 2; lp.push(0, -1.1, 0, Math.cos(a) * .64, .18, Math.sin(a) * .64); }
+    const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3)); can.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x9a9ab8 })));
+  }
+  const hit = new THREE.Mesh(new THREE.SphereGeometry(.4, 10, 8), new THREE.MeshBasicMaterial({ visible: false })); g.add(hit);
+  W.scene.add(g); return g;
+}
+const rootOf = (o, key) => { while (o && o.userData[key] === undefined) o = o.parent; return o; };
+
+// ---------- lanes ----------
+const lanes = [2, 3, 4].map((ti, i) => ({ ti, g: null, H: 300 }));
+const cols = [0x8fb8ff, 0xffb38f, 0xa8f0b0];
+const bars = lanes.map((l, i) => { const m = new THREE.Mesh(new THREE.BoxGeometry(.12, 1, .12), W.mat(cols[i], { emissive: 0x111111 })); m.position.set(2 + i * .25, 0, 0); W.scene.add(m); return m; });
+const vline = new THREE.Mesh(new THREE.BoxGeometry(.9, .01, .01), new THREE.MeshBasicMaterial({ color: 0xffffff })); vline.position.set(2.25, 3, 0); W.scene.add(vline);
+const pads = LX.map(x => { const m = new THREE.Mesh(new THREE.CylinderGeometry(.45, .45, .04, 32), W.mat(0x2a2a3a)); m.position.set(x, .02, 0); W.scene.add(m); return m; });
+const area = l => l.chute ? TYPES[l.ti].Ac : TYPES[l.ti].A;
+const vtOf = l => P.rho > 0 ? Math.sqrt(2 * TYPES[l.ti].m * G / (P.rho * area(l))) : Infinity;
+function vAn(seg, tau) {
+  const { v0, vt } = seg; if (!isFinite(vt)) return v0 + G * tau;
+  if (Math.abs(v0 - vt) < 1e-12) return vt;
+  return v0 < vt ? vt * Math.tanh(G * tau / vt + Math.atanh(v0 / vt)) : vt / Math.tanh(G * tau / vt + Math.atanh(vt / v0));
+}
+const newSeg = l => { l.seg = { t0: l.t, v0: l.v, vt: vtOf(l) }; };
+function dropLane(i) {
+  const l = lanes[i]; l.H = Math.min(l.H, P.H); Object.assign(l, { x: 0, v: 0, t: 0, land: NaN, chute: false, err: 0, peakA: 0, held: false, vImp: 0 });
+  if (l.g?.userData.canopy) l.g.userData.canopy.visible = false; newSeg(l);
+}
+function setLane(i, ti) { const l = lanes[i]; if (l.g) l.g.removeFromParent(); l.ti = ti; l.g = mk(ti); l.g.userData.lane = i; dropLane(i); }
+function dropAll() { lanes.forEach((l, i) => { l.H = P.H; dropLane(i); }); W.t = 0; W.clear(); }
+lanes.forEach((l, i) => setLane(i, l.ti)); dropAll();
+function airChanged() { lanes.forEach(l => { if (isNaN(l.land)) newSeg(l); }); }
+
+// ---------- shelf ----------
+const shelfBoard = new THREE.Mesh(new THREE.BoxGeometry(1.2, .06, .7), W.mat(0x3a3a4c)); shelfBoard.position.set(-3.6, 0, 0); W.scene.add(shelfBoard);
+const shelf = TYPES.map((ty, i) => { const g = mk(i); g.scale.setScalar(.6); g.position.set(-3.6, .5 + i * .8, 0); g.userData.shelf = i; return g; });
+const shelfPost = W.rod(0x3a3a4c, .02); W.setRod(shelfPost, new THREE.Vector3(-4.25, 0, 0), new THREE.Vector3(-4.25, 4.2, 0));
+let nextLane = 0;
+
+// ---------- air slider ----------
+const ar = document.getElementById('ar'), al = document.getElementById('al'), ticks = document.getElementById('ticks');
+const MARKS = [[0, 'vacuum'], [.41, '10 km up'], [1.2, 'sea level']];
+for (const [v] of MARKS) { const i = document.createElement('i'); i.style.left = (v / 5 * 100) + '%'; i.className = 'hot'; ticks.appendChild(i); }
+function syncAir() { ar.value = P.rho; const m = MARKS.find(([v]) => Math.abs(v - P.rho) < .005); al.textContent = `air ${P.rho.toFixed(2)} kg/m³${m ? ' · ' + m[1] : P.rho > 1.3 ? ' · thick' : ''}`; }
+ar.oninput = () => { W.setParam('rho', +ar.value); airChanged(); syncAir(); };
+ar.onchange = () => { let v = +ar.value; for (const [m] of MARKS) if (Math.abs(v - m) < .12) v = m; W.setParam('rho', v); airChanged(); syncAir(); };
+syncAir();
+
+// ---------- pointer ----------
+let grab = -1, moved = 0;
+const yOf = l => BASE + (l.H - l.x) / P.H * TOPY;
+function openChute(l, quiet) {
+  if (l.chute || !TYPES[l.ti].chute || !isNaN(l.land)) return; l.chute = true; l.g.userData.canopy.visible = true;
+  const vt2 = vtOf(l); l.peakA = Math.max(l.peakA, isFinite(vt2) ? G * (l.v * l.v / (vt2 * vt2) - 1) : 0); newSeg(l);
+  if (!quiet) W.toast(`chute open · terminal speed ${vt2.toFixed(1)} m/s`); tone(180, 70, .4, .15, 'sawtooth');
+}
+W.drag(() => lanes.map(l => l.g), {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: (h, e) => { grab = rootOf(h.object, 'lane').userData.lane; moved = [e.clientX, e.clientY]; },
+  move: (p, on, e) => { const l = lanes[grab]; if (!l.held && Math.hypot(e.clientX - moved[0], e.clientY - moved[1]) < 6) return; l.held = true;
+    l.H = Math.max(2, Math.min(P.H, (p.y - BASE) / TOPY * P.H)); l.x = 0; l.v = 0; },
+  end: () => {
+    const i = grab, l = lanes[i]; grab = -1; if (i < 0) return;
+    if (l.held) { dropLane(i); W.toast(`${TYPES[l.ti].n} from ${l.H.toFixed(0)} m`); return; }
+    if (TYPES[l.ti].chute && isNaN(l.land) && !l.chute) openChute(l);
+    else if (!isNaN(l.land)) dropLane(i);
+  },
+});
+const el = W.renderer.domElement; let td = null;
+el.addEventListener('pointerdown', e => { td = [e.clientX, e.clientY]; });
+el.addEventListener('pointerup', e => {
+  const tap = td && Math.hypot(e.clientX - td[0], e.clientY - td[1]) < 6; td = null; if (!tap) return;
+  const h = W.pick(e, shelf); if (!h) return;
+  const ti = rootOf(h.object, 'shelf').userData.shelf, i = nextLane; nextLane = (nextLane + 1) % 3;
+  setLane(i, ti); W.toast(`${TYPES[ti].n} into lane ${i + 1} · v_t ${vtOf(lanes[i]).toFixed(1)} m/s`); tone(600, 800, .06, .08);
+});
+
+// ---------- buttons ----------
+W.addBtn('▶', 'drop all again', dropAll);
+let speed = 1; const ff = W.addBtn('×1', 'time speed', () => { speed = speed === 1 ? 5 : speed === 5 ? 20 : 1; ff.textContent = '×' + speed; });
+
+// ---------- loop ----------
+let idleT = 0, wall = 0;
+W.run(dt => {
+  wall += dt;
+  if (W.idle) { idleT += dt;
+    const done = lanes.every(l => !isNaN(l.land));
+    if ((done && idleT > 3) || idleT > 45) { idleT = 0; [0, 1, 2].forEach(i => setLane(i, Math.floor(Math.random() * TYPES.length))); dropAll(); }
+    lanes.forEach(l => { if (TYPES[l.ti].chute && l.x > l.H * .45) openChute(l, true); });
+  }
+  W.substeps(dt * speed, h => {
+    lanes.forEach(l => {
+      if (l.held || !isNaN(l.land)) return;
+      const k = .5 * P.rho * area(l) / TYPES[l.ti].m;
+      const n = W.integrate((t, q) => [q[1], G - k * q[1] * q[1]], [l.x, l.v], l.t, h);
+      l.t += h;
+      if (n[0] >= l.H) { l.land = l.t; l.vImp = n[1]; l.x = l.H; l.v = 0; return; }
+      [l.x, l.v] = n; l.err = Math.max(l.err, Math.abs(l.v - vAn(l.seg, l.t - l.seg.t0)));
+    });
+  });
+  lanes.forEach((l, i) => {
+    const b = l.g.userData.body, falling = isNaN(l.land) && !l.held && l.v > .05, ty = TYPES[l.ti].n;
+    l.g.position.set(LX[i], yOf(l) + (ty === 'skydiver' ? .1 : ty === 'steel ball' ? .12 : .05), 0);
+    if (falling && ty === 'feather') { b.rotation.z = .5 * Math.sin(wall * 2.5 + i); b.position.x = .15 * Math.sin(wall * 1.25 + i); }
+    else if (falling && ty === 'paper') { b.rotation.x += dt * 3; b.rotation.z = .4 * Math.sin(wall * 2); }
+    else if (falling && ty === 'coin') b.rotation.x += dt * 9;
+    else if (!falling && ty !== 'skydiver') { b.rotation.set(0, 0, 0); b.position.x = 0; }
+    const vt = vtOf(l), fr = isFinite(vt) ? l.v / vt : 0; bars[i].scale.y = Math.max(.01, Math.min(4.5, fr * 3)); bars[i].position.y = bars[i].scale.y / 2;
+  });
+  for (const [i, l] of lanes.entries()) if (!isNaN(l.land) && !l.sounded) { l.sounded = true; tone(90 + 400 / (1 + l.vImp / 10), 50, .2, Math.min(.3, .05 + l.vImp / 100), 'triangle'); }
+  lanes.forEach(l => { if (isNaN(l.land)) l.sounded = false; });
+  W.record({ t: W.t, v1: lanes[0].v, v2: lanes[1].v, v3: lanes[2].v });
+  const err = Math.max(...lanes.map(l => l.err));
+  W.check(lanes.map((l, i) => { const ty = TYPES[l.ti], vt = vtOf(l);
+    return `${i + 1} ${ty.n.padEnd(10)} m ${ty.m < .01 ? (ty.m * 1000).toFixed(1) + ' g' : ty.m.toFixed(2) + ' kg'}  from ${l.H.toFixed(0)} m\n  v ${l.v.toFixed(2)}  v_t ${isFinite(vt) ? vt.toFixed(2) : '∞'} m/s  land ${isNaN(l.land) ? '…' : l.land.toFixed(2) + ' s'}  (vacuum ${Math.sqrt(2 * l.H / G).toFixed(2)} s)${l.chute ? `\n  chute: peak deceleration ${(l.peakA / G).toFixed(0)} g (instant opening)` : ''}`; }).join('\n')
+    + `\nair ρ ${P.rho.toFixed(2)} kg/m³ · time ×${speed}\nmax |v − v_analytic| = ${err.toExponential(2)} m/s`);
+});
+</script></body></html>

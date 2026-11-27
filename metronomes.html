@@ -1,0 +1,188 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.found{position:fixed;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;pointer-events:none;z-index:4}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="cs" type="range" min="0" max="1000" value="80"><span id="cl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, f0 = 1.6, w0 = 2 * Math.PI * f0, l = g / (w0 * w0), m = .05;
+const W = world({
+  title: 'metronomes', line: 'slide the board from rolling to fixed · tap a metronome to knock it · drag one up or down to retune it · tap the board to lock or free it',
+  eq: '$$\\ddot\\theta_i+\\mu\\Big(\\frac{\\theta_i^2}{\\theta_0^2}-1\\Big)\\dot\\theta_i+\\omega_i^2\\sin\\theta_i=-\\frac{\\ddot x}{l}\\cos\\theta_i$$$$(M+Nm)\\,\\ddot x+m l\\sum_i\\big(\\ddot\\theta_i\\cos\\theta_i-\\dot\\theta_i^2\\sin\\theta_i\\big)=-c\\,\\dot x$$$$P=(M+Nm)\\dot x+ml\\sum_i\\dot\\theta_i\\cos\\theta_i,\\qquad \\dot P=-c\\,\\dot x$$$$r\\,e^{i\\psi}=\\frac1N\\sum_j e^{i\\varphi_j},\\quad \\varphi_j=\\arg\\big(\\theta_j-i\\,\\dot\\theta_j/\\omega_j\\big)$$',
+  notes: 'Pantaleone (2002): metronomes as pendulums with a van der Pol–like escapement (pumps energy below amplitude θ₀, removes it above) standing on a board that rolls sideways. The only coupling is the board’s motion: each pendulum shakes the board, the board shakes every pendulum. Here l = g/ω₀² (f₀ = 1.6 Hz), m = 50 g, board mass M = (mass per slot) × N so a bigger crowd stands on a bigger board. As in Pantaleone’s analysis, large swings (θ₀ ≳ 0.5 rad) favour the in-phase state, small swings favour anti-phase / splay states. The escapement torque is internal, so with c = 0 the horizontal momentum P is exactly conserved — the check integrates −c ẋ and compares. Fixed board (slider far right) ⇒ ẋ ≡ 0 and no coupling. A ghost copy of the whole system started 10⁻⁶ rad away runs alongside; where several end states compete (two clusters, chimera-like splits), it can end up somewhere else.',
+  params: { M: { v: .08, min: .01, max: .5, step: .01, label: 'board mass / slot', unit: 'kg' }, mu: { v: .06, min: .005, max: .3, step: .005, label: 'escapement μ', unit: '1/s' }, th0: { v: .6, min: .1, max: .7, step: .01, label: 'θ₀', unit: 'rad' }, spread: { v: .6, min: 0, max: 4, step: .1, label: 'tempo spread', unit: '%' } },
+  plots: [{ label: 'order parameter r', keys: ['r', 'rg'], range: [0, 1] }, { label: 'momentum residual P − P₀ − ∫(−cẋ)dt', keys: ['dP'] }, { label: 'board position', keys: ['x'] }],
+  integrator: 'rk4', dt: .004, cam: [0, 3.2, 6.4], target: [0, .7, 0],
+  onParam: k => { if (k === 'spread') retune(); },
+  reset: () => build(N, true),
+});
+const { P } = W;
+
+// ---------- discoveries ----------
+const PAGE = 'metronomes', KINDS = { sync: 'in step', anti: 'anti-phase pair', full32: 'thirty-two as one', chimera: 'half in step, half not', clusters: 'two opposing clusters', fork: 'the ghost chose otherwise' };
+const fc = document.createElement('div'); fc.className = 'found'; document.body.appendChild(fc);
+const getF = () => { try { return JSON.parse(localStorage.getItem('mech-found')) || {}; } catch (_) { return {}; } };
+const showF = () => { const mm = getF()[PAGE] || {}; fc.textContent = `found ${Object.keys(KINDS).filter(k => mm[k]).length}/${Object.keys(KINDS).length}`; };
+function discover(id) { const a = getF(), mm = a[PAGE] = a[PAGE] || {}; if (mm[id]) return; mm[id] = true; try { localStorage.setItem('mech-found', JSON.stringify(a)); } catch (_) {} W.toast('found · ' + KINDS[id]); showF(); }
+showF();
+
+// ---------- model ----------
+const Mb = () => P.M * N;
+let N = 5, om = [], dev = [], C = 0, fixed = false;
+// state y = [θ0..θN-1, x, ω0..ωN-1, v]
+function f(t, y) {
+  const n = N, d = new Array(2 * n + 2), F = new Array(n);
+  let sF = 0, sc2 = 0;
+  for (let i = 0; i < n; i++) {
+    const th = y[i], w = y[n + 1 + i], c = Math.cos(th);
+    F[i] = -om[i] * om[i] * Math.sin(th) - P.mu * (th * th / (P.th0 * P.th0) - 1) * w;
+    sF += F[i] * c - w * w * Math.sin(th); sc2 += c * c;
+  }
+  const v = y[2 * n + 1];
+  const a = fixed ? 0 : (-C * v - m * l * sF) / (Mb() + n * m - m * sc2);
+  for (let i = 0; i < n; i++) { d[i] = y[n + 1 + i]; d[n + 1 + i] = F[i] - a / l * Math.cos(y[i]); }
+  d[n] = fixed ? 0 : v; d[2 * n + 1] = a; return d;
+}
+const mom = y => { let s = 0; for (let i = 0; i < N; i++) s += y[N + 1 + i] * Math.cos(y[i]); return (Mb() + N * m) * y[2 * N + 1] + m * l * s; };
+let y, yg, P0 = 0, Iext = 0;
+function retune() { om = dev.map(d => w0 * (1 + d * P.spread / 100)); }
+function build(n, keepTempo) {
+  N = n; if (!keepTempo || dev.length !== n) dev = Array.from({ length: n }, () => rnd(-1, 1));
+  retune();
+  y = new Array(2 * n + 2).fill(0); for (let i = 0; i < n; i++) { y[i] = rnd(-1, 1) * P.th0; y[n + 1 + i] = rnd(-1, 1) * P.th0 * w0; }
+  yg = y.slice(); yg[0] += 1e-6;
+  P0 = mom(y); Iext = 0; W.clear(); hist.length = 0; forkT = 0; makeMeshes(); sinceChange = 0;
+}
+
+// ---------- scene ----------
+const TOPY = .5;
+const board = new THREE.Mesh(new THREE.BoxGeometry(1, .06, 1), W.mat(0x6b4a32, { metalness: 0, roughness: .7 })); board.castShadow = board.receiveShadow = true; W.scene.add(board);
+const rollers = [0, 1].map(() => { const r = new THREE.Mesh(new THREE.CylinderGeometry(.09, .09, 1, 24), W.mat(0x9a9ab8)); r.rotation.x = Math.PI / 2; r.castShadow = true; W.scene.add(r); return r; });
+const stripes = rollers.map(r => { const s = new THREE.Mesh(new THREE.BoxGeometry(.02, .02, 1.02), new THREE.MeshBasicMaterial({ color: 0x222233 })); r.add(s); s.position.x = .085; s.rotation.x = -Math.PI / 2; return s; });
+const clamp = new THREE.Group(); W.scene.add(clamp);
+[-1, 1].forEach(s => { const b = new THREE.Mesh(new THREE.BoxGeometry(.12, .3, .3), W.mat(0xb04848, { metalness: .2 })); b.position.x = s; b.userData.s = s; clamp.add(b); });
+let mets = [], BW = 2, BD = 1;
+const wtY = d => .3 - Math.max(-.15, Math.min(.15, d * .06));   // weight higher = slower tempo
+const lay = n => { const cols = n <= 8 ? n : 8, rows = Math.ceil(n / cols); return { cols, rows }; };
+function makeMeshes() {
+  mets.forEach(o => W.scene.remove(o.g)); mets = [];
+  const { cols, rows } = lay(N); BW = Math.max(1.2, cols * .42 + .3); BD = Math.max(.6, rows * .5 + .2);
+  board.scale.set(BW, 1, BD); rollers.forEach((r, i) => { r.scale.y = BD + .1; r.position.set((i ? 1 : -1) * BW * .32, .09, 0); });
+  clamp.children.forEach(b => { b.position.x = b.userData.s * (BW / 2 + .1); b.position.y = TOPY - .1; });
+  for (let i = 0; i < N; i++) {
+    const gr = new THREE.Group(), cx = (i % cols - (cols - 1) / 2) * .42, cz = (Math.floor(i / cols) - (rows - 1) / 2) * .5;
+    const hue = .07 + .5 * (i / Math.max(1, N - 1));
+    const body = new THREE.Mesh(new THREE.ConeGeometry(.15, .4, 4), W.mat(new THREE.Color().setHSL(hue, .35, .3), { metalness: .1, roughness: .5 })); body.rotation.y = Math.PI / 4; body.position.y = .2; body.castShadow = true; gr.add(body);
+    const arm = new THREE.Group(); arm.position.set(0, .08, .12); gr.add(arm);
+    const rod = new THREE.Mesh(new THREE.BoxGeometry(.012, .42, .012), W.mat(0xd8d8e8)); rod.position.y = .21; arm.add(rod);
+    const wt = new THREE.Mesh(new THREE.BoxGeometry(.06, .04, .03), W.mat(0xf5c080, { emissive: 0xf5c080, emissiveIntensity: 0 })); wt.position.y = wtY(dev[i]); arm.add(wt);
+    const garm = new THREE.Mesh(new THREE.BoxGeometry(.008, .42, .008), new THREE.MeshBasicMaterial({ color: 0x8fb8ff, transparent: true, opacity: .45 })); garm.geometry.translate(0, .21, 0); garm.position.set(0, .08, .14); garm.visible = false; gr.add(garm);
+    const hit = new THREE.Mesh(new THREE.BoxGeometry(.3, .6, .3), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = .3; gr.add(hit);
+    gr.userData = { cx, cz }; W.scene.add(gr); mets.push({ g: gr, arm, wt, garm, hit, flash: 0 });
+  }
+}
+
+// ---------- order parameter / cluster analysis ----------
+const phases = s => { const ph = []; for (let i = 0; i < N; i++) ph.push(Math.atan2(-s[N + 1 + i] / om[i], s[i])); return ph; };
+const order = ph => { let c = 0, s = 0; for (const p of ph) { c += Math.cos(p); s += Math.sin(p); } return [Math.hypot(c, s) / ph.length, Math.atan2(s, c)]; };
+function clusters(ph) {   // largest group within ±0.35 rad and its centre
+  let best = 0, bc = 0; for (const p of ph) { let k = 0; for (const q of ph) if (Math.abs(Math.atan2(Math.sin(q - p), Math.cos(q - p))) < .35) k++; if (k > best) { best = k; bc = p; } }
+  let opp = 0; for (const q of ph) if (Math.abs(Math.atan2(Math.sin(q - bc - Math.PI), Math.cos(q - bc - Math.PI))) < .35) opp++;
+  return { big: best / ph.length, opp: opp / ph.length };
+}
+
+// ---------- slider: board friction (rolling → fixed) ----------
+const cs = document.getElementById('cs'), cl = document.getElementById('cl'), ticks = document.getElementById('ticks');
+[0, 950].forEach(v => { const i = document.createElement('i'); i.style.left = v / 10 + '%'; ticks.appendChild(i); });
+function setC(v) {
+  cs.value = v; const was = fixed; fixed = v >= 950; C = fixed ? 0 : .002 * (10 ** (v / 950 * 3) - 1);
+  if (fixed && !was) { y[2 * N + 1] = 0; yg[2 * N + 1] = 0; }
+  if (was !== fixed) { P0 = mom(y); Iext = 0; }
+  clamp.visible = fixed; cl.textContent = fixed ? 'board fixed · no coupling' : `rolling · friction c = ${C.toFixed(3)} N·s/m`; sinceChange = 0;
+}
+cs.oninput = () => setC(+cs.value);
+
+// ---------- sound: a tick per metronome at each centre crossing ----------
+let ac = null, soundOn = false, tickN = 0;
+const sb = W.addBtn('♪', 'hear the ticks', () => { ac = ac || new AudioContext(); ac.resume(); soundOn = !soundOn; sb.style.opacity = soundOn ? 1 : .6; });
+function tick(i) { if (!soundOn || tickN++ > 8) return; const o = ac.createOscillator(), gn = ac.createGain(), t = ac.currentTime; o.type = 'square'; o.frequency.value = 1400 + 90 * (i % 7); gn.gain.setValueAtTime(.04 / Math.sqrt(Math.max(1, N / 4)), t); gn.gain.exponentialRampToValueAtTime(1e-4, t + .025); o.connect(gn).connect(ac.destination); o.start(t); o.stop(t + .03); }
+const COUNTS = [2, 3, 5, 8, 16, 32];
+const nb = W.addBtn(`${N}`, 'number of metronomes', () => { const n = COUNTS[(COUNTS.indexOf(N) + 1) % COUNTS.length]; build(n); nb.textContent = n; });
+W.addBtn('scatter', 'random phases for all', () => { for (let i = 0; i < N; i++) knock(i); });
+function knock(i) { const a = rnd(0, 2 * Math.PI), A = P.th0 * rnd(.7, 1.1); y[i] = A * Math.cos(a); y[N + 1 + i] = -A * om[i] * Math.sin(a); yg[i] = y[i]; yg[N + 1 + i] = y[N + 1 + i]; yg[i] += 1e-6; P0 = mom(y); Iext = 0; sinceChange = 0; mets[i] && (mets[i].flash = 1); }
+
+// ---------- pointer: tap metronome = knock, drag vertically = retune, tap board = lock/free ----------
+let grab = null;
+W.drag(() => [...mets.map(o => o.hit), board], {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, 0, 1), -h.point.z),
+  start: (h, e) => { grab = { i: mets.findIndex(o => o.hit === h.object), y0: e.clientY, moved: 0, d0: 0 }; if (grab.i >= 0) grab.d0 = dev[grab.i]; },
+  move: (pt, h, e) => { const dy = e.clientY - grab.y0; grab.moved = Math.max(grab.moved, Math.abs(dy)); if (grab.i < 0 || grab.moved < 6) return;
+    dev[grab.i] = Math.max(-25, Math.min(25, grab.d0 + dy / 12)); retune(); mets[grab.i].wt.position.y = wtY(dev[grab.i]); },
+  end: () => { const gq = grab; grab = null; if (!gq) return;
+    if (gq.moved >= 6 && gq.i >= 0) { W.toast(`tempo ${(om[gq.i] / w0 * 100 - 100).toFixed(1)} %`); sinceChange = 0; return; }
+    if (gq.i >= 0) knock(gq.i); else { setC(fixed ? 80 : 1000); W.toast(fixed ? 'board locked' : 'board free'); } },
+});
+
+// ---------- loop ----------
+const hist = []; let forkT = 0, sinceChange = 0, idleT = 0, antiT = 0, chimT = 0, cluT = 0;
+const fr = new Drift(0, 500, 10, 30);
+build(5); setC(80);
+W.run(dt => {
+  tickN = 0;
+  if (W.idle) {
+    if ((idleT += dt) > 40) { idleT = 0; const r = Math.random(); if (r < .5) knock(Math.floor(rnd(0, N))); else if (r < .62) { const n = COUNTS[Math.floor(rnd(0, COUNTS.length))]; build(n); nb.textContent = n; } else if (r < .7) setC(1000); }
+    if (!fixed && Math.random() < .002) setC(Math.round(fr.update(1)));
+  }
+  const prevTh = y.slice(0, N);
+  W.substeps(dt, h => {
+    const v0 = y[2 * N + 1];
+    y = W.integrate(f, y, W.t, h); yg = W.integrate(f, yg, W.t, h);
+    Iext += -C * .5 * (v0 + y[2 * N + 1]) * h;
+  });
+  sinceChange += dt;
+  for (let i = 0; i < N; i++) if ((prevTh[i] < 0) !== (y[i] < 0)) { tick(i); mets[i].flash = 1; }
+  // draw
+  const x = fixed ? 0 : y[N];
+  board.position.set(x, .21, 0);
+  rollers.forEach((r, i) => { r.position.x = (i ? 1 : -1) * BW * .32 + x / 2; r.rotation.set(Math.PI / 2, -x / .09 / 2, 0); });
+  let maxDev = 0;
+  mets.forEach((o, i) => {
+    o.g.position.set(x + o.g.userData.cx, .24, o.g.userData.cz); o.arm.rotation.z = y[i]; o.garm.rotation.z = yg[i];
+    const d = Math.abs(Math.atan2(Math.sin(yg[i] - y[i]), Math.cos(yg[i] - y[i]))); maxDev = Math.max(maxDev, d); o.garm.visible = d > .05;
+    o.flash *= .85; o.wt.material.emissiveIntensity = o.flash;
+  });
+  const ph = phases(y), [r, psi] = order(ph), [rg] = order(phases(yg)), cu = clusters(ph);
+  const dP = mom(y) - P0 - Iext;
+  W.record({ t: W.t, r, rg, dP, x });
+  // discoveries (need some settling time after any change)
+  if (sinceChange > 15 && !fixed) {
+    if (N >= 3 && r > .95) discover('sync');
+    if (N === 32 && r > .97) discover('full32');
+    antiT = N === 2 && r < .08 ? antiT + dt : 0; if (antiT > 10) discover('anti');
+    chimT = N >= 8 && cu.big >= .35 && cu.big <= .8 && r < .75 && cu.opp < .2 ? chimT + dt : 0; if (chimT > 15) discover('chimera');
+    cluT = N >= 4 && cu.big >= .3 && cu.opp >= .3 && cu.big + cu.opp > .9 ? cluT + dt : 0; if (cluT > 10) discover('clusters');
+    if (maxDev > 1 && Math.abs(r - rg) > .3 && sinceChange > 40) discover('fork');
+  }
+  cl.textContent = (fixed ? 'board fixed · no coupling' : `rolling · c = ${C.toFixed(3)} N·s/m`) + ` · r = ${r.toFixed(2)}`;
+  W.check([
+    `N = ${N}, M = ${Mb().toFixed(2)} kg, m = ${m} kg, l = ${(l * 100).toFixed(1)} cm, f₀ = ${f0} Hz`,
+    `board: ${fixed ? 'fixed' : `rolling, c = ${C.toFixed(4)} N·s/m`}`, '',
+    `Kuramoto r = ${r.toFixed(3)}   (1 = all in step, ~0 = spread or anti-phase)`,
+    `largest cluster ${(cu.big * 100).toFixed(0)} %, opposite cluster ${(cu.opp * 100).toFixed(0)} %`,
+    `ghost twin r = ${rg.toFixed(3)}, max phase gap to twin ${maxDev.toFixed(3)} rad`, '',
+    `momentum balance (${W.method}, dt ${W.dt}):`,
+    `  P − P₀ = ${(mom(y) - P0).toExponential(3)} kg·m/s`, `  ∫ −c ẋ dt = ${Iext.toExponential(3)}`,
+    `  residual = ${dP.toExponential(3)}  (${fixed ? 'board fixed: P not conserved — the clamp absorbs it' : 'should stay at round-off / integrator level'})`,
+  ].join('\n'));
+});
+</script></body></html>

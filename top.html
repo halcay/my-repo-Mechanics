@@ -1,0 +1,230 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="vr" type="range" min="0" max="1000" step="1" value="500"><span id="vl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const G = 9.81, M = .06, LC = .025, I3 = 2.0e-5, I1 = 1.5e-5 + M * LC * LC, RHO = .001, RIM_R = .03, RIM_H = .022, TH_RIM = Math.atan(RIM_H / RIM_R), SC = 10, TY = .3, HALF = .3;
+const OMC = Math.sqrt(4 * M * G * LC * I1) / I3;
+const W = world({
+  title: 'Spinning Top', line: 'pull the string from the top to launch it · tap it to nudge · tap the table to knock or to place it · drag the ring · slide the table surface',
+  eq: '$$I_1\\dot\\omega_1=(I_1-I_3)\\,\\omega_2\\omega_3+Mg\\ell\\,\\gamma_2-c_\\perp\\omega_1,\\quad I_1\\dot\\omega_2=(I_3-I_1)\\,\\omega_3\\omega_1-Mg\\ell\\,\\gamma_1-c_\\perp\\omega_2$$$$I_3\\dot\\omega_3=-\\mu Mg\\rho\\tanh\\omega_3-c_a\\omega_3,\\qquad \\dot{\\boldsymbol\\gamma}=\\boldsymbol\\gamma\\times\\boldsymbol\\omega$$$$\\text{sleeping top stable if}\\quad \\omega_3^2>\\frac{4Mg\\ell I_1}{I_3^2}$$$$\\dot\\phi_{slow}=\\frac{I_3\\omega_3-\\sqrt{I_3^2\\omega_3^2-4I_1Mg\\ell\\cos\\theta}}{2I_1\\cos\\theta}$$',
+  notes: `Wooden toy top: M = 60 g, tip-to-centre-of-mass ℓ = 25 mm, I₃ = 2.0×10⁻⁵, I₁ (about the tip) = 5.25×10⁻⁵ kg·m², so ω_c = ${OMC.toFixed(0)} rad/s (${(OMC / 2 / Math.PI).toFixed(1)} rev/s). Reduced model: the heavy symmetric top about its tip (quaternion, renormalised), with a contact-friction torque on the spin (tip radius ρ = 1 mm, μ from the surface), air drag, a small transverse damping and random table jiggle (bigger on carpet). The tip is then moved kinematically as a ball of radius ρ rolling on the table, v = ω × ρŷ (a fraction of it on glass, where it skids) — this wandering is not fed back into the equations, so instead the "rising top" (Jellett) effect of tip friction is added as a phenomenological torque along the horizontal part of ŷ (body frame), of size ×·μMg·3 mm·tanh((|ω₃|−ω_c)/30 s⁻¹): it lifts a fast top towards sleeping and pushes a slow one over. Its power is booked as dissipation. It falls when the rim (r = 30 mm, 22 mm above the tip) reaches the table: θ = ${(TH_RIM * 180 / Math.PI).toFixed(1)}°. The check adds dissipated energy and the work of the jiggle back in.`,
+  params: { ca: { v: 2e-7, min: 0, max: 2e-6, step: 1e-7, label: 'air c_a', unit: 'N·m·s' }, cp: { v: 1.5e-5, min: 0, max: 6e-5, step: 5e-7, label: 'wobble c_⊥', unit: 'N·m·s' }, jig: { v: 1, min: 0, max: 3, step: .1, label: 'jiggle ×' }, rise: { v: 2, min: 0, max: 6, step: .1, label: 'tip rising ×' } },
+  plots: [{ label: 'spin ω₃ and ω_c (rad/s)', keys: ['w3', 'wc'] }, { label: 'tilt θ (deg)', keys: ['th'] }],
+  cam: [0, 3.2, 5.4], target: [0, .5, 0], integrator: 'rk4', dt: .0005,
+  reset: () => ready(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'top', DISC = { sleep: 'a sleeping top', wake: 'it woke up below ω_c', glass: 'a minute on glass', carpet: 'carpet ate it in five seconds', bull: 'bullseye', edge: 'off the edge', mirror: 'spun the other way round' };
+const loadJ = k => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (e) { return {}; } };
+const saveJ = (k, o) => { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+function found(id) { const a = loadJ('mech-found'); a[PAGE] = { ...(a[PAGE] || {}) }; if (a[PAGE][id]) return; a[PAGE][id] = true; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const scoreObj = () => { const s = loadJ('mech-score')[PAGE]; return typeof s === 'number' ? { best: s } : s || {}; };
+let score = 0, bestV = scoreObj().best || 0, longest = scoreObj().longest || 0, goalTxt = '';
+function goal(t) { const h = `${t}<br><b>score ${score} · best ${bestV} · longest ${longest.toFixed(1)} s</b>`; if (h !== goalTxt) { goalTxt = h; goalEl.innerHTML = h; } }
+function saveScore() { const s = loadJ('mech-score'), o = s[PAGE] && typeof s[PAGE] === 'object' ? s[PAGE] : {}; s[PAGE] = { ...o, best: bestV, last: score, longest }; saveJ('mech-score', s); }
+function win(pts, msg) { score += pts; bestV = Math.max(bestV, score); saveScore(); goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+let actx = null, soundOn = false, hum = null;
+const snd = W.addBtn('♪', 'sound', () => { if (!actx) { actx = new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.type = 'triangle'; g.gain.value = 0; o.connect(g).connect(actx.destination); o.start(); hum = { o, g }; } actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05) { if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, actx.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- table & surfaces ----------
+const tex = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
+const SURF = [
+  { name: 'glass', mu: .08, roll: .3, jig: .005, mat: W.mat(0x9fc4d8, { transparent: true, opacity: .55, metalness: .2, roughness: .03 }) },
+  { name: 'wood', mu: .25, roll: .7, jig: .012, mat: W.mat(0xffffff, { metalness: 0, roughness: .6, map: tex(256, 256, (c, w, h) => { c.fillStyle = '#a0703f'; c.fillRect(0, 0, w, h); for (let i = 0; i < 60; i++) { c.strokeStyle = `rgba(70,40,15,${rnd(.08, .25)})`; c.lineWidth = rnd(1, 3); c.beginPath(); const y0 = rnd(0, h); c.moveTo(0, y0); c.bezierCurveTo(w / 3, y0 + rnd(-8, 8), 2 * w / 3, y0 + rnd(-8, 8), w, y0 + rnd(-6, 6)); c.stroke(); } }) }) },
+  { name: 'carpet', mu: .65, roll: .25, jig: .06, mat: W.mat(0xffffff, { metalness: 0, roughness: 1, map: tex(128, 128, (c, w, h) => { c.fillStyle = '#7a2f35'; c.fillRect(0, 0, w, h); for (let i = 0; i < 3000; i++) { c.fillStyle = `rgba(${150 + rnd(0, 60)},${50 + rnd(0, 30)},60,.35)`; c.fillRect(rnd(0, w), rnd(0, h), 1, 1); } c.strokeStyle = '#d9b44a55'; c.lineWidth = 3; c.strokeRect(10, 10, w - 20, h - 20); }) }) },
+];
+const slab = new THREE.Mesh(new THREE.BoxGeometry(HALF * 2 * SC, TY, HALF * 2 * SC), SURF[1].mat); slab.position.y = TY / 2; slab.receiveShadow = true; slab.userData.tag = 'table'; W.scene.add(slab);
+const edgeM = new THREE.Mesh(new THREE.BoxGeometry(HALF * 2 * SC + .08, TY * .6, HALF * 2 * SC + .08), W.mat(0x3a2a1e, { metalness: 0, roughness: .8 })); edgeM.position.y = TY * .3; W.scene.add(edgeM);
+let surf = 1, mu = .25, roll = .7, jig = .012;
+function setSurface(x) { // x in [0,2], blends the three surfaces
+  const i = Math.min(1, Math.floor(x)), f = x - i, a = SURF[i], b = SURF[i + 1];
+  mu = a.mu + (b.mu - a.mu) * f; roll = a.roll + (b.roll - a.roll) * f; jig = a.jig + (b.jig - a.jig) * f;
+  const n = Math.round(x); if (n !== surf) { surf = n; slab.material = SURF[n].mat; }
+}
+const target = new THREE.Group(); target.position.y = TY + .003; W.scene.add(target);
+const ringO = new THREE.Mesh(new THREE.RingGeometry(.55, .62, 48), new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .6 })); ringO.rotation.x = -Math.PI / 2; target.add(ringO);
+const ringI = new THREE.Mesh(new THREE.CircleGeometry(.15, 32), new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .35 })); ringI.rotation.x = -Math.PI / 2; target.add(ringI);
+const ringHit = new THREE.Mesh(new THREE.CylinderGeometry(.62, .62, .05, 24), new THREE.MeshBasicMaterial({ visible: false })); ringHit.userData.tag = 'ring'; target.add(ringHit);
+function moveTarget() { target.position.x = rnd(-1.8, 1.8); target.position.z = rnd(-1.8, 1.8); }
+
+// ---------- the top ----------
+const prof = [[0, 0], [.0015, .0008], [.006, .004], [.016, .0105], [.026, .017], [.0302, .0215], [.029, .0245], [.022, .027], [.008, .029], [.0042, .0305], [.0042, .053], [.005, .055], [.0035, .0575], [0, .058]].map(([r, h]) => new THREE.Vector2(r, h));
+const lathe = new THREE.LatheGeometry(prof, 48); lathe.rotateX(Math.PI / 2);
+const topTex = tex(8, 256, (c, w, h) => { c.fillStyle = '#c99a5b'; c.fillRect(0, 0, w, h); [['#b8322a', .3, .36], ['#2f6fb0', .42, .45], ['#e0b02a', .5, .55], ['#2f8a4a', .6, .62], ['#b8322a', .68, .73]].forEach(([col, a, b]) => { c.fillStyle = col; c.fillRect(0, a * h, w, (b - a) * h); }); });
+const topG = new THREE.Group(); topG.scale.setScalar(SC); W.scene.add(topG);
+const topMesh = new THREE.Mesh(lathe, W.mat(0xffffff, { map: topTex, metalness: .05, roughness: .45 })); topMesh.castShadow = true; topG.add(topMesh);
+const dot = new THREE.Mesh(new THREE.SphereGeometry(.003, 8, 6), W.mat(0x111111)); dot.position.set(.02, 0, .0245); topG.add(dot);
+const topHit = new THREE.Mesh(new THREE.SphereGeometry(.04, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); topHit.position.z = .03; topHit.userData.tag = 'top'; topG.add(topHit);
+const coil = new THREE.Mesh(new THREE.CylinderGeometry(.0065, .0065, .014, 16, 1, true).rotateX(Math.PI / 2), W.mat(0xf0e6d0, { metalness: 0, roughness: 1 })); coil.position.z = .043; topG.add(coil);
+const stringLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xf0e6d0 })); stringLine.visible = false; W.scene.add(stringLine);
+const trail = W.trail(0xf5e6c0, 600);
+const qUp = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+
+// ---------- physics ----------
+let y = [qUp.w, qUp.x, qUp.y, qUp.z, 0, 0, 0], tip = [0, 0], mode = 'ready', runT = 0, Ediss = 0, Ejig = 0, Lyf = 0, Ljig = 0, L3f = 0, E0 = 0, Ly0 = 0, L30 = 0, sleepT = 0, slept = false, fall = null, spinSign = 1, power = 0, charging = false;
+const gam = s => [2 * (s[1] * s[2] + s[0] * s[3]), 1 - 2 * (s[1] * s[1] + s[3] * s[3]), 2 * (s[2] * s[3] - s[0] * s[1])];
+const tq3 = w3 => -mu * M * G * RHO * Math.tanh(w3) - P.ca * w3;
+// tip friction (Jellett): a torque along the horizontal part of ŷ that lifts a fast top and drops a slow one
+const kRise = w3 => P.rise * mu * M * G * .003 * Math.sign(w3) * Math.tanh((Math.abs(w3) - OMC) / 30);
+function f(t, s) {
+  const [qw, qx, qy, qz, w1, w2, w3] = s, [gx, gy] = gam(s), k = M * G * LC, kr = kRise(w3);
+  return [-.5 * (qx * w1 + qy * w2 + qz * w3), .5 * (qw * w1 + qy * w3 - qz * w2), .5 * (qw * w2 + qz * w1 - qx * w3), .5 * (qw * w3 + qx * w2 - qy * w1),
+    ((I1 - I3) * w2 * w3 + k * gy - P.cp * w1 + kr * gx) / I1, ((I3 - I1) * w3 * w1 - k * gx - P.cp * w2 + kr * gy) / I1, tq3(w3) / I3];
+}
+const energy = s => .5 * (I1 * (s[4] * s[4] + s[5] * s[5]) + I3 * s[6] * s[6]) + M * G * LC * gam(s)[2];
+const Lvert = s => { const g = gam(s); return I1 * (s[4] * g[0] + s[5] * g[1]) + I3 * s[6] * g[2]; };
+const loss = s => { const g = gam(s), t3 = tq3(s[6]), kr = kRise(s[6]); return [P.cp * (s[4] * s[4] + s[5] * s[5]) - t3 * s[6] - kr * (g[0] * s[4] + g[1] * s[5]), -P.cp * (s[4] * g[0] + s[5] * g[1]) + t3 * g[2] + kr * (g[0] * g[0] + g[1] * g[1]), t3]; };
+const norm = s => { const n = Math.hypot(s[0], s[1], s[2], s[3]); for (let i = 0; i < 4; i++) s[i] /= n; return s; };
+const tilt = s => Math.acos(Math.max(-1, Math.min(1, gam(s)[2])));
+const axisW = s => { const [qw, qx, qy, qz] = s; return new THREE.Vector3(2 * (qx * qz + qw * qy), 2 * (qy * qz - qw * qx), 1 - 2 * (qx * qx + qy * qy)); };
+function omegaWorld(s) { const q = new THREE.Quaternion(s[1], s[2], s[3], s[0]); return new THREE.Vector3(s[4], s[5], s[6]).applyQuaternion(q); }
+const INT = (fn, s, t, h) => { if (W.method !== 'verlet') return W.integrate(fn, s, t, h); const m = W.method; W.method = 'rk4'; const r = W.integrate(fn, s, t, h); W.method = m; return r; };
+function step(h) {
+  const L0 = loss(y), y1 = norm(INT(f, y, W.t, h)), L1 = loss(y1);
+  Ediss += (L0[0] + L1[0]) / 2 * h; Lyf += (L0[1] + L1[1]) / 2 * h; L3f += (L0[2] + L1[2]) / 2 * h; y = y1;
+  const w = omegaWorld(y), v = roll * RHO; tip[0] -= w.z * v * h; tip[1] += w.x * v * h;   // ball tip rolling: v = ω × ρŷ
+}
+function ready() { mode = 'ready'; y = [qUp.w, qUp.x, qUp.y, qUp.z, 0, 0, 0]; fall = null; runT = 0; stringLine.visible = false; coil.visible = true; trail.reset(); topG.position.y = TY; }
+function launch(w3, dirX = 1) {
+  spinSign = dirX >= 0 ? 1 : -1; const a = rnd(0, 6.28), th = rnd(1.5, 4) * Math.PI / 180;
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)), th).multiply(qUp);
+  y = [q.w, q.x, q.y, q.z, rnd(-.5, .5), rnd(-.5, .5), w3 * spinSign];
+  mode = 'spin'; runT = 0; sleepT = 0; slept = false; coil.visible = false; trail.reset(); Ediss = Ejig = Lyf = Ljig = L3f = 0; E0 = energy(y); Ly0 = Lvert(y); L30 = I3 * y[6];
+  phiPrev = null; hist = []; blip(400, .3);
+}
+function nudge(s) { if (mode !== 'spin') return; const E1 = energy(y), Lv = Lvert(y), a = rnd(0, 6.28); y[4] += s * Math.cos(a); y[5] += s * Math.sin(a); Ejig += energy(y) - E1; Ljig += Lvert(y) - Lv; }
+function startFall() {
+  const e = axisW(y); mode = 'fall'; fall = { th: tilt(y), az: Math.atan2(-e.z, e.x), Om: Math.sign(y[6]) * Math.min(14, Math.abs(y[6]) * .12 + 2), psi: 0, t: 0, off: Math.hypot(...tip) > HALF, vy: 0 };
+  blip(140, .25, .08); if (fall.off) { found('edge'); W.toast('off the edge'); }
+  finishRun();
+}
+function finishRun() {
+  if (W.idle) return;
+  if (runT > longest) { longest = runT; saveScore(); }
+  if (chI === 0 && runT > tgtS) { win(Math.round(runT), `${runT.toFixed(1)} s`); tgtS = Math.round(Math.min(90, tgtS * 1.4)); chI = 1; }
+  if (surf === 2 && runT < 5) found('carpet');
+}
+function rest() {
+  mode = 'rest'; const p = new THREE.Vector3().setFromMatrixPosition(topMesh.matrixWorld), cx = topG.position.x + axisW(y).x * .025 * SC, cz = topG.position.z + axisW(y).z * .025 * SC;
+  const d = Math.hypot(cx - target.position.x, cz - target.position.z);
+  if (!W.idle && !fall.off) { if (d < .15) { found('bull'); win(40, 'bullseye'); chI = 0; moveTarget(); } else if (d < .62) { win(20, 'in the ring'); chI = 0; moveTarget(); } else if (chI === 1) W.toast(`missed by ${((d - .62) / SC * 100).toFixed(1)} cm`); }
+  restT = 0;
+}
+let restT = 0, phiPrev = null, hist = [], Om = 0;
+
+// ---------- pointer ----------
+let ptr = null;
+const tagOf = o => { while (o && !o.userData.tag) o = o.parent; return o ? o.userData.tag : null; };
+W.drag(() => [topHit, ringHit, slab], {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, 1, 0), -(TY + .45)),
+  start: (h, e) => { ptr = { tag: tagOf(h.object), sx: e.clientX, sy: e.clientY, moved: 0, hist: [], pt: h.point.clone() }; },
+  move: (p, h, e) => {
+    const q = ptr; if (!q) return; q.moved = Math.max(q.moved, Math.hypot(e.clientX - q.sx, e.clientY - q.sy)); if (q.moved < 6) return;
+    if (q.tag === 'top' && mode === 'ready') { q.hist.push([performance.now(), p.clone()]); if (q.hist.length > 8) q.hist.shift(); const a = topG.position.clone(); a.y = TY + .45; stringLine.geometry.setFromPoints([a, p]); stringLine.visible = true; }
+    else if (q.tag === 'ring') { target.position.x = Math.max(-2.3, Math.min(2.3, p.x)); target.position.z = Math.max(-2.3, Math.min(2.3, p.z)); }
+  },
+  end: () => {
+    const q = ptr; ptr = null; if (!q) return; stringLine.visible = false;
+    if (q.tag === 'top' && mode === 'ready' && q.moved >= 6) {
+      const now = performance.now(), r = q.hist.filter(z => now - z[0] < 140);
+      if (r.length >= 2) { const a = r[0], b = r[r.length - 1], dt = Math.max(.01, (b[0] - a[0]) / 1000), d = b[1].clone().sub(a[1]), v = d.length() / SC / dt; launch(Math.max(25, Math.min(320, v / .004 * .9)), d.x); }
+      return;
+    }
+    if (q.moved >= 6) return;
+    if (q.tag === 'top') { if (mode === 'spin') nudge(4); else if (mode !== 'ready') ready(); else launch(200, 1); }
+    else if (q.tag === 'table') { if (mode === 'ready') { tip[0] = Math.max(-HALF + .03, Math.min(HALF - .03, q.pt.x / SC)); tip[1] = Math.max(-HALF + .03, Math.min(HALF - .03, q.pt.z / SC)); } else if (mode === 'spin') { nudge(1.2); W.toast('knock'); } else ready(); }
+  },
+});
+
+// ---------- slider: surface ----------
+const sl = document.getElementById('vr'), vl = document.getElementById('vl'), ticksEl = document.getElementById('ticks');
+const TK = [0, 500, 1000].map(v => { const i = document.createElement('i'); i.style.left = v / 10 + '%'; ticksEl.appendChild(i); return [v, i]; });
+sl.oninput = () => setSurface(+sl.value / 500);
+sl.onchange = () => { const n = Math.round(+sl.value / 500) * 500; if (Math.abs(n - +sl.value) < 90) { sl.value = n; setSurface(n / 500); } };
+setSurface(1);
+const surfName = () => { const x = +sl.value / 500; return Math.abs(x - Math.round(x)) < .02 ? SURF[Math.round(x)].name : `${SURF[Math.floor(x)].name}–${SURF[Math.min(2, Math.floor(x) + 1)].name}`; };
+
+// ---------- keys ----------
+W.key('Space', 'pull the string (hold for power)', on => { if (on) { if (mode !== 'ready') ready(); charging = true; power = 0; } else if (charging) { charging = false; launch(40 + 270 * power, Math.random() < .5 ? 1 : -1); } }, true);
+W.key('ArrowLeft', 'nudge the top', () => nudge(2.5)); W.key('ArrowRight', 'nudge the top', () => nudge(2.5));
+W.key('k', 'knock the table', () => nudge(1.2));
+W.key('n', 'new top', ready);
+['1', '2', '3'].forEach((k, i) => W.key(k, `table: ${SURF[i].name}`, () => { sl.value = i * 500; setSurface(i); }));
+W.addBtn('new', 'new top (N)', ready);
+
+// ---------- challenges ----------
+let chI = 0, tgtS = 15;
+const CH = () => chI === 0 ? `spin longer than ${tgtS} s` : 'land it inside the ring';
+
+// ---------- idle ----------
+const surfDrift = new Drift(0, 2, 20, 50); let idleWait = 2;
+
+// ---------- loop ----------
+ready(); moveTarget();
+let chkT = 0, plotT = 0;
+W.run(dt => {
+  if (W.idle) { if (mode === 'ready' || mode === 'rest') { if ((idleWait -= dt) < 0) { const v = surfDrift.update(rnd(5, 20)); sl.value = v * 500; setSurface(v); tip = [rnd(-.15, .15), rnd(-.15, .15)]; launch(rnd(90, 300), Math.random() < .5 ? 1 : -1); idleWait = rnd(2, 5); } } else if (mode === 'spin' && Math.random() < dt * .05) nudge(rnd(.5, 2.5)); }
+  if (charging) power = Math.min(1, power + dt / 1.2);
+  if (mode === 'spin') {
+    runT += dt;
+    W.substeps(dt, step);
+    // table jiggle (random; its work is booked)
+    const s = jig * P.jig * Math.sqrt(dt) * 8; if (s > 0) { const E1 = energy(y), Lv = Lvert(y); y[4] += s * (Math.random() - .5); y[5] += s * (Math.random() - .5); Ejig += energy(y) - E1; Ljig += Lvert(y) - Lv; }
+    const th = tilt(y);
+    if (th < .8 * Math.PI / 180 && Math.abs(y[6]) > OMC) { if ((sleepT += dt) > 3) { slept = true; found('sleep'); } } else sleepT = 0;
+    if (slept && th > 5 * Math.PI / 180 && Math.abs(y[6]) < OMC * 1.05) found('wake');
+    if (surf === 0 && runT > 60) found('glass');
+    if (spinSign < 0 && runT > 3) found('mirror');
+    if (th > TH_RIM || Math.hypot(...tip) > HALF || Math.abs(y[6]) < 3) startFall();
+    // precession
+    const e = axisW(y), phi = Math.atan2(-e.z, e.x);
+    if (th > 1.5 * Math.PI / 180) { if (phiPrev !== null) { let d = phi - phiPrev; d = Math.atan2(Math.sin(d), Math.cos(d)); hist.push([W.t, (hist.length ? hist[hist.length - 1][1] : 0) + d]); } phiPrev = phi; } else { phiPrev = null; hist = []; }
+    while (hist.length && hist[0][0] < W.t - 1.5) hist.shift();
+    Om = hist.length > 10 ? (hist[hist.length - 1][1] - hist[0][1]) / (hist[hist.length - 1][0] - hist[0][0]) : 0;
+  } else if (mode === 'fall') {
+    const F = fall; F.t += dt; F.th += (TH_RIM + .02 - F.th) * Math.min(1, dt * 12); F.Om *= Math.exp(-dt * (.6 + mu * 2)); F.az += F.Om * dt; F.psi -= F.Om * 1.4 * dt;
+    if (F.off) { F.vy -= G * SC * .3 * dt; topG.position.y += F.vy * dt; if (topG.position.y < -.2) topG.position.y = -.2; }
+    const dir = new THREE.Vector3(Math.sin(F.th) * Math.cos(F.az), Math.cos(F.th), -Math.sin(F.th) * Math.sin(F.az));
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir).multiply(qUp).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), F.psi));
+    y[0] = q.w; y[1] = q.x; y[2] = q.y; y[3] = q.z; y[6] = 0;
+    if (Math.abs(F.Om) < .05 && F.t > .5) rest();
+  } else if (mode === 'rest') { if (W.idle && (restT += dt) > 3) ready(); }
+  if (mode !== 'fall' || !fall.off) topG.position.set(tip[0] * SC, TY, tip[1] * SC);
+  else topG.position.x = tip[0] * SC, topG.position.z = tip[1] * SC;
+  topG.quaternion.set(y[1], y[2], y[3], y[0]);
+  if (mode === 'spin') trail.push(new THREE.Vector3(tip[0] * SC, TY + .005, tip[1] * SC));
+  // HUD
+  TK.forEach(([v, i]) => i.classList.toggle('hot', Math.abs(+sl.value - v) < 3));
+  const rps = Math.abs(y[6]) / (2 * Math.PI);
+  vl.textContent = `${surfName()} · ${mode === 'spin' ? `${rps.toFixed(1)} rev/s · ${runT.toFixed(1)} s` : charging ? `power ${(power * 100).toFixed(0)} %` : mode === 'ready' ? 'pull the string' : `spun ${runT.toFixed(1)} s`}`;
+  goal(CH());
+  if (soundOn && hum) { hum.o.frequency.setTargetAtTime(80 + rps * 6, actx.currentTime, .05); hum.g.gain.setTargetAtTime(mode === 'spin' ? .012 + tilt(y) * .05 : 0, actx.currentTime, .08); }
+  if ((plotT += dt) > .05 && mode === 'spin') { plotT = 0; W.record({ t: W.t, w3: y[6], wc: OMC, th: tilt(y) * 180 / Math.PI, E: energy(y) }); }
+  if ((chkT += dt) > .25 && mode === 'spin') { chkT = 0;
+    const th = tilt(y), E = energy(y), eE = (E + Ediss - Ejig - E0) / Math.abs(E0 || 1), eL = (Lvert(y) - Lyf - Ljig - Ly0) / (Math.abs(Ly0) || 1e-9), e3 = (I3 * y[6] - L30 - L3f) / (Math.abs(L30) || 1e-9);
+    const c = Math.cos(th), h = I3 * y[6], k = M * G * LC, disc = h * h - 4 * I1 * c * k, slow = disc > 0 ? (h - Math.sign(h) * Math.sqrt(disc)) / (2 * I1 * c) : NaN;
+    W.check(`${W.method === 'verlet' ? 'rk4 (verlet n/a)' : W.method}, dt = ${W.dt}, table ${surfName()} (μ = ${mu.toFixed(2)})\nω₃ = ${y[6].toFixed(1)} rad/s, ω_c = √(4MgℓI₁)/I₃ = ${OMC.toFixed(1)}\n→ ${Math.abs(y[6]) > OMC ? 'upright spin stable (can sleep)' : 'below ω_c: upright is unstable'}\ntilt θ = ${(th * 180 / Math.PI).toFixed(2)}°\nprecession measured ${th > .03 ? Om.toFixed(2) + (isFinite(slow) && Math.abs(Om) > 3 * Math.abs(slow) ? ' (axis looping round the vertical: nutation dominates)' : '') : '—'} rad/s, slow root ${isFinite(slow) ? slow.toFixed(2) : 'none'}, Mgℓ/I₃ω₃ = ${(k / h).toFixed(2)}\nE + W_diss − W_jiggle − E₀ = ${eE.toExponential(2)} ${Math.abs(eE) < 1e-6 ? '✓' : Math.abs(eE) < 1e-3 ? '(ok)' : '✗'}\nL_z budget = ${eL.toExponential(2)} ${Math.abs(eL) < 1e-5 ? '✓' : Math.abs(eL) < 1e-3 ? '(ok)' : '✗'}\nI₃ω₃ − ∫τ₃ dt − L₃₀ = ${e3.toExponential(2)} ${Math.abs(e3) < 1e-6 ? '✓' : '✗'}\ntip at (${(tip[0] * 100).toFixed(1)}, ${(tip[1] * 100).toFixed(1)}) cm`);
+  }
+});
+</script></body></html>

@@ -1,0 +1,177 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0;height:8px}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="hr" type="range" min="0.1" max="3" step="0.01" value="1"><span id="hl">drop 1.00 m</span></div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const G = 9.81, HH = .156;   // half-height of the dropped object
+const SURF = [
+  { n: 'concrete', k: 2e5, z: .1, th: .1, c: 0x6a6a80, o: { metalness: .3, roughness: .9 } },
+  { n: 'wood', k: 4e4, z: .15, th: .1, c: 0x8a5a3a, o: { metalness: 0, roughness: .7 } },
+  { n: 'foam', k: 2e3, z: .5, th: .3, c: 0xd8d070, o: { metalness: 0, roughness: 1 } },
+  { n: 'pillow', k: 300, z: .3, th: .3, c: 0x7a5ab0, o: { metalness: 0, roughness: 1 } },
+  { n: 'crumple box', crush: true, th: .35, c: 0xb08a5a, o: { metalness: 0, roughness: 1 } },
+];
+const ITEMS = [{ n: 'egg', m: .06, Fb: 25 }, { n: 'phone', m: .18, Fb: 600 }, { n: 'glass', m: .25, Fb: 150 }];
+const W = world({
+  title: 'Impulse', line: 'drag an egg up to set the height · tap a pad to change the landing · tap an egg to drop something else',
+  eq: '$$J=\\int F\\,dt=\\Delta p$$$$\\bar F=\\frac{\\Delta p}{\\Delta t}$$$$F_{\\max}\\approx v\\sqrt{km}\\quad(\\text{undamped spring})$$$$\\text{crumple: }F=F_c=10\\,mg,\\quad \\Delta t=\\frac{v}{F_c/m-g}$$',
+  notes: 'Two identical objects dropped from the same height h onto two pads. Concrete, wood, foam and pillow are spring–dashpot contacts (stiffness k, damping ratio ζ); the panel’s left/right k override the pad’s stiffness. The crumple box is rigid-plastic: it crushes at a constant force F_c = 10 mg and does not spring back, so the stop is a constant deceleration (exact F_max and Δt above); if it is crushed flat it bottoms out on concrete. The area under each force curve (the impulse, minus gravity’s share) equals the momentum change, but soft landings spread it over a longer time, so the peak is lower. The object breaks above its threshold force (egg 25 N, glass 150 N, phone 600 N). The graph in the scene is the contact force from first touch.',
+  params: { h: { v: 1, min: .1, max: 3, step: .01, label: 'drop height', unit: 'm' }, m: { v: .06, min: .02, max: .4, step: .005, label: 'mass', unit: 'kg' }, k1: { v: 2e5, min: 100, max: 1e6, step: 100, label: 'left k', unit: 'N/m' }, k2: { v: 300, min: 100, max: 1e6, step: 100, label: 'right k', unit: 'N/m' }, Fb: { v: 25, min: 5, max: 1000, label: 'break force', unit: 'N' } },
+  plots: [{ label: 'contact force', keys: ['F_left', 'F_right'] }],
+  cam: [0, 1.8, 5], target: [0, 1.1, 0], dt: 2e-5,
+  onParam: k => { if (k === 'h') syncH(); drop(); }, reset: () => drop(),
+});
+const { P } = W;
+
+// ---------- sound (off by default) ----------
+let AC = null, snd = false;
+const sb = W.addBtn('♪', 'sound', () => { snd = !snd; if (snd && !AC) AC = new AudioContext(); AC?.resume(); sb.style.opacity = snd ? 1 : .6; }); sb.style.opacity = .6;
+function tone(f0, f1, dur, vol, type = 'sine') {
+  if (!snd || !AC) return; const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(); o.type = type;
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(1e-4, t + dur);
+  o.connect(g).connect(AC.destination); o.start(t); o.stop(t + dur + .02);
+}
+function crack(vol) {
+  if (!snd || !AC) return; const n = AC.sampleRate * .15 | 0, b = AC.createBuffer(1, n, AC.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n) ** 5 * (Math.random() < .3 ? 1 : .4);
+  const s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); s.buffer = b; f.type = 'highpass'; f.frequency.value = 1800; g.gain.value = vol;
+  s.connect(f).connect(g).connect(AC.destination); s.start();
+}
+
+// ---------- scene ----------
+const XS = [-.8, .8], sp = [0, 3], crush = [0, 0];
+let it = 0;
+function mkItem(x) {
+  const ty = ITEMS[it]; let m;
+  if (ty.n === 'egg') { m = new THREE.Mesh(new THREE.SphereGeometry(.12, 32, 20), W.mat(0xf3ead8, { metalness: 0, roughness: .6 })); m.scale.y = 1.3; }
+  else if (ty.n === 'phone') m = new THREE.Mesh(new THREE.BoxGeometry(.15, .312, .02), W.mat(0x22222a, { metalness: .6, roughness: .3 }));
+  else m = new THREE.Mesh(new THREE.CylinderGeometry(.08, .065, .312, 24, 1, true), W.mat(0xb8e0f0, { metalness: .1, roughness: .05, transparent: true, opacity: .55, side: THREE.DoubleSide }));
+  m.castShadow = true; m.position.x = x; W.scene.add(m); return m;
+}
+let eggs = XS.map(mkItem);
+const pads = XS.map(x => { const m = new THREE.Mesh(new THREE.BoxGeometry(.9, 1, .9), W.mat(0x666666)); m.position.x = x; m.castShadow = m.receiveShadow = true; W.scene.add(m); return m; });
+function styleRow(i) { const s = SURF[sp[i]]; pads[i].material.dispose(); pads[i].material = W.mat(s.c, s.o); if (!s.crush) W.setParam(i ? 'k2' : 'k1', s.k); }
+styleRow(0); styleRow(1);
+const shards = [];
+// in-scene force–time graph
+const gc = document.createElement('canvas'); gc.width = 640; gc.height = 320; const gx = gc.getContext('2d');
+const gtex = new THREE.CanvasTexture(gc); gtex.colorSpace = THREE.SRGBColorSpace;
+const gplane = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.1), new THREE.MeshBasicMaterial({ map: gtex, transparent: true, depthWrite: false })); gplane.position.set(0, 2.45, -.8); W.scene.add(gplane);
+
+// ---------- height slider ----------
+const hr = document.getElementById('hr'), hl = document.getElementById('hl'), ticks = document.getElementById('ticks');
+const HM = [.5, 1, 2, 3]; for (const v of HM) { const i = document.createElement('i'); i.style.left = ((v - .1) / 2.9 * 100) + '%'; ticks.appendChild(i); }
+function syncH() { hr.value = P.h; hl.textContent = `drop ${P.h.toFixed(2)} m · ${Math.sqrt(2 * G * P.h).toFixed(2)} m/s at impact`; }
+hr.oninput = () => { W.setParam('h', +hr.value); syncH(); hold(); };
+hr.onchange = () => { let v = +hr.value; for (const m of HM) if (Math.abs(v - m) < .06) v = m; W.setParam('h', v); syncH(); drop(); };
+
+// ---------- physics state ----------
+let S, J, Fmax, tc, broken, ph, vin, vout, smp, holding = false, dirty = true, thudDone;
+const surfTop = i => SURF[sp[i]].th - crush[i];
+function hold() { holding = true; crush.fill(0); S = XS.map((x, i) => [surfTop(i) + HH + P.h, 0]); }
+function drop() {
+  crush.fill(0); S = XS.map((x, i) => [surfTop(i) + HH + P.h, 0]); J = [0, 0]; ph = [0, 0]; vin = [0, 0]; vout = [NaN, NaN]; Fmax = [0, 0]; tc = [0, 0];
+  broken = [false, false]; smp = [[], []]; thudDone = [false, false]; holding = false; dirty = true; W.t = 0; W.clear();
+  shards.forEach(s => s.removeFromParent()); shards.length = 0; eggs.forEach(e => e.visible = true);
+}
+function setItem(k) { it = k; const ty = ITEMS[it]; eggs.forEach(e => e.removeFromParent()); eggs = XS.map(mkItem); W.setParam('m', ty.m); W.setParam('Fb', ty.Fb); W.toast(`${ty.n} · ${(ty.m * 1000).toFixed(0)} g · breaks above ${ty.Fb} N`); drop(); }
+syncH(); drop();
+
+// ---------- pointer ----------
+let grabbed = false, moved = 0, down = [0, 0];
+W.drag(() => eggs, {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: (h, e) => { grabbed = true; moved = 0; down = [e.clientX, e.clientY]; },
+  move: (p, on, e) => { if (!moved && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) return; moved = 3; const h = Math.max(.1, Math.min(3, p.y - HH - Math.max(surfTop(0), surfTop(1)))); W.setParam('h', +h.toFixed(2)); syncH(); hold(); },
+  end: () => { grabbed = false; if (moved >= 3) { drop(); W.toast(`drop from ${P.h.toFixed(2)} m`); } else setItem((it + 1) % ITEMS.length); },
+});
+const el = W.renderer.domElement; let td = null;
+el.addEventListener('pointerdown', e => { td = [e.clientX, e.clientY]; });
+el.addEventListener('pointerup', e => {
+  const tap = td && Math.hypot(e.clientX - td[0], e.clientY - td[1]) < 6; td = null; if (!tap || grabbed || W.pick(e, eggs)) return;
+  const h = W.pick(e, pads); if (!h) return; const i = pads.indexOf(h.object);
+  sp[i] = (sp[i] + 1) % SURF.length; styleRow(i); W.toast(`${i ? 'right' : 'left'} pad: ${SURF[sp[i]].n}`); tone(300, 200, .06, .08); drop();
+});
+
+// ---------- buttons ----------
+W.addBtn('▶', 'drop again', drop);
+
+// ---------- graph ----------
+function drawGraph() {
+  const w = gc.width, h = gc.height, L = 64, R = 16, T = 30, B = 40; gx.clearRect(0, 0, w, h);
+  gx.fillStyle = '#0c0b16b0'; gx.beginPath(); gx.roundRect(0, 0, w, h, 18); gx.fill();
+  let tmax = .002; smp.forEach(s => { if (s.length) tmax = Math.max(tmax, s[s.length - 1][0]); }); tmax *= 1.1;
+  const fm = Math.max(P.Fb, ...Fmax, 1) * 1.15, X = t => L + t / tmax * (w - L - R), Y = f => h - B - f / fm * (h - T - B);
+  gx.strokeStyle = '#ffffff30'; gx.lineWidth = 2; gx.beginPath(); gx.moveTo(L, T); gx.lineTo(L, h - B); gx.lineTo(w - R, h - B); gx.stroke();
+  gx.setLineDash([10, 8]); gx.strokeStyle = '#ff8f8f'; gx.beginPath(); gx.moveTo(L, Y(P.Fb)); gx.lineTo(w - R, Y(P.Fb)); gx.stroke(); gx.setLineDash([]);
+  gx.font = '22px Segoe UI, sans-serif'; gx.fillStyle = '#ff8f8f'; gx.fillText('breaks', w - R - 80, Y(P.Fb) - 8);
+  ['#8fb8ff', '#ffb38f'].forEach((c, i) => { const s = smp[i]; if (s.length < 2) return; gx.strokeStyle = c; gx.lineWidth = 3; gx.beginPath(); s.forEach(([t, f], j) => j ? gx.lineTo(X(t), Y(f)) : gx.moveTo(X(t), Y(f))); gx.stroke(); });
+  gx.fillStyle = '#8d8aa8'; gx.fillText('force', 8, T + 4); gx.fillText(`${fm.toFixed(0)} N`, 8, T + 30); gx.fillText('0', L - 22, h - B + 6);
+  gx.fillText(`${(tmax * 1000).toFixed(tmax < .01 ? 1 : 0)} ms`, w - R - 80, h - 10); gx.fillText('time from touch', L + 10, h - 10);
+  gx.fillStyle = '#8fb8ff'; gx.fillText(`${SURF[sp[0]].n} ${Fmax[0].toFixed(0)} N`, L + 12, T + 4);
+  gx.fillStyle = '#ffb38f'; gx.fillText(`${SURF[sp[1]].n} ${Fmax[1].toFixed(0)} N`, L + 260, T + 4);
+  gtex.needsUpdate = true;
+}
+
+// ---------- loop ----------
+let idleT = 0, F = [0, 0];
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 6) { idleT = 0; sp[0] = Math.floor(Math.random() * 5); sp[1] = Math.floor(Math.random() * 5); styleRow(0); styleRow(1);
+    if (Math.random() < .25) { it = Math.floor(Math.random() * 3); eggs.forEach(e => e.removeFromParent()); eggs = XS.map(mkItem); W.setParam('m', ITEMS[it].m); W.setParam('Fb', ITEMS[it].Fb); }
+    W.setParam('h', +(.3 + Math.random() * 2.2).toFixed(2)); syncH(); drop(); }
+  F = [0, 0];
+  if (!holding) W.substeps(Math.min(dt, 1 / 60), h => {
+    S = S.map((s, i) => {
+      const su = SURF[sp[i]], bottom = s[0] - HH;
+      let f = 0, v, x, pen;
+      if (su.crush && crush[i] < su.th - .02) {   // rigid-plastic crush at constant force
+        const top = su.th - crush[i]; pen = top - bottom;
+        if (ph[i] === 0 && pen > 0) { ph[i] = 1; vin[i] = s[1]; }
+        if (ph[i] === 1) f = 10 * P.m * G;   // once touched, it crushes at F_c until the object stops
+        v = s[1] + (f / P.m - G) * h; x = s[0] + v * h;
+        if (ph[i] === 1) { J[i] += f * h; tc[i] += h; Fmax[i] = Math.max(Fmax[i], f); smp[i].push([tc[i], f]); dirty = true;
+          if (v >= 0) { ph[i] = 2; vout[i] = v; } }
+        if (pen > 0) { crush[i] = Math.max(crush[i], su.th - (x - HH)); if (v >= 0) { v = 0; x = su.th - crush[i] + HH; } }
+        if (ph[i] === 2 && pen > -1e-4) { v = Math.max(0, v); x = Math.max(x, su.th - crush[i] + HH); }
+      } else {   // spring–dashpot (crumple box crushed flat → concrete underneath)
+        const k = su.crush ? 2e5 : (i ? P.k2 : P.k1), z = su.crush ? .1 : su.z, c = 2 * z * Math.sqrt(k * P.m), top = su.crush ? su.th - crush[i] : su.th;
+        pen = top - bottom; if (pen > 0) f = Math.max(0, k * pen - c * s[1]);
+        // the impact: from first touch until it leaves, or until it is merely resting (moving up with f < weight)
+        if (ph[i] === 0 && pen > 0) { ph[i] = 1; vin[i] = s[1]; }
+        if (ph[i] === 1) { if (pen <= 0 || (s[1] > 0 && f < P.m * G)) { ph[i] = 2; vout[i] = s[1]; } else { J[i] += f * h; tc[i] += h; Fmax[i] = Math.max(Fmax[i], f); if (smp[i].length < 8000) smp[i].push([tc[i], f]); dirty = true; } }
+        v = s[1] + (f / P.m - G) * h; x = Math.max(0, s[0] + v * h);
+      }
+      F[i] = Math.max(F[i], f);
+      return [x, v];
+    });
+  });
+  eggs.forEach((e, i) => {
+    const su = SURF[sp[i]], top = su.th - (su.crush ? crush[i] : 0), pen = su.crush ? 0 : Math.max(0, top - (S[i][0] - HH));
+    const hgt = Math.max(su.th * .15, top - pen); pads[i].scale.y = hgt; pads[i].position.y = hgt / 2;
+    e.position.y = S[i][0];
+    if (ph[i] === 2 && !thudDone[i]) { thudDone[i] = true; if (!broken[i]) tone(140 + Fmax[i] / 4, 60, .15, Math.min(.3, .04 + Fmax[i] / 400), 'triangle'); }
+    if (!broken[i] && Fmax[i] > P.Fb) { broken[i] = true; e.visible = false; crack(.5);
+      const col = it === 1 ? 0x22222a : it === 2 ? 0xb8e0f0 : 0xf3ead8;
+      for (let k = 0; k < 10; k++) { const s = new THREE.Mesh(new THREE.TetrahedronGeometry(.04 + Math.random() * .04), W.mat(col)); s.position.set(e.position.x + (Math.random() - .5) * .3, top + .03, (Math.random() - .5) * .3); s.rotation.set(Math.random() * 6, Math.random() * 6, 0); W.scene.add(s); shards.push(s); }
+      if (it === 0) { const y = new THREE.Mesh(new THREE.CircleGeometry(.18, 24), new THREE.MeshStandardMaterial({ color: 0xf5c542 })); y.rotation.x = -Math.PI / 2; y.position.set(e.position.x, top + .01, 0); W.scene.add(y); shards.push(y); } }
+  });
+  if (dirty) { dirty = false; drawGraph(); }
+  W.record({ t: W.t, F_left: F[0], F_right: F[1] });
+  const v = Math.sqrt(2 * G * P.h), dp = P.m * v;
+  const row = (i, n) => { const su = SURF[sp[i]], k = i ? P.k2 : P.k1, Fc = 10 * P.m * G;
+    const th = su.crush ? `theory F_c ${Fc.toFixed(2)} N, Δt ${(v / (Fc / P.m - G) * 1000).toFixed(2)} ms${crush[i] >= su.th - .02 ? ' (crushed flat!)' : ''}` : `undamped est. v√(km) ${(v * Math.sqrt(k * P.m)).toFixed(1)} N, ζ ${su.z}`;
+    return `${n} ${su.n}: ∫F dt ${J[i].toFixed(4)}  m·Δv+mgΔt ${isNaN(vout[i]) ? '…' : (P.m * (vout[i] - vin[i]) + P.m * G * tc[i]).toFixed(4)}\n      F_max ${Fmax[i].toFixed(1)} N  Δt ${(tc[i] * 1000).toFixed(2)} ms${broken[i] ? '  ✕ broke' : ''}\n      ${th}`; };
+  W.check(`${ITEMS[it].n}: m ${P.m.toFixed(3)} kg, breaks > ${P.Fb.toFixed(0)} N\nimpact speed √(2gh) ${v.toFixed(3)} m/s, m·v = ${dp.toFixed(4)} N·s\n${row(0, 'left ')}\n${row(1, 'right')}`);
+});
+</script></body></html>

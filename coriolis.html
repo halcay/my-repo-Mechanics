@@ -1,0 +1,211 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.ticks i.lock{background:#ff6a4a44}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="wr" type="range" min="0" max="20" step=".1" value="4"><span id="wl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, R = 3, TOP = .45;
+const W = world({
+  title: 'Coriolis', line: 'flick the ball from the near kid to the far one · drag the far kid to move · tap the bucket for a puck · tap the sign to ride along or stand on the ground',
+  eq: '$$\\ddot{\\mathbf r}\'=-2\\,\\boldsymbol\\Omega\\times\\dot{\\mathbf r}\'-\\boldsymbol\\Omega\\times(\\boldsymbol\\Omega\\times\\mathbf r\')\\qquad(\\text{rotating frame})$$$$\\mathbf r_{\\text{ground}}(t)=\\mathbf r_0+(\\mathbf v\'_0+\\boldsymbol\\Omega\\times\\mathbf r_0)\\,t,\\qquad \\mathbf r\'(t)=R_y(-\\Omega t)\\,\\mathbf r_{\\text{ground}}(t)$$$$\\text{sideways drift}\\approx\\tfrac12\\,(2\\Omega v)\\,t^2=\\Omega v t^2\\quad(\\Omega t\\ll1)$$',
+  notes: 'Horizontal motion only feels the platform through the frame: once the ball leaves the hand (or the frictionless puck is pushed) it moves in a straight line at constant speed in the ground frame. The page integrates the rotating-frame equations with the chosen integrator and, independently, transforms the exact ground straight line into the rotating frame; the check compares them, and compares the rotating-frame acceleration (second difference of the exact path) with the Coriolis + centrifugal formula. The ball also has a vertical lob, g = 9.81 m/s², which does not couple (Ω is vertical, and the vertical Coriolis term from Earth is ignored). Platform R = 3 m; speeds unlock after two hits each. The dashed line is where a non-rotating world would send the throw.',
+  params: { v: { v: 7, min: 2, max: 14, step: .1, label: 'space throw', unit: 'm/s' } },
+  plots: [{ label: 'rotating-frame path (x′, z′)', keys: ['x', 'z'], xy: true }, { label: 'numeric − exact |Δr| (log₁₀ m)', keys: ['lerr'] }],
+  cam: [0, 9, 9], target: [0, .5, 0], integrator: 'rk4', dt: .002,
+  reset: () => { ball.fly = false; resetBall(); },
+});
+const { P } = W;
+
+// ---------- discoveries & score ----------
+const PAGE = 'coriolis', DISC = { boomerang: 'a throw that came back', straight: 'straight all along, seen from the ground', still: 'a puck that stays put', centre: 'through the centre and still curved', top: 'a hit at full speed', dizzy: 'a dizzy ride' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const myS = () => { const o = loadJ('mech-score')[PAGE]; return o && typeof o === 'object' ? o : { best: +o || 0 }; };
+let score = 0, bestV = +myS().best || 0, unlocked = Math.max(1, +myS().level || 1), goalH = '';
+function saveScore() { const b = loadJ('mech-score'), o = myS(); bestV = Math.max(bestV, +o.best || 0, score); unlocked = Math.max(unlocked, +o.level || 1); b[PAGE] = { ...o, best: bestV, level: unlocked }; saveJ('mech-score', b); goalH = ''; }
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; saveScore(); goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- speed slider with unlockable levels ----------
+const LEVELS = [0, 4, 8, 12, 16, 20];   // rpm
+const sl = document.getElementById('wr'), wl = document.getElementById('wl'), ticksEl = document.getElementById('ticks');
+const tickEls = LEVELS.map(r => { const i = document.createElement('i'); i.style.left = r / 20 * 100 + '%'; ticksEl.appendChild(i); return i; });
+let rpm = +sl.value;
+const maxRpm = () => LEVELS[Math.min(LEVELS.length - 1, unlocked)];
+sl.oninput = () => { rpm = Math.min(+sl.value, maxRpm()); if (+sl.value > maxRpm()) { sl.value = rpm; W.toast(`${LEVELS[unlocked + 1] ?? 20} rpm is locked · two hits unlock it`); } };
+sl.onchange = () => { for (const r of LEVELS) if (Math.abs(rpm - r) < .6 && r <= maxRpm()) { rpm = r; sl.value = r; } };
+const Om = () => rpm * 2 * Math.PI / 60;
+const level = () => LEVELS.reduce((b, r, i) => rpm >= r - .01 ? i : b, 0);
+
+// ---------- playground ----------
+W.grid.visible = false;
+W.floor.material.color.set(0x1d2a1f);
+const sand = new THREE.Mesh(new THREE.CircleGeometry(5, 64), W.mat(0x8a7a5a, { metalness: 0, roughness: 1 })); sand.rotation.x = -Math.PI / 2; sand.position.y = .002; sand.receiveShadow = true; W.scene.add(sand);
+const plat = new THREE.Group(); W.scene.add(plat);
+const deckTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 512; const x = c.getContext('2d'); const cols = ['#d9302a', '#f2c230', '#2d78c8', '#3aa860']; for (let i = 0; i < 8; i++) { x.fillStyle = cols[i % 4]; x.beginPath(); x.moveTo(256, 256); x.arc(256, 256, 256, i * Math.PI / 4, (i + 1) * Math.PI / 4); x.fill(); } x.fillStyle = '#333'; x.beginPath(); x.arc(256, 256, 30, 0, 7); x.fill(); return new THREE.CanvasTexture(c); })();
+const deck = new THREE.Mesh(new THREE.CylinderGeometry(R, R, .2, 72), [W.mat(0x777788, { metalness: .7 }), new THREE.MeshStandardMaterial({ map: deckTex, roughness: .6 }), W.mat(0x444455)]); deck.position.y = TOP - .1; deck.castShadow = deck.receiveShadow = true; plat.add(deck);
+for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + Math.PI / 4, bar = W.rod(0xe0e0e8, .03); plat.add(bar); W.setRod(bar, new THREE.Vector3(Math.cos(a) * .3, TOP + .9, Math.sin(a) * .3), new THREE.Vector3(Math.cos(a) * 2.7, TOP + .9, Math.sin(a) * 2.7)); const post = W.rod(0xe0e0e8, .03); plat.add(post); W.setRod(post, new THREE.Vector3(Math.cos(a) * 2.7, TOP, Math.sin(a) * 2.7), new THREE.Vector3(Math.cos(a) * 2.7, TOP + .9, Math.sin(a) * 2.7)); }
+const hub = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, 1, 24), W.mat(0xe0e0e8, { metalness: .8 })); hub.position.y = TOP + .5; plat.add(hub);
+function kid(shirt) {
+  const k = new THREE.Group(), body = new THREE.Mesh(new THREE.CapsuleGeometry(.2, .45, 6, 12), W.mat(shirt, { metalness: 0, roughness: .8 })); body.position.y = .55; body.castShadow = true; k.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(.16, 20, 14), W.mat(0xe8c4a0, { metalness: 0, roughness: .8 })); head.position.y = 1.08; head.castShadow = true; k.add(head);
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(.165, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), W.mat(shirt, { metalness: 0 })); cap.position.y = 1.1; k.add(cap);
+  return k;
+}
+const me = kid(0x2d78c8); me.position.set(-2.55, TOP, 0); me.rotation.y = -Math.PI / 2; plat.add(me);
+const friend = kid(0xd9302a); friend.position.set(2.55, TOP, 0); friend.rotation.y = Math.PI / 2; plat.add(friend);
+const friendHit = new THREE.Mesh(new THREE.CylinderGeometry(.4, .4, 1.4, 10), new THREE.MeshBasicMaterial({ visible: false })); friendHit.position.y = .7; friend.add(friendHit);
+// bucket = swap ball / puck, sign = view toggle (both on the ground)
+const bucket = new THREE.Mesh(new THREE.CylinderGeometry(.28, .22, .45, 24, 1, true), W.mat(0xf2c230, { metalness: .2, side: THREE.DoubleSide })); bucket.position.set(-3.8, .23, 2.2); bucket.castShadow = true; W.scene.add(bucket);
+const signTex = t => { const c = document.createElement('canvas'); c.width = 256; c.height = 96; const x = c.getContext('2d'); x.fillStyle = '#f2efe6'; x.fillRect(0, 0, 256, 96); x.fillStyle = '#222'; x.font = '34px Segoe UI, sans-serif'; x.textAlign = 'center'; x.fillText(t, 128, 60); return new THREE.CanvasTexture(c); };
+const sign = new THREE.Mesh(new THREE.BoxGeometry(1.1, .42, .04), new THREE.MeshStandardMaterial({ map: signTex('ground view') })); sign.position.set(3.9, 1.2, 2); sign.rotation.y = -.6; W.scene.add(sign);
+const signPost = W.rod(0x5a3b28, .04); W.setRod(signPost, new THREE.Vector3(3.9, 0, 2), new THREE.Vector3(3.9, 1, 2));
+
+// ball / puck
+const ballMesh = new THREE.Mesh(new THREE.SphereGeometry(.13, 24, 16), W.mat(0xffffff, { metalness: 0, roughness: .5, map: (() => { const c = document.createElement('canvas'); c.width = 64; c.height = 32; const x = c.getContext('2d'); x.fillStyle = '#f2efe6'; x.fillRect(0, 0, 64, 32); x.fillStyle = '#d9302a'; x.fillRect(0, 12, 64, 8); return new THREE.CanvasTexture(c); })() })); ballMesh.castShadow = true; W.scene.add(ballMesh);
+const puckMesh = new THREE.Mesh(new THREE.CylinderGeometry(.16, .16, .06, 24), W.mat(0x222230, { metalness: .3 })); puckMesh.castShadow = true; W.scene.add(puckMesh);
+const trailRot = W.trail(0xf5e6c0, 700); plat.add(trailRot);   // drawn in platform coordinates
+const trailGround = W.trail(0x8fb8ff, 700);
+const naive = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: .15, gapSize: .12, transparent: true, opacity: .45 })); plat.add(naive);
+
+// ---------- physics ----------
+let kind = 'ball', theta = 0, view = 'ride';
+const ball = { fly: false, s: new Float64Array(4), y: 0, vy: 0, t: 0, r0: [0, 0], vin: [0, 0], vrel: [0, 0], maxErr: 0, minC: 9, minMe: 9, done: false };
+function deriv(s, d, O) { d[0] = s[2]; d[1] = s[3]; d[2] = -2 * O * s[3] + O * O * s[0]; d[3] = 2 * O * s[2] + O * O * s[1]; }
+const K1 = new Float64Array(4), K2 = new Float64Array(4), K3 = new Float64Array(4), K4 = new Float64Array(4), TM = new Float64Array(4);
+function step(s, h, O) {
+  if (W.method === 'euler') { deriv(s, K1, O); for (let i = 0; i < 4; i++) s[i] += h * K1[i]; return; }
+  if (W.method === 'verlet') { deriv(s, K1, O); s[2] += h / 2 * K1[2]; s[3] += h / 2 * K1[3]; s[0] += h * s[2]; s[1] += h * s[3]; deriv(s, K1, O); s[2] += h / 2 * K1[2]; s[3] += h / 2 * K1[3]; return; }
+  deriv(s, K1, O); for (let i = 0; i < 4; i++) TM[i] = s[i] + h / 2 * K1[i];
+  deriv(TM, K2, O); for (let i = 0; i < 4; i++) TM[i] = s[i] + h / 2 * K2[i];
+  deriv(TM, K3, O); for (let i = 0; i < 4; i++) TM[i] = s[i] + h * K3[i];
+  deriv(TM, K4, O); for (let i = 0; i < 4; i++) s[i] += h / 6 * (K1[i] + 2 * K2[i] + 2 * K3[i] + K4[i]);
+}
+// exact: straight line in the ground frame, seen from the platform (local frame turned by Ω t since the throw)
+function exact(t) { const O = ball.O, gx = ball.r0[0] + ball.vin[0] * t, gz = ball.r0[1] + ball.vin[1] * t, a = -O * t, c = Math.cos(a), s = Math.sin(a); return [gx * c + gz * s, -gx * s + gz * c]; }
+const hand = () => [me.position.x + .3, me.position.z];
+function resetBall() { const [x, z] = hand(); ball.s.set([x, z, 0, 0]); ball.y = TOP + .9; ball.fly = false; }
+function throwIt(vx, vz) {
+  const O = Om(), [x, z] = hand(), sp = Math.hypot(vx, vz);
+  ball.O = O; ball.r0 = [x, z]; ball.vrel = [vx, vz]; ball.vin = [vx + O * z, vz - O * x];   // v′ + Ω×r
+  ball.s.set([x, z, vx, vz]); ball.t = 0; ball.fly = true; ball.done = false; ball.maxErr = 0; ball.minC = 9; ball.minMe = 9; ball.thTh = theta;
+  ball.y = kind === 'ball' ? TOP + .9 : TOP + .03; ball.vy = kind === 'ball' ? g * (2 * R / Math.max(1, sp)) / 2 * .9 : 0;
+  trailRot.reset(); trailGround.reset(); W.clear();
+  const L = 8; naive.geometry.setFromPoints([new THREE.Vector3(x, TOP + .02, z), new THREE.Vector3(x + vx / sp * L, TOP + .02, z + vz / sp * L)]); naive.computeLineDistances();
+  if (kind === 'puck' && Math.hypot(...ball.vin) < .3) { found('still'); W.toast('the puck stays still — the platform turns under it'); }
+  blip(440, .08, .05, 'triangle');
+}
+function finish(msg) { if (ball.done) return; ball.done = true; if (msg) W.toast(msg); setTimeout(() => { if (ball.done) resetBall(); }, 900); }
+
+// ---------- pointer ----------
+let grab = null, hits = 0;
+W.drag(() => [ballMesh, puckMesh, friendHit], {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, 1, 0), -(h.object === friendHit ? TOP : h.point.y)),
+  start: (h, e) => { grab = { who: h.object === friendHit ? 'friend' : 'ball', hist: [] }; if (grab.who === 'ball' && ball.fly && !ball.done) grab = null; },
+  move: p => { if (!grab) return; const l = plat.worldToLocal(p.clone());
+    if (grab.who === 'friend') { const r = Math.hypot(l.x, l.z), k = r > 2.7 ? 2.7 / r : r < .6 ? .6 / Math.max(r, 1e-3) : 1; friend.position.set(l.x * k, TOP, l.z * k); friend.rotation.y = Math.atan2(l.x, l.z) + Math.PI; }
+    else { grab.hist.push([performance.now(), l.x, l.z]); if (grab.hist.length > 8) grab.hist.shift(); } },
+  end: () => {
+    const gr = grab; grab = null; if (!gr || gr.who !== 'ball') return;
+    const now = performance.now(), r = gr.hist.filter(q => now - q[0] < 150); if (r.length < 2) return;
+    const a = r[0], b = r[r.length - 1], d = Math.max(.02, (b[0] - a[0]) / 1000); let vx = (b[1] - a[1]) / d * .9, vz = (b[2] - a[2]) / d * .9; const sp = Math.hypot(vx, vz);
+    if (sp < .3) return; const k = Math.min(1, 14 / sp); throwIt(vx * k, vz * k);
+  },
+});
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = grab ? null : [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => { if (tapAt && Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) < 6) { if (W.pick(e, [bucket])) swapKind(); else if (W.pick(e, [sign])) toggleView(); } tapAt = null; });
+function swapKind() { kind = kind === 'ball' ? 'puck' : 'ball'; ball.fly = false; resetBall(); W.toast(kind === 'ball' ? 'a ball (thrown)' : 'an ice puck (slides, no friction)'); }
+function toggleView() { view = view === 'ride' ? 'ground' : 'ride'; sign.material.map = signTex(view === 'ride' ? 'ground view' : 'ride along'); sign.material.needsUpdate = true; W.toast(view === 'ride' ? 'riding the merry-go-round' : 'standing on the ground'); if (view === 'ground' && ball.fly && !ball.done && Math.abs(ball.O) > .2) found('straight'); }
+W.addBtn('view', 'ride along / stand on the ground (V)', toggleView);
+W.addBtn('puck', 'ball or puck (T)', swapKind);
+// keyboard: space = throw at the friend (hold for power), arrows aim
+let aim = 0, charging = false, power = 0;
+function aimThrow(pw) { const [x, z] = hand(), dx = friend.position.x - x, dz = friend.position.z - z, a = Math.atan2(dz, dx) + aim, v = P.v * (.4 + .9 * pw); throwIt(Math.cos(a) * v, Math.sin(a) * v); }
+W.key('Space', 'throw at the friend (hold for power)', on => { if (on) { if (!ball.fly || ball.done) { charging = true; power = 0; } } else if (charging) { charging = false; aimThrow(power); } }, true);
+W.key('ArrowLeft', 'aim left', () => { aim -= .05; W.toast(`aim ${(aim * 180 / Math.PI).toFixed(0)}°`); });
+W.key('ArrowRight', 'aim right', () => { aim += .05; W.toast(`aim ${(aim * 180 / Math.PI).toFixed(0)}°`); });
+W.key('v', 'ride along / ground view', toggleView);
+W.key('t', 'ball or puck', swapKind);
+LEVELS.forEach((r, i) => W.key(String(i + 1), `${r} rpm`, () => { if (r > maxRpm()) { W.toast('locked'); return; } rpm = r; sl.value = r; }));
+
+// ---------- idle ----------
+const idleAim = new Drift(-.5, .5, 5, 14); let idleT = 2;
+
+// ---------- loop ----------
+resetBall();
+const tmp = new THREE.Vector3(), Yax = new THREE.Vector3(0, 1, 0);
+let rideT = 0;
+W.run(dt => {
+  W.controls.autoRotate = W.idle && view === 'ground'; W.controls.autoRotateSpeed = .3;
+  if (W.idle) { idleAim.update(dt); if ((!ball.fly || ball.done) && (idleT -= dt) < 0) { idleT = rnd(2, 4); aim = idleAim.v; aimThrow(rnd(.3, 1)); } if (Math.random() < dt / 90) toggleView(); }
+  if (charging) power = Math.min(1, power + dt / 1.2);
+  const O = Om(), dth = O * dt; theta += dth; plat.rotation.y = theta;
+  if (view === 'ride') { W.camera.position.applyAxisAngle(Yax, dth); W.controls.target.applyAxisAngle(Yax, dth); rideT = rpm >= 19.9 ? rideT + dt : 0; if (rideT > 20) found('dizzy'); }
+  let x, z, yb;
+  if (ball.fly) {
+    if (!ball.done) {
+      const n = Math.max(1, Math.min(2000, Math.round(dt / W.dt))), h = dt / n;
+      for (let i = 0; i < n; i++) { step(ball.s, h, ball.O); ball.t += h; W.t += h; if (kind === 'ball') { ball.vy -= g * h; ball.y += ball.vy * h; } }
+      const ex = exact(ball.t), err = Math.hypot(ball.s[0] - ex[0], ball.s[1] - ex[1]); ball.maxErr = Math.max(ball.maxErr, err);
+      x = ball.s[0]; z = ball.s[1]; yb = ball.y;
+      const rr = Math.hypot(x, z); ball.minC = Math.min(ball.minC, rr);
+      const dMe = Math.hypot(x - me.position.x, z - me.position.z); if (ball.t > .5) ball.minMe = Math.min(ball.minMe, dMe);
+      tmp.set(x, Math.max(yb, TOP) + .01, z); trailRot.push(tmp); tmp.applyAxisAngle(Yax, theta); trailGround.push(tmp);
+      // hits & misses
+      if (Math.hypot(x - friend.position.x, z - friend.position.z) < .45 && yb < TOP + 1.4) {
+        const lv = level(); hits++; win(10 * (lv + 1), `caught at ${rpm.toFixed(0)} rpm`); friend.position.y = TOP + .3;
+        if (ball.minC < .3 && Math.abs(ball.O) > .3) found('centre'); if (lv === LEVELS.length - 1) found('top');
+        if (hits >= 2 && unlocked < LEVELS.length - 1 && lv >= unlocked) { unlocked++; hits = 0; saveScore(); W.toast(`${LEVELS[unlocked]} rpm unlocked`); }
+        finish();
+      } else if (dMe < .4 && ball.t > .5) { found('boomerang'); finish('it came back to the thrower'); }
+      else if (kind === 'ball' && yb < TOP + .13 && rr < R) { yb = TOP + .13; finish('missed'); blip(200, .1); }
+      else if (rr > R + .2 || ball.t > 8) { if (ball.minC < .3 && Math.abs(ball.O) > .3) found('centre'); finish('off the edge'); }
+    } else { x = ball.s[0]; z = ball.s[1]; yb = Math.max(ball.y, TOP + .13); }
+  } else { [x, z] = hand(); yb = TOP + .9 + Math.sin(performance.now() / 300) * .02; }
+  friend.position.y += (TOP - friend.position.y) * Math.min(1, dt * 6);
+  tmp.set(x, kind === 'ball' ? yb : TOP + .03, z).applyAxisAngle(Yax, theta);
+  ballMesh.visible = kind === 'ball'; puckMesh.visible = kind === 'puck';
+  (kind === 'ball' ? ballMesh : puckMesh).position.copy(tmp);
+  // ui
+  tickEls.forEach((el, i) => { el.classList.toggle('hot', Math.abs(rpm - LEVELS[i]) < .05); el.classList.toggle('lock', LEVELS[i] > maxRpm()); });
+  wl.textContent = `${rpm.toFixed(1)} rpm · Ω ${O.toFixed(2)} rad/s · ${view === 'ride' ? 'riding' : 'ground'} · ${kind}${charging ? ' · power ' + Math.round(power * 100) + '%' : ''}`;
+  goal(`hit the red kid at ${LEVELS[Math.min(unlocked, LEVELS.length - 1)]} rpm or less · level ${level() + 1}/${LEVELS.length}`);
+  if (ball.fly && !ball.done) W.record({ t: ball.t, x, z, lerr: Math.log10(Math.hypot(x - exact(ball.t)[0], z - exact(ball.t)[1]) + 1e-16) });
+  // check
+  let chk = `Ω = ${O.toFixed(4)} rad/s (${rpm.toFixed(1)} rpm), integrator ${W.method}, dt ${W.dt} s, ${kind}`;
+  if (ball.fly) {
+    const t = ball.t, Ob = ball.O, ex = exact(t), hh = 1e-3, a1 = exact(t - hh), a2 = exact(t + hh);
+    const aFD = [(a2[0] - 2 * ex[0] + a1[0]) / (hh * hh), (a2[1] - 2 * ex[1] + a1[1]) / (hh * hh)];
+    const vx = (a2[0] - a1[0]) / (2 * hh), vz = (a2[1] - a1[1]) / (2 * hh), aTh = [-2 * Ob * vz + Ob * Ob * ex[0], 2 * Ob * vx + Ob * Ob * ex[1]];
+    const v0 = Math.hypot(...ball.vrel), u = [ball.vrel[0] / v0, ball.vrel[1] / v0], dx = ex[0] - (ball.r0[0] + ball.vrel[0] * t), dz = ex[1] - (ball.r0[1] + ball.vrel[1] * t), lat = -(dx * u[1] - dz * u[0]);
+    chk += `\nflight t = ${t.toFixed(3)} s, |v′₀| = ${v0.toFixed(2)} m/s
+numeric vs exact ground line (transformed): |Δr| = ${Math.hypot(x - ex[0], z - ex[1]).toExponential(2)} m, max ${ball.maxErr.toExponential(2)} ${ball.maxErr < 1e-5 ? '✓' : '(raise accuracy)'}
+a′ from the exact path (2nd difference): (${aFD[0].toFixed(3)}, ${aFD[1].toFixed(3)}) m/s²
+−2Ω×v′ − Ω×(Ω×r′):                        (${aTh[0].toFixed(3)}, ${aTh[1].toFixed(3)}) ${Math.hypot(aFD[0] - aTh[0], aFD[1] - aTh[1]) < 1e-2 * (1 + Math.hypot(...aTh)) ? '✓' : '✗'}
+sideways drift from the aimed line: ${Math.abs(lat).toFixed(3)} m (${lat * Ob >= 0 ? 'to the right' : 'to the left'})   estimate Ω v t² = ${(Ob * v0 * t * t).toFixed(3)} m (Ωt = ${(Ob * t).toFixed(2)}; centrifugal and higher orders ignored)`;
+  }
+  W.check(chk);
+});
+</script></body></html>

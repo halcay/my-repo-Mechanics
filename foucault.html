@@ -1,0 +1,245 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sr" type="range" min="0" max="1000" value="700"><span id="sl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const OM_E = 7.2921e-5, g = 9.81, D2R = Math.PI / 180, NP = 24;
+const W = world({
+  title: 'Foucault Pendulum', line: 'drag the pin on the globe to choose a latitude · drag the bob to release it · tap a skittle, then set the red clock hand to when it will fall',
+  eq: '$$\\ddot x=-\\omega_0^2x-2\\Omega\\sin\\varphi\\,\\dot z\\qquad \\ddot z=-\\omega_0^2z+2\\Omega\\sin\\varphi\\,\\dot x\\quad(\\omega_0^2=g/L)$$$$\\text{(x east, z south; small amplitude, vertical Coriolis and centrifugal terms dropped)}$$$$\\dot\\theta_{\\text{plane}}=\\Omega\\sin\\varphi\\quad\\Rightarrow\\quad T_{\\text{Foucault}}=\\frac{1\\,\\text{sidereal day}}{|\\sin\\varphi|}$$$$\\mathcal E=\\tfrac12(\\dot x^2+\\dot z^2)+\\tfrac12\\omega_0^2(x^2+z^2)=\\text{const}$$',
+  notes: 'Linear Foucault equations in the local horizontal plane, integrated with the true Earth rate Ω = 7.2921·10⁻⁵ rad/s; the speed-up slider only compresses time (×1 … ×3600, i.e. up to one hall-hour per second). Above ×30 the bob is drawn stroboscopically: the swing plane, amplitude and ellipse are taken from the integrated state, but the swing phase runs at its real pace so the motion stays readable. The swing plane is the major axis of the tensor ω₀² r rᵀ + v vᵀ; its turning rate is fitted over the recent history and compared with Ω sin φ (clockwise in the north). The Coriolis term does no work, so ℰ must stay constant. The faint twin swings on a non-rotating Earth. Exact solution of these equations: in a frame turning at Ω sin φ the motion is a plain oscillator of frequency √(ω₀² + Ω² sin²φ).',
+  params: { L: { v: 12, min: 3, max: 67, step: .5, label: 'wire L', unit: 'm' }, A: { v: 1.5, min: .3, max: 2.4, step: .05, label: 'amplitude', unit: 'm' } },
+  plots: [{ label: 'swing-plane angle θ (°, unwrapped) vs hall time', keys: ['theta', 'thTh'] }, { label: 'ℰ relative drift', keys: ['dE'] }],
+  cam: [0, 6, 15], target: [0, 2.6, 0], integrator: 'rk4', dt: .02,
+  reset: () => { release(P.A, 0, 0, 0); resetPins(); },
+  onParam: k => { if (k === 'L') build(); },
+});
+const { P } = W;
+
+// ---------- discoveries & score ----------
+const PAGE = 'foucault', DISC = { equator: 'no turning at the equator', pole: 'a full turn in a sidereal day', south: 'anticlockwise down south', ellipse: 'a swing that is an ellipse', paris: 'the Panthéon latitude', allpins: 'every skittle down', pigeon: 'a passenger' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'hear the skittles', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- speed slider ----------
+const sl = document.getElementById('sr'), slab = document.getElementById('sl'), ticksEl = document.getElementById('ticks');
+const toS = v => 3600 ** (v / 1000), toV = s => 1000 * Math.log(s) / Math.log(3600);
+const SNAP = [1, 60, 600, 3600], snapEls = SNAP.map(s => { const i = document.createElement('i'); i.style.left = toV(s) / 10 + '%'; ticksEl.appendChild(i); return i; });
+let speed = toS(+sl.value);
+sl.oninput = () => { speed = toS(+sl.value); };
+sl.onchange = () => { for (const s of SNAP) if (Math.abs(Math.log(speed / s)) < .15) { speed = s; sl.value = toV(s); } };
+
+// ---------- hall ----------
+W.grid.visible = false;
+W.floor.material.color.set(0x15131c);
+const marble = new THREE.Mesh(new THREE.CircleGeometry(3.2, 72), W.mat(0x8a8494, { metalness: .1, roughness: .4 })); marble.rotation.x = -Math.PI / 2; marble.position.y = .003; marble.receiveShadow = true; W.scene.add(marble);
+const rose = new THREE.Group(); W.scene.add(rose);   // compass rose / hour marks around the circle
+for (let i = 0; i < 24; i++) { const a = i / 24 * Math.PI * 2, m = new THREE.Mesh(new THREE.BoxGeometry(i % 6 ? .04 : .07, .005, i % 6 ? .25 : .45), W.mat(0xd9c38a, { metalness: .9 })); m.position.set(Math.cos(a) * 2.95, .006, Math.sin(a) * 2.95); m.rotation.y = -a + Math.PI / 2; rose.add(m); }
+const nMark = new THREE.Mesh(new THREE.ConeGeometry(.12, .3, 3), W.mat(0xd9c38a, { metalness: .9 })); nMark.rotation.x = -Math.PI / 2; nMark.position.set(0, .01, -3.4); W.scene.add(nMark);
+const rail = new THREE.Mesh(new THREE.TorusGeometry(3.3, .03, 8, 96), W.mat(0xb08a3a, { metalness: 1, roughness: .3 })); rail.rotation.x = Math.PI / 2; rail.position.y = .9; W.scene.add(rail);
+for (let i = 0; i < 12; i++) { const a = i / 12 * Math.PI * 2, post = W.rod(0xb08a3a, .02); W.setRod(post, new THREE.Vector3(Math.cos(a) * 3.3, 0, Math.sin(a) * 3.3), new THREE.Vector3(Math.cos(a) * 3.3, .9, Math.sin(a) * 3.3)); }
+let pivotY = 13;
+const beam = new THREE.Mesh(new THREE.BoxGeometry(6, .4, .6), W.mat(0x3a3442, { metalness: .2 })); W.scene.add(beam);
+const wire = W.rod(0xcfcfd8, .006), ghostWire = W.rod(0x8fb8ff, .004); ghostWire.material = new THREE.MeshBasicMaterial({ color: 0x8fb8ff, transparent: true, opacity: .2 });
+const bob = new THREE.Mesh(new THREE.SphereGeometry(.24, 40, 24), W.mat(0xc9a24a, { metalness: 1, roughness: .2 })); bob.castShadow = true; W.scene.add(bob);
+const stylus = new THREE.Mesh(new THREE.ConeGeometry(.05, .2, 12), W.mat(0xc9a24a, { metalness: 1 })); stylus.rotation.x = Math.PI; stylus.position.y = -.3; bob.add(stylus);
+const ghost = new THREE.Mesh(new THREE.SphereGeometry(.24, 16, 10), new THREE.MeshBasicMaterial({ color: 0x8fb8ff, wireframe: true, transparent: true, opacity: .25 })); W.scene.add(ghost);
+const pigeon = new THREE.Group(); const pb = new THREE.Mesh(new THREE.SphereGeometry(.09, 12, 8), W.mat(0x8c8c98, { metalness: 0 })); pb.scale.set(1, .8, 1.5); pigeon.add(pb); const pHead = new THREE.Mesh(new THREE.SphereGeometry(.05, 10, 8), W.mat(0x5a6a7a, { metalness: 0 })); pHead.position.set(0, .08, .12); pigeon.add(pHead); pigeon.position.y = .3; pigeon.visible = false; bob.add(pigeon);
+const trace = W.trail(0xf5e6c0, 1600);
+function build() { pivotY = Math.min(P.L, 40) * (P.L > 14 ? 14 / Math.min(P.L, 40) : 1) + .3; beam.position.set(0, pivotY + .2, 0); }
+build();
+
+// skittles around the circle (radius just inside the amplitude)
+const pinGeo = new THREE.LatheGeometry([[0, 0], [.05, 0], [.07, .06], [.055, .16], [.03, .22], [.045, .27], [.03, .32], [0, .33]].map(p => new THREE.Vector2(p[0], p[1])), 16);
+const pins = [];
+for (let i = 0; i < NP; i++) {
+  const a = i / NP * Math.PI * 2, m = new THREE.Mesh(pinGeo, W.mat(0xf2efe6, { metalness: 0, roughness: .4 })); m.castShadow = true;
+  const stripe = new THREE.Mesh(new THREE.CylinderGeometry(.057, .057, .02, 16), new THREE.MeshBasicMaterial({ color: 0xc8442f })); stripe.position.y = .19; m.add(stripe);
+  const hit = new THREE.Mesh(new THREE.CylinderGeometry(.14, .14, .4, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = .17; m.add(hit);
+  W.scene.add(m); pins.push({ m, a, down: false, fall: 0, gold: false, idx: i });
+}
+let pinR = 1.3;
+function resetPins() { pinR = Math.max(.3, P.A - .12); pins.forEach(p => { p.down = false; p.fall = 0; p.m.position.set(Math.cos(p.a) * pinR, 0, Math.sin(p.a) * pinR); p.m.rotation.set(0, 0, 0); p.m.material.color.set(p.gold ? 0xe0b84a : 0xf2efe6); }); }
+
+// globe with a latitude pin
+const globe = new THREE.Group(); globe.position.set(-5.2, 1.6, 1); W.scene.add(globe);
+const earthTex = (() => { const c = document.createElement('canvas'); c.width = 256; c.height = 128; const x = c.getContext('2d'); x.fillStyle = '#1d3f6e'; x.fillRect(0, 0, 256, 128); x.fillStyle = '#4f7a4a';
+  [[40, 30, 30, 22], [60, 70, 16, 26], [128, 32, 40, 20], [140, 70, 20, 24], [205, 85, 18, 10], [190, 35, 34, 18]].forEach(([u, v, a, b]) => { x.beginPath(); x.ellipse(u, v, a, b, .3, 0, 7); x.fill(); });
+  x.strokeStyle = '#ffffff33'; for (let i = 1; i < 6; i++) { x.beginPath(); x.moveTo(0, i * 128 / 6); x.lineTo(256, i * 128 / 6); x.stroke(); } x.strokeStyle = '#f5e6c088'; x.beginPath(); x.moveTo(0, 64); x.lineTo(256, 64); x.stroke(); return new THREE.CanvasTexture(c); })();
+const earth = new THREE.Mesh(new THREE.SphereGeometry(.9, 48, 24), W.mat(0xffffff, { map: earthTex, metalness: 0, roughness: .8 })); globe.add(earth);
+const axisRod = W.rod(0xd9c38a, .012); globe.add(axisRod); W.setRod(axisRod, new THREE.Vector3(0, -1.2, 0), new THREE.Vector3(0, 1.2, 0));
+const latPin = new THREE.Group(); earth.add(latPin);
+const latHead = new THREE.Mesh(new THREE.SphereGeometry(.07, 12, 8), W.mat(0xff6a4a, { emissive: 0x551a10 })); latHead.position.x = 1.02; latPin.add(latHead);
+const latStick = W.rod(0xff6a4a, .012); latPin.add(latStick); W.setRod(latStick, new THREE.Vector3(.9, 0, 0), new THREE.Vector3(1.0, 0, 0));
+let lat = 48.85 * D2R;
+const setLat = v => { lat = Math.max(-90, Math.min(90, v)) * D2R; latPin.rotation.z = lat; };
+setLat(48.85);
+
+// wall clock (hall time) with a red guess hand
+const clock = new THREE.Group(); clock.position.set(4.6, 3.2, -3.2); clock.rotation.y = -.6; W.scene.add(clock);
+const faceM = new THREE.Mesh(new THREE.CircleGeometry(.8, 48), new THREE.MeshStandardMaterial({ color: 0xf2efe6, roughness: .6 })); clock.add(faceM);
+const ringM = new THREE.Mesh(new THREE.TorusGeometry(.82, .05, 8, 48), W.mat(0xb08a3a, { metalness: 1 })); clock.add(ringM);
+for (let i = 0; i < 12; i++) { const a = i / 12 * Math.PI * 2, m = new THREE.Mesh(new THREE.BoxGeometry(.03, .12, .01), new THREE.MeshBasicMaterial({ color: 0x222222 })); m.position.set(Math.sin(a) * .68, Math.cos(a) * .68, .01); m.rotation.z = -a; clock.add(m); }
+const hand = (len, w, col, z) => { const pv = new THREE.Group(); const m = new THREE.Mesh(new THREE.BoxGeometry(w, len, .01), new THREE.MeshBasicMaterial({ color: col })); m.position.y = len / 2; pv.add(m); pv.position.z = z; clock.add(pv); return pv; };
+const hourH = hand(.42, .05, 0x111111, .02), minH = hand(.62, .03, 0x111111, .03), guessH = hand(.55, .04, 0xd9302a, .04);
+const guessHit = new THREE.Mesh(new THREE.CircleGeometry(.85, 24), new THREE.MeshBasicMaterial({ visible: false })); guessHit.position.z = .05; clock.add(guessHit);
+
+// ---------- physics ----------
+let s = new Float64Array(4), gs = new Float64Array(4), hallT = 0, startClock = 10 * 3600, E0 = 1, theta0 = 0, thHist = [], thUn = 0, thPrev = 0, ph = 0, swingSince = 0;
+const w0 = () => Math.sqrt(g / P.L);
+function deriv(y, d, Om) { const w2 = g / P.L; d[0] = y[2]; d[1] = y[3]; d[2] = -w2 * y[0] - 2 * Om * y[3]; d[3] = -w2 * y[1] + 2 * Om * y[2]; }   // a = −2Ω×v, Ω = Ω sinφ ŷ (x east, y up, z south)
+const K1 = new Float64Array(4), K2 = new Float64Array(4), K3 = new Float64Array(4), K4 = new Float64Array(4), TM = new Float64Array(4);
+function step(y, h, Om) {
+  if (W.method === 'euler') { deriv(y, K1, Om); for (let i = 0; i < 4; i++) y[i] += h * K1[i]; return; }
+  if (W.method === 'verlet') { deriv(y, K1, Om); y[2] += h / 2 * K1[2]; y[3] += h / 2 * K1[3]; y[0] += h * y[2]; y[1] += h * y[3]; deriv(y, K1, Om); y[2] += h / 2 * K1[2]; y[3] += h / 2 * K1[3]; return; }
+  deriv(y, K1, Om); for (let i = 0; i < 4; i++) TM[i] = y[i] + h / 2 * K1[i];
+  deriv(TM, K2, Om); for (let i = 0; i < 4; i++) TM[i] = y[i] + h / 2 * K2[i];
+  deriv(TM, K3, Om); for (let i = 0; i < 4; i++) TM[i] = y[i] + h * K3[i];
+  deriv(TM, K4, Om); for (let i = 0; i < 4; i++) y[i] += h / 6 * (K1[i] + 2 * K2[i] + 2 * K3[i] + K4[i]);
+}
+const energy = y => .5 * (y[2] * y[2] + y[3] * y[3]) + .5 * g / P.L * (y[0] * y[0] + y[1] * y[1]);
+// swing plane (major axis) and ellipse ratio from the state
+function plane(y) {
+  const w2 = g / P.L, a = w2 * y[0] * y[0] + y[2] * y[2], b = w2 * y[0] * y[1] + y[2] * y[3], c = w2 * y[1] * y[1] + y[3] * y[3];
+  const th = .5 * Math.atan2(2 * b, a - c), tr = (a + c) / 2, df = Math.sqrt(((a - c) / 2) ** 2 + b * b);
+  return { th, A: Math.sqrt((tr + df) / w2), B: Math.sqrt(Math.max(0, tr - df) / w2) };
+}
+function release(x, z, vx, vz) {
+  s.set([x, z, vx, vz]); gs.set(s); E0 = energy(s); const p = plane(s); theta0 = thPrev = p.th; thUn = 0; thHist = []; ph = 0; swingSince = hallT;
+  trace.reset(); W.clear(); ev.ellipse = false; ev.turn0 = hallT;
+  if (p.B / p.A > .3) found('ellipse');
+}
+const ev = { turn0: 0, ellipse: false, pigeonT: 0 };
+
+// ---------- pointer ----------
+let grab = null, mode = null;
+W.drag(() => [bob, earth, guessHit], {
+  plane: h => { mode = h.object === bob ? 'bob' : h.object === guessHit ? 'clock' : 'globe';
+    if (mode === 'bob') return new THREE.Plane(new THREE.Vector3(0, 1, 0), -bob.position.y);
+    if (mode === 'clock') { const n = new THREE.Vector3(0, 0, 1).applyQuaternion(clock.quaternion); return new THREE.Plane().setFromNormalAndCoplanarPoint(n, clock.position); }
+    const n = W.camera.position.clone().sub(globe.position).normalize(); return new THREE.Plane().setFromNormalAndCoplanarPoint(n, globe.position); },
+  start: (h, e) => { grab = { hist: [] }; if (mode === 'globe') globeLat(h.point); },
+  move: p => {
+    if (mode === 'bob') { const r = Math.hypot(p.x, p.z), k = r > 2.4 ? 2.4 / r : 1; s.set([p.x * k, p.z * k, 0, 0]); grab.hist.push([performance.now(), s[0], s[1]]); if (grab.hist.length > 6) grab.hist.shift(); }
+    else if (mode === 'clock') { const l = clock.worldToLocal(p.clone()); guessH.rotation.z = Math.atan2(-l.x, l.y); guessSet = true; }
+    else globeLat(p);
+  },
+  end: () => {
+    if (mode === 'bob' && grab.hist.length) { const now = performance.now(), r = grab.hist.filter(q => now - q[0] < 150); let vx = 0, vz = 0; if (r.length > 1) { const a = r[0], b = r[r.length - 1], d = Math.max(.02, (b[0] - a[0]) / 1000); vx = (b[1] - a[1]) / d * .5; vz = (b[2] - a[2]) / d * .5; } release(s[0], s[1], vx, vz); W.toast('released'); }
+    if (mode === 'clock') W.toast(`guess ${fmtClock(guessTime())}`);
+    grab = null; mode = null;
+  },
+});
+function globeLat(p) { const l = p.clone().sub(globe.position); const yv = Math.max(-1, Math.min(1, l.y / .9)); setLat(Math.asin(yv) / D2R); }
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = grab ? null : [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => { if (tapAt && Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) < 6) { const h = W.pick(e, pins.map(p => p.m)); if (h) { let o = h.object; while (!pins.some(p => p.m === o)) o = o.parent; choose(pins.find(p => p.m === o)); } } tapAt = null; });
+
+// ---------- game: pick a skittle, set the red hand to when it will fall ----------
+let target = null, guessSet = false;
+const fmtClock = sec => { const m = Math.floor(((sec % 86400) + 86400) % 86400 / 60); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
+const nowSec = () => startClock + hallT;
+const guessTime = () => { const a = ((-guessH.rotation.z) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2), sec12 = a / (Math.PI * 2) * 43200, n = nowSec(); let base = Math.floor(n / 43200) * 43200 + sec12; if (base < n) base += 43200; return base; };
+function choose(p) { if (p.down) { W.toast('already down'); return; } pins.forEach(q => { q.gold = false; if (!q.down) q.m.material.color.set(0xf2efe6); }); p.gold = true; p.m.material.color.set(0xe0b84a); target = p; guessSet = false; guessH.rotation.z = hourH.rotation.z; W.toast('now set the red hand to the hour it falls'); }
+function knock(p) {
+  p.down = true; blip(300 + rnd(-40, 40), .18, .07, 'triangle');
+  if (lat < 0) found('south');
+  if (Math.abs(lat / D2R - 48.85) < .6 && pins.filter(q => q.down).length >= 6) found('paris');
+  if (pins.every(q => q.down)) { found('allpins'); setTimeout(resetPins, 1500); }
+  if (p === target) {
+    target = null; p.gold = false;
+    if (guessSet) { const err = Math.abs(nowSec() - guessTime()) / 60, e2 = Math.min(err, 720 - err % 720), pts = Math.max(0, Math.round(30 - e2 / 4)); if (pts) win(pts, `fell at ${fmtClock(nowSec())}, off by ${e2.toFixed(0)} min`); else W.toast(`fell at ${fmtClock(nowSec())} — off by ${e2.toFixed(0)} min`); }
+    else W.toast(`the gold skittle fell at ${fmtClock(nowSec())}`);
+  }
+}
+// keyboard
+W.key('Space', 'release the pendulum again', () => { const a = rnd(0, Math.PI); release(Math.cos(a) * P.A, Math.sin(a) * P.A, 0, 0); });
+W.key(['ArrowUp'], 'latitude north', on => { latKey = on ? 1 : 0; }, true);
+W.key(['ArrowDown'], 'latitude south', on => { latKey = on ? -1 : 0; }, true);
+W.key(['ArrowLeft'], 'guess hand back 10 min', () => { guessH.rotation.z += Math.PI * 2 / 72; guessSet = true; });
+W.key(['ArrowRight'], 'guess hand forward 10 min', () => { guessH.rotation.z -= Math.PI * 2 / 72; guessSet = true; });
+W.key('g', 'pick the next gold skittle', () => { const st = pins.filter(p => !p.down); if (st.length) choose(st[((target ? st.indexOf(target) : -1) + 1) % st.length]); });
+W.key('p', 'stand the skittles up', resetPins);
+const PRE = [['pole', 90], ['Paris', 48.85], ['equator', 0], ['Sydney', -33.87], ['Quito', -.18]];
+PRE.forEach(([n, v], i) => W.key(String(i + 1), n, () => { setLat(v); W.toast(`${n} · ${v}°`); }));
+let latKey = 0;
+
+// ---------- idle ----------
+const latDrift = new Drift(-70, 80, 30, 80); let idleT = 0;
+
+// ---------- loop ----------
+resetPins(); release(P.A, 0, 0, 0);
+const tmpV = new THREE.Vector3();
+W.run(dt => {
+  W.controls.autoRotate = W.idle; W.controls.autoRotateSpeed = .2;
+  if (W.idle) { latDrift.update(dt); setLat(lat / D2R + (latDrift.v - lat / D2R) * Math.min(1, dt * .2)); if ((idleT += dt) > 40) { idleT = 0; if (Math.random() < .5) { const a = rnd(0, Math.PI); release(Math.cos(a) * P.A, Math.sin(a) * P.A, rnd(-.05, .05), rnd(-.05, .05)); } } if (!ev.pigeonT && Math.random() < dt / 400) { ev.pigeonT = 12; pigeon.visible = true; found('pigeon'); } }
+  if (ev.pigeonT > 0 && (ev.pigeonT -= dt) <= 0) { ev.pigeonT = 0; pigeon.visible = false; }
+  if (latKey) setLat(lat / D2R + latKey * dt * 15);
+  const Om = OM_E * Math.sin(lat), simT = dt * speed, n = Math.min(6000, Math.ceil(simT / W.dt)), h = simT / n;
+  if (!grab || mode !== 'bob') for (let i = 0; i < n; i++) { step(s, h, Om); step(gs, h, 0); hallT += h; W.t += h; }
+  earth.rotation.y += dt * speed * OM_E;   // the globe turns at the same time-lapse
+  // swing plane bookkeeping
+  const p = plane(s); let d = p.th - thPrev; d -= Math.PI * Math.round(d / Math.PI); thUn += d; thPrev = p.th;
+  thHist.push([hallT, thUn]); while (thHist.length > 2 && thHist[0][0] < hallT - Math.max(600, 3 * 3600)) thHist.shift(); if (thHist.length > 600) thHist.splice(0, thHist.length - 600);
+  // display: true motion at low speed, stroboscopic swing in the true plane at high speed
+  ph += dt * Math.sqrt(g / P.L);
+  const scale = Math.min(1, 14 / P.L);
+  let bx, bz, gx, gz;
+  if (speed <= 30 || (grab && mode === 'bob')) { bx = s[0]; bz = s[1]; gx = gs[0]; gz = gs[1]; }
+  else { const c = Math.cos(ph), sn = Math.sin(ph), ct = Math.cos(p.th), st = Math.sin(p.th); bx = p.A * c * ct - p.B * sn * st; bz = p.A * c * st + p.B * sn * ct; const gp = plane(gs); gx = gp.A * c * Math.cos(gp.th); gz = gp.A * c * Math.sin(gp.th); }
+  const bobY = pivotY - Math.sqrt(Math.max(.01, (P.L * scale) ** 2 - bx * bx - bz * bz)) + 0, hb = Math.max(.42, bobY);
+  bob.position.set(bx, hb, bz); ghost.position.set(gx, hb, gz);
+  const piv = new THREE.Vector3(0, pivotY, 0); W.setRod(wire, piv, bob.position); W.setRod(ghostWire, piv, ghost.position);
+  tmpV.set(bx, .01, bz); trace.push(tmpV);
+  // skittles
+  for (const q of pins) {
+    if (!q.down && Math.hypot(q.m.position.x - bx, q.m.position.z - bz) < .2) knock(q);
+    if (q.down && q.fall < 1) { q.fall = Math.min(1, q.fall + dt * 3); q.m.rotation.set(0, -q.a, 0); q.m.rotateZ(-q.fall * Math.PI / 2 * .95); }
+  }
+  // clock
+  const T = nowSec(); hourH.rotation.z = -(T % 43200) / 43200 * Math.PI * 2; minH.rotation.z = -(T % 3600) / 3600 * Math.PI * 2;
+  // fit precession rate
+  let rate = NaN; if (thHist.length > 20 && hallT - thHist[0][0] > 60) { let sx = 0, sy = 0, sxx = 0, sxy = 0; const N = thHist.length; for (const [x, y] of thHist) { sx += x; sy += y; sxx += x * x; sxy += x * y; } rate = (N * sxy - sx * sy) / (N * sxx - sx * sx); }
+  const rateTh = Om, turned = Math.abs(thUn) / D2R, sinceH = (hallT - ev.turn0) / 3600;
+  if (Math.abs(lat) < 2 * D2R && sinceH > 6 && turned < 1) found('equator');
+  if (Math.abs(lat) > 88 * D2R && turned > 359) found('pole');
+  snapEls.forEach((el, i) => el.classList.toggle('hot', Math.abs(speed / SNAP[i] - 1) < .01));
+  const latS = `${Math.abs(lat / D2R).toFixed(1)}° ${lat >= 0 ? 'N' : 'S'}`;
+  slab.textContent = `×${speed < 10 ? speed.toFixed(1) : Math.round(speed)} · ${latS} · ${fmtClock(T)} · plane ${(thUn / D2R).toFixed(1)}°`;
+  goal(target ? (guessSet ? `gold skittle · your guess ${fmtClock(guessTime())}` : 'drag the red clock hand to your guess') : 'tap a skittle: when will it fall?');
+  const dE = (energy(s) - E0) / E0;
+  W.record({ t: hallT / 3600, theta: thUn / D2R, thTh: Om * (hallT - swingSince) / D2R, dE });
+  W.check(`latitude ${latS}, Ω sinφ = ${(Om * 3600 / D2R).toFixed(3)} °/h ${lat >= 0 ? '(clockwise)' : '(anticlockwise)'}
+time ×${speed.toFixed(0)} (hall clock), integrator ${W.method}, h = ${h.toFixed(4)} s, steps/frame ${n}
+L = ${P.L} m, T = ${(2 * Math.PI / w0()).toFixed(3)} s, amplitude ${p.A.toFixed(2)} m (A/L = ${(p.A / P.L).toFixed(3)} — small-angle ${p.A / P.L < .15 ? 'ok' : 'stretched'}), ellipse b/a = ${(p.B / p.A).toFixed(3)}
+measured plane rate (fit over ${thHist.length ? ((hallT - thHist[0][0]) / 60).toFixed(0) : 0} hall-min): ${isNaN(rate) ? '—' : (rate * 3600 / D2R).toFixed(3) + ' °/h'}
+expected +Ω sinφ (θ from east toward south = clockwise seen from above): ${(rateTh * 3600 / D2R).toFixed(3)} °/h${isNaN(rate) || Math.abs(rateTh) < 1e-9 ? '' : `   ratio ${(rate / rateTh).toFixed(4)} ${Math.abs(rate / rateTh - 1) < .02 ? '✓' : '(fit window too short?)'}`}
+full turn: ${Math.abs(Math.sin(lat)) > 1e-3 ? (23.934 / Math.abs(Math.sin(lat))).toFixed(1) + ' h' : '∞'}   plane turned ${(thUn / D2R).toFixed(2)}° in ${((hallT - swingSince) / 3600).toFixed(2)} h
+ℰ drift ${dE.toExponential(2)} ${Math.abs(dE) < 1e-4 ? '✓ Coriolis does no work' : '✗ integrator (try rk4 / smaller dt)'}`);
+});
+</script></body></html>

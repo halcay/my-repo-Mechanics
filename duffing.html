@@ -1,0 +1,192 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="wr" type="range" min="0" max="1000" value="400"><span id="wl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Duffing', line: 'drag the middle hill or the outer walls to reshape the land · drag the ball · slide the shaking rate · sweep up, then down',
+  eq: '$$\\ddot x+\\delta\\dot x+\\alpha x+\\beta x^3=F\\cos\\omega t,\\qquad V(x)=\\tfrac12\\alpha x^2+\\tfrac14\\beta x^4$$$$\\text{harmonic balance } x\\approx a\\cos(\\omega t-\\varphi):\\quad a^2\\Big[\\big(\\alpha+\\tfrac34\\beta a^2-\\omega^2\\big)^2+\\delta^2\\omega^2\\Big]=F^2$$$$\\text{backbone: }\\omega_b(a)=\\sqrt{\\alpha+\\tfrac34\\beta a^2}$$',
+  notes: 'The surface is V(x) − F x cos ωt: the drive tilts the land back and forth. α < 0 gives two wells at x = ±√(−α/β) separated by a hill of height α²/4β (drag the hill); the walls set β. In the hardening single well (α > 0, button "spring") the response curve leans right: sweeping ω up rides the upper branch and falls off it, sweeping down jumps up later — the two coloured curves on the back wall are your up (warm) and down (cool) sweeps, the faint dots are the harmonic-balance curve. Amplitude a = (max − min)/2 of x over each drive period. The check compares a with the harmonic-balance roots at the current ω (valid for α > 0, small F, one-term ansatz) or, in the double well, with the linearised well (ω_w² = −2α).',
+  params: { a: { v: -1, min: -2, max: 1.5, step: .01, label: 'α', unit: 's⁻²' }, b: { v: 1, min: .1, max: 3, step: .01, label: 'β', unit: 'm⁻²s⁻²' }, d: { v: .25, min: .02, max: 1, step: .005, label: 'δ', unit: 's⁻¹' }, F: { v: .4, min: 0, max: 1.2, step: .005, label: 'F', unit: 'm/s²' }, sp: { v: 4, min: .5, max: 12, step: .1, label: 'speed', unit: '×' } },
+  plots: [{ label: 'x(t) and twin', keys: ['x', 'twin'] }, { label: 'phase portrait', keys: ['x', 'v'], xy: true }],
+  cam: [0, 3.4, 9], target: [0, 1.8, -.6], integrator: 'rk4', dt: .01,
+  reset: () => { tRef = 0; phase = 0; y =[Math.sqrt(Math.max(.01, -P.a / P.b)) || .5, 0]; twin = [y[0] + 1e-9, 0]; up.length = down.length = 0; drawCurves(); },
+  onParam: k => { if (k === 'a' || k === 'b') reshape(); if (k !== 'sp') { amps.length = 0; drawHB(); } },
+});
+const { P } = W, TAU = Math.PI * 2;
+
+// ---------- discoveries ----------
+const PAGE = 'duffing', DISC = { jumpup: 'a jump up', jumpdown: 'a jump down', loop: 'a hysteresis loop', hopping: 'chaotic hopping', quartic: 'a pure quartic well', split: 'the twin chose the other well' };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const loadF = () => { try { return JSON.parse(localStorage.getItem('mech-found')) || {}; } catch (e) { return {}; } };
+const showF = () => { const m = loadF()[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+// ---------- challenge & score (best kept in localStorage 'mech-score') ----------
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const best = (() => { try { return JSON.parse(localStorage.getItem('mech-score')) || {}; } catch (e) { return {}; } })();
+let score = 0;
+function goal(txt) { goalEl.innerHTML = `${txt}<br><b>score ${score} · best ${best[PAGE] || 0}</b>`; }
+function win(pts, msg) { score += pts; best[PAGE] = Math.max(best[PAGE] || 0, score); try { localStorage.setItem('mech-score', JSON.stringify(best)); } catch (e) {} goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadF(); a[PAGE] = a[PAGE] || {}; if (a[PAGE][id]) return; a[PAGE][id] = true; try { localStorage.setItem('mech-found', JSON.stringify(a)); } catch (e) {} showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false, osc = null, og = null;
+const snd = W.addBtn('♪', 'hear the ball', () => { if (!actx) { actx = new AudioContext(); osc = actx.createOscillator(); og = actx.createGain(); og.gain.value = 0; osc.type = 'triangle'; osc.connect(og).connect(actx.destination); osc.start(); } actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .08, v = .05) { if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, actx.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- frequency slider ----------
+const WMIN = .3, WMAX = 2.6, sl = document.getElementById('wr'), wl = document.getElementById('wl'), ticksEl = document.getElementById('ticks');
+const toW = v => WMIN + (WMAX - WMIN) * v / 1000, toV = w => (w - WMIN) / (WMAX - WMIN) * 1000;
+let om = toW(+sl.value), sweep = 0, slHeld = false;
+sl.addEventListener('pointerdown', () => { slHeld = true; sweep = 0; });
+addEventListener('pointerup', () => { slHeld = false; });
+sl.oninput = () => { om = toW(+sl.value); };
+const wTick = []; function setTicks() { ticksEl.innerHTML = ''; wTick.length = 0; const ws = P.a > 0 ? [Math.sqrt(P.a)] : [Math.sqrt(-2 * P.a)]; ws.forEach(w => { if (w > WMIN && w < WMAX) { const i = document.createElement('i'); i.style.left = toV(w) / 10 + '%'; ticksEl.appendChild(i); wTick.push(i); } }); }
+
+// ---------- landscape ----------
+const XR = 2.6, SX = 1.35, NX = 120, NZ = 10, ZW = 1.6, Y0 = .25;
+const lg = new THREE.PlaneGeometry(2 * XR * SX, ZW * 2, NX, NZ); lg.rotateX(-Math.PI / 2);
+const land = new THREE.Mesh(lg, new THREE.MeshStandardMaterial({ color: 0x23233a, roughness: .55, metalness: .25, side: THREE.DoubleSide, flatShading: false })); land.receiveShadow = true; W.scene.add(land);
+const LP = lg.attributes.position.array, LX = new Float32Array(LP.length / 3), LZ = new Float32Array(LP.length / 3);
+for (let i = 0; i < LX.length; i++) { LX[i] = LP[i * 3] / SX; LZ[i] = LP[i * 3 + 2]; }
+let K = 1, Vmin = 0;
+const V = x => .5 * P.a * x * x + .25 * P.b * x ** 4;
+function reshape() { Vmin = P.a < 0 ? -(P.a ** 2) / (4 * P.b) : 0; K = 2.6 / Math.max(.3, V(XR) - Vmin); setTicks(); drawHB(); if (Math.abs(P.a) < .03) found('quartic'); }
+const H = (x, tilt) => Y0 + K * (V(x) - Vmin - x * tilt);
+function drawLand(tilt) {
+  for (let i = 0; i < LX.length; i++) LP[i * 3 + 1] = H(LX[i], tilt) + .25 * LZ[i] * LZ[i];
+  lg.attributes.position.needsUpdate = true; lg.computeVertexNormals();}
+const ball = W.ball(.17, 0xffb38f, { map: (() => { const c = document.createElement('canvas'); c.width = 64; c.height = 32; const g = c.getContext('2d'); g.fillStyle = '#ffb38f'; g.fillRect(0, 0, 64, 32); g.fillStyle = '#8fb8ff'; g.fillRect(0, 12, 64, 8); return new THREE.CanvasTexture(c); })(), color: 0xffffff, roughness: .15 }), ghost = new THREE.Mesh(new THREE.SphereGeometry(.17, 20, 14), new THREE.MeshBasicMaterial({ color: 0x8fb8ff, transparent: true, opacity: .4 })); W.scene.add(ghost);
+const hump = new THREE.Mesh(new THREE.SphereGeometry(.12, 16, 12), W.mat(0xf5e6c0, { emissive: 0x332a10 })); W.scene.add(hump);
+const walls = [-1, 1].map(s => { const m = new THREE.Mesh(new THREE.ConeGeometry(.12, .3, 16), W.mat(0xf5e6c0, { emissive: 0x332a10 })); m.userData.s = s; W.scene.add(m); return m; });
+const hitM = new THREE.MeshBasicMaterial({ visible: false });
+[hump, ...walls, ball].forEach(m => m.add(new THREE.Mesh(new THREE.SphereGeometry(.4, 8, 6), hitM)));
+const trail = W.trail(0xffb38f, 260);
+
+// ---------- back wall: response curves ----------
+const BW = { x0: -3.2, x1: 3.2, y0: 2.2, y1: 5.2, z: -2.4 };
+const bwFrame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(BW.x1 - BW.x0, BW.y1 - BW.y0)), new THREE.LineBasicMaterial({ color: 0x24243a })); bwFrame.position.set((BW.x0 + BW.x1) / 2, (BW.y0 + BW.y1) / 2, BW.z); W.scene.add(bwFrame);
+const AMAXP = 2.6, toB = (w, a) => new THREE.Vector3(BW.x0 + (w - WMIN) / (WMAX - WMIN) * (BW.x1 - BW.x0), BW.y0 + Math.min(1, a / AMAXP) * (BW.y1 - BW.y0), BW.z);
+const mkPts = (color, size, n) => { const g = new THREE.BufferGeometry(), p = new Float32Array(n * 3); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setDrawRange(0, 0); const m = new THREE.Points(g, new THREE.PointsMaterial({ color, size, transparent: true, opacity: .9, depthWrite: false })); m.frustumCulled = false; W.scene.add(m); return m; };
+const upPts = mkPts(0xffb38f, .05, 3000), dnPts = mkPts(0x8fb8ff, .05, 3000), hbPts = mkPts(0x8d8aa8, .025, 1200), nowPt = mkPts(0xffffff, .12, 1);
+const up = [], down = [];
+function fill(obj, arr) { const p = obj.geometry.attributes.position.array; const n = Math.min(arr.length, p.length / 3); for (let i = 0; i < n; i++) { const v = toB(arr[i][0], arr[i][1]); p.set([v.x, v.y, v.z], i * 3); } obj.geometry.setDrawRange(0, n); obj.geometry.attributes.position.needsUpdate = true; }
+function drawCurves() { fill(upPts, up.slice(-3000)); fill(dnPts, down.slice(-3000)); }
+function hbOmegas(a) { const k = P.a + .75 * P.b * a * a, d2 = P.d * P.d, B = d2 - 2 * k, C = k * k - P.F * P.F / (a * a), D = B * B - 4 * C; if (D < 0) return []; return [(-B + Math.sqrt(D)) / 2, (-B - Math.sqrt(D)) / 2].filter(u => u > 0).map(Math.sqrt); }
+function drawHB() { const arr = []; if (P.a > 0 && P.F > 0) for (let i = 1; i <= 600; i++) { const a = i / 600 * AMAXP; hbOmegas(a).forEach(w => { if (w > WMIN && w < WMAX) arr.push([w, a]); }); } fill(hbPts, arr); }
+
+// ---------- physics ----------
+const f = (t, s) => [s[1], -P.d * s[1] - P.a * s[0] - P.b * s[0] ** 3 + P.F * Math.cos(phase + om * (t - tRef))];
+let phase = 0, tRef = 0;   // accumulated drive phase so changing ω never jumps
+let y = [1, 0], twin = [1 + 1e-9, 0];
+const amps = []; let pmin = 1e9, pmax = -1e9, perPhase = 0;
+
+// ---------- pointer ----------
+let grab = null;
+W.drag(() => [hump, ...walls, ball], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: (h, e) => {
+    const o = h.object.parent && h.object.parent !== W.scene ? h.object.parent : h.object;
+    grab = { o, y0: h.point.y, a0: P.a, b0: P.b, hist: [] };
+  },
+  move: (p) => {
+    const g = grab; if (!g) return; const dy = p.y - g.y0;
+    if (g.o === hump) { W.setParam('a', Math.max(-2, Math.min(1.5, +(g.a0 - dy * 1.2).toFixed(3)))); reshape(); amps.length = 0; }
+    else if (g.o === ball) { y = [Math.max(-XR, Math.min(XR, p.x / SX)), 0]; g.hist.push([performance.now(), y[0]]); if (g.hist.length > 6) g.hist.shift(); }
+    else { W.setParam('b', Math.max(.1, Math.min(3, +(g.b0 * Math.exp(dy * .8)).toFixed(3)))); reshape(); amps.length = 0; }
+  },
+  end: () => {
+    const g = grab; grab = null; if (!g) return;
+    if (g.o === ball) { const h = g.hist; if (h.length >= 2) { const a = h[0], b = h[h.length - 1], dt = (b[0] - a[0]) / 1000; if (dt > .005) y[1] = Math.max(-5, Math.min(5, (b[1] - a[1]) / dt)) / Math.max(1, P.sp * .5); } twin = [y[0] + 1e-9, y[1]]; amps.length = 0; }
+  },
+});
+const swB = W.addBtn('sweep', 'sweep ω up, then down', () => { sweep = sweep ? 0 : (om > (WMIN + WMAX) / 2 ? -1 : 1); swB.style.opacity = sweep ? 1 : .6; });
+W.addBtn('spring', 'hardening single well (clean hysteresis)', () => { W.setParam('a', 1); W.setParam('b', 1); W.setParam('d', .1); W.setParam('F', .25); reshape(); up.length = down.length = 0; drawCurves(); W.toast('one stiffening well'); });
+W.addBtn('wells', 'the double well', () => { W.setParam('a', -1); W.setParam('b', 1); W.setParam('d', .25); W.setParam('F', .4); reshape(); up.length = down.length = 0; drawCurves(); W.toast('two wells'); });
+
+// ---------- events ----------
+let lastWin = -1e9, hiGoal = 1.4;
+let switches = [], lastWell = 1, sinceReset = 0, splitShown = false;
+function onPeriod(a) {
+  amps.push([om, a]); if (amps.length > 40) amps.shift();
+  if (sweep > 0 || (slHeld && sweep === 0 && dirGuess > 0)) up.push([om, a]); else if (sweep < 0 || (slHeld && dirGuess < 0)) down.push([om, a]);
+  drawCurves();
+  const n = amps.length; if (n > 4) {
+    const a0 = amps[n - 4][1], a1 = a; const big = Math.max(a0, a1);
+    if (sweep && Math.abs(a1 - a0) > .35 &&Math.abs(a1 - a0) > .35 * big && Math.abs(amps[n - 4][0] - om) < .08) {
+      if (a1 > a0) { found('jumpup'); W.toast('jump up'); blip(880, .25); } else { found('jumpdown'); W.toast('jump down'); blip(300, .25); }
+      amps.length = 0;
+    }
+  }
+  // hysteresis loop: both branches cover a common ω with very different amplitudes
+  const other = sweep > 0 ? down : sweep < 0 ? up : [];
+  for (const q of other) if (Math.abs(q[0] - om) < .01 && Math.abs(q[1] - a) > .4) { found('loop'); break; }
+}
+let dirGuess = 0, lastOm = om;
+
+// ---------- idle ----------
+const fDrift = new Drift(.25, .55, 10, 30), wDrift = new Drift(.7, 1.6, 12, 30);
+let idleT = 0;
+
+// ---------- loop ----------
+reshape(); drawLand(0);
+y = [Math.sqrt(-P.a / P.b), 0]; twin = [y[0] + 1e-9, 0];
+W.run(dt => {
+  W.controls.autoRotate = W.idle; W.controls.autoRotateSpeed = .2;
+  if (W.idle) { if (P.a < 0) { W.setParam('F', +fDrift.update(dt).toFixed(3)); if (!sweep) { om = wDrift.update(dt); sl.value = toV(om); } } if ((idleT += dt) > 90) { idleT = 0; sweep = Math.random() < .5 ? 1 : -1; swB.style.opacity = 1; } }
+  if (sweep) { om += sweep * .004 * dt * P.sp; if (om > WMAX - .02) { sweep = -1; } if (om < WMIN + .02) { sweep = 0; swB.style.opacity = .6; W.toast('sweep done'); } sl.value = toV(om); }
+  dirGuess = Math.sign(om - lastOm) || dirGuess; lastOm = om;
+  if (!(grab && grab.o === ball)) W.substeps(dt * P.sp, h => {
+    const t = W.t; y = W.integrate(f, y, t, h); twin = W.integrate(f, twin, t, h);
+    phase += om * h; tRef = t + h;
+    pmin = Math.min(pmin, y[0]); pmax = Math.max(pmax, y[0]);
+    if ((perPhase += om * h) >= TAU) { perPhase -= TAU; onPeriod((pmax - pmin) / 2); pmin = 1e9; pmax = -1e9; }
+    // well switching (double well only)
+    if (P.a < 0) { const x0 = Math.sqrt(-P.a / P.b), w = y[0] > .5 * x0 ? 1 : y[0] < -.5 * x0 ? -1 : lastWell; if (w !== lastWell) { lastWell = w; switches.push(t); if (switches.length > 12) switches.shift(); blip(w > 0 ? 700 : 500, .05, .03); } }
+  }); else { W.t += dt * P.sp; phase += om * dt * P.sp; tRef = W.t; }
+  sinceReset += dt;
+  // challenges: hop the hill 5 times within 30 s (double well) / ride the high branch (single well)
+  const aCur = amps.length ? amps[amps.length - 1][1] : 0;
+  if (P.a < 0) { const recent = switches.filter(s => W.t - s < 30 * P.sp).length; goal(`hop the hill 5× in 30 s · ${recent}/5`); if (recent >= 5 && W.t - lastWin > 30 * P.sp) { lastWin = W.t; win(10, 'five hops'); } }
+  else { goal(`ride the high branch: a ≥ ${hiGoal.toFixed(1)} · now ${aCur.toFixed(2)}`); if (aCur >= hiGoal) { win(Math.round(hiGoal * 10), 'up on the high branch'); hiGoal = Math.min(2.4, hiGoal + .2); } }
+  if (Math.abs(twin[0] - y[0]) + Math.abs(twin[1] - y[1]) < 1e-10) twin = [y[0] + 1e-9, y[1]];   // collapsed twin is re-offset
+  if (switches.length >= 10 && W.t - switches[0] < 200) { const iv = switches.slice(1).map((s, i) => s - switches[i]), m = iv.reduce((a, b) => a + b) / iv.length, sd = Math.sqrt(iv.reduce((a, b) => a + (b - m) ** 2, 0) / iv.length); if (sd / m > .35) found('hopping'); }
+  if (P.a < 0 && sinceReset > 20 && Math.sign(y[0]) !== Math.sign(twin[0]) && Math.abs(y[0]) > .5 && Math.abs(twin[0]) > .5) { if (!splitShown) { splitShown = true; W.toast('the twin went the other way'); } found('split'); } else if (Math.abs(y[0] - twin[0]) < 1e-3) splitShown = false;
+  // draw
+  const tilt = P.F * Math.cos(phase);
+  drawLand(tilt);
+  const bx = y[0] * SX; ball.position.set(bx, H(y[0], tilt) + .17, 0); ball.rotation.z = -bx / .17;
+  ghost.position.set(twin[0] * SX, H(twin[0], tilt) + .17, .25);
+  trail.push(ball.position);
+  hump.position.set(0, H(0, tilt) + .14, 0); walls.forEach(m => m.position.set(m.userData.s * 2.3 * SX, H(m.userData.s * 2.3, tilt) + .2, 0));
+  hump.visible = true;
+  const aNow = amps.length ? amps[amps.length - 1][1] : 0; fill(nowPt, [[om, aNow]]);
+  wTick.forEach(i => i.classList.add('hot'));
+  if (soundOn) { osc.frequency.setTargetAtTime(220 + 140 * Math.abs(y[1]), actx.currentTime, .03); og.gain.setTargetAtTime(.04, actx.currentTime, .1); } else if (og) og.gain.setTargetAtTime(0, actx.currentTime, .05);
+  wl.textContent = `ω ${om.toFixed(3)} · a ${aNow.toFixed(2)}${sweep ? (sweep > 0 ? ' · sweeping up' : ' · sweeping down') : ''}`;
+  W.record({ t: W.t, x: y[0], v: y[1], twin: twin[0], w: om, a: aNow });
+  // check
+  let chk = `ω = ${om.toFixed(4)}, F = ${P.F}, δ = ${P.d}\nmeasured a = ${aNow.toFixed(4)}\n`;
+  if (P.a > 0) {
+    const roots = []; let prev = null; const G = a => a * a * ((P.a + .75 * P.b * a * a - om * om) ** 2 + (P.d * om) ** 2) - P.F * P.F;
+    for (let i = 1; i <= 4000; i++) { const a = i / 4000 * 4, g = G(a); if (prev !== null && Math.sign(g) !== Math.sign(prev[1])) { let lo = prev[0], hi = a; for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; Math.sign(G(m)) === Math.sign(G(lo)) ? lo = m : hi = m; } roots.push((lo + hi) / 2); } prev = [a, g]; }
+    const near = roots.reduce((b, r) => Math.abs(r - aNow) < Math.abs(b - aNow) ? r : b, roots[0] ?? 0);
+    chk += `harmonic balance roots: ${roots.map(r => r.toFixed(4)).join(', ') || '—'}${roots.length === 3 ? ' (middle one unstable)' : ''}\nnearest ${near.toFixed(4)} → error ${(Math.abs(aNow - near) / Math.max(1e-9, near) * 100).toFixed(2)} %\nbackbone at a: ω_b = ${Math.sqrt(P.a + .75 * P.b * aNow * aNow).toFixed(4)}\n(one-harmonic ansatz: expect ≲1 % for βa²/α ≲ 1, more near jumps)`;
+  } else {
+    const ww = Math.sqrt(-2 * P.a), lin = P.F / Math.sqrt((ww * ww - om * om) ** 2 + (P.d * om) ** 2);
+    chk += `double well: x₀ = ±${Math.sqrt(-P.a / P.b).toFixed(3)}, barrier ${(P.a ** 2 / (4 * P.b)).toFixed(3)}\nlinearised well ω_w = ${ww.toFixed(3)} → a_lin = ${lin.toFixed(4)}\n${lin < .1 * Math.sqrt(-P.a / P.b) ? `error vs measured ${(Math.abs(aNow - lin) / lin * 100).toFixed(1)} % (valid only for small F, intra-well)` : 'F too large for the linear well estimate'}\nwell switches logged ${switches.length}`;
+  }
+  W.check(chk);
+});
+</script></body></html>

@@ -1,0 +1,207 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="gs" type="range" min="0" max="5" step="1" value="0"><span id="gl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Double Pendulum', line: 'drag either bob · flick to throw · slide for a fan of ghosts 1e-9 apart · count the flips',
+  eq: '$$\\ddot\\theta_1=\\frac{-g(2m_1+m_2)\\sin\\theta_1-m_2g\\sin(\\theta_1-2\\theta_2)-2\\sin\\Delta\\,m_2(\\dot\\theta_2^2l_2+\\dot\\theta_1^2l_1\\cos\\Delta)}{l_1\\,(2m_1+m_2-m_2\\cos2\\Delta)}$$$$\\ddot\\theta_2=\\frac{2\\sin\\Delta\\,\\big(\\dot\\theta_1^2l_1(m_1+m_2)+g(m_1+m_2)\\cos\\theta_1+\\dot\\theta_2^2l_2m_2\\cos\\Delta\\big)}{l_2\\,(2m_1+m_2-m_2\\cos2\\Delta)}$$$$E=\\tfrac12(m_1{+}m_2)l_1^2\\dot\\theta_1^2+\\tfrac12m_2l_2^2\\dot\\theta_2^2+m_2l_1l_2\\dot\\theta_1\\dot\\theta_2\\cos\\Delta-(m_1{+}m_2)gl_1\\cos\\theta_1-m_2gl_2\\cos\\theta_2$$',
+  notes: 'Exact Lagrangian equations (point masses, massless rods, Δ = θ₁ − θ₂), no friction, so E must stay constant: its relative drift is the check. Velocity-dependent forces mean "verlet" here is the velocity-Verlet scheme of the engine, not truly symplectic; rk4 drifts least at small dt, euler visibly gains energy. Ghost i starts at θ₁ + i·10⁻⁹ rad with the same integrator; the time for the nearest ghost to separate to 10⁻³ in phase space gives a rough largest-Lyapunov estimate λ ≈ ln(10⁶)/t (only meaningful in chaotic, high-energy releases; published values for equal masses at E ≈ 0 are of order 1–2 s⁻¹·√(g/l)). Normal modes (small amplitude, m₁=m₂, l₁=l₂): θ₂/θ₁ = ±√2, ω² = (2∓√2)g/l.',
+  params: { m1: { v: 1, min: .2, max: 5, step: .05, label: 'm₁', unit: 'kg' }, m2: { v: 1, min: .2, max: 5, step: .05, label: 'm₂', unit: 'kg' },
+    l1: { v: 1.4, min: .5, max: 2, step: .01, label: 'l₁', unit: 'm' }, l2: { v: 1.4, min: .5, max: 2, step: .01, label: 'l₂', unit: 'm' }, g: { v: 9.81, min: 1, max: 25, step: .01, label: 'g', unit: 'm/s²' } },
+  plots: [{ label: 'relative energy drift', keys: ['dE'] }, { label: 'angles (unwrapped, rad)', keys: ['th1', 'th2'] }, { label: 'phase of arm 2', keys: ['th2w', 'w2'], xy: true }],
+  cam: [0, 3.2, 9.5], target: [0, 3, 0], integrator: 'rk4', dt: .002,
+  reset: () => release(2.2, 2.6, 0, 0),
+  onParam: () => { E0 = energy(S, 0); refan(); },
+});
+const { P } = W, PY = 4.6, TAU = Math.PI * 2;
+const wrap = a => a - TAU * Math.floor((a + Math.PI) / TAU);
+
+// ---------- discoveries (shared localStorage 'mech-found') ----------
+const PAGE = 'doublependulum', DISC = { normal: 'a normal mode', quick: 'a flip within 3 s', thousand: 'a thousand pendulums', peel: 'the fan peels apart', handstand: 'a handstand', century: 'a hundred flips' };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const loadF = () => { try { return JSON.parse(localStorage.getItem('mech-found')) || {}; } catch (e) { return {}; } };
+const showF = () => { const m = loadF()[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+// ---------- challenge & score (best kept in localStorage 'mech-score') ----------
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const best = (() => { try { return JSON.parse(localStorage.getItem('mech-score')) || {}; } catch (e) { return {}; } })();
+let score = 0;
+function goal(txt) { goalEl.innerHTML = `${txt}<br><b>score ${score} · best ${best[PAGE] || 0}</b>`; }
+function win(pts, msg) { score += pts; best[PAGE] = Math.max(best[PAGE] || 0, score); try { localStorage.setItem('mech-score', JSON.stringify(best)); } catch (e) {} goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadF(); a[PAGE] = a[PAGE] || {}; if (a[PAGE][id]) return; a[PAGE][id] = true; try { localStorage.setItem('mech-found', JSON.stringify(a)); } catch (e) {} showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+
+// ---------- sound ----------
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'a click for every flip', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .08, v = .05) { if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, actx.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- physics on a flat Float64Array: [θ1, θ2, ω1, ω2] per pendulum, index 0 = the real one ----------
+const MAXG = 1000;
+let S = new Float64Array((MAXG + 1) * 4), NG = 0, E0 = 0;
+const A = new Float64Array(2);
+function acc(t1, t2, w1, w2) {
+  const { m1, m2, l1, l2, g } = P, d = t1 - t2, sd = Math.sin(d), cd = Math.cos(d), den = 2 * m1 + m2 - m2 * Math.cos(2 * d);
+  A[0] = (-g * (2 * m1 + m2) * Math.sin(t1) - m2 * g * Math.sin(t1 - 2 * t2) - 2 * sd * m2 * (w2 * w2 * l2 + w1 * w1 * l1 * cd)) / (l1 * den);
+  A[1] = (2 * sd * (w1 * w1 * l1 * (m1 + m2) + g * (m1 + m2) * Math.cos(t1) + w2 * w2 * l2 * m2 * cd)) / (l2 * den);
+}
+function step(o, h) {
+  const t1 = S[o], t2 = S[o + 1], w1 = S[o + 2], w2 = S[o + 3];
+  if (W.method === 'euler') { acc(t1, t2, w1, w2); S[o] += h * w1; S[o + 1] += h * w2; S[o + 2] += h * A[0]; S[o + 3] += h * A[1]; return; }
+  if (W.method === 'verlet') {
+    acc(t1, t2, w1, w2); const v1 = w1 + h / 2 * A[0], v2 = w2 + h / 2 * A[1], x1 = t1 + h * v1, x2 = t2 + h * v2;
+    acc(x1, x2, v1, v2); S[o] = x1; S[o + 1] = x2; S[o + 2] = v1 + h / 2 * A[0]; S[o + 3] = v2 + h / 2 * A[1]; return;
+  }
+  acc(t1, t2, w1, w2); const a1 = A[0], b1 = A[1];
+  acc(t1 + h / 2 * w1, t2 + h / 2 * w2, w1 + h / 2 * a1, w2 + h / 2 * b1); const a2 = A[0], b2 = A[1];
+  const w1b = w1 + h / 2 * a1, w2b = w2 + h / 2 * b1, w1c = w1 + h / 2 * a2, w2c = w2 + h / 2 * b2;
+  acc(t1 + h / 2 * w1b, t2 + h / 2 * w2b, w1c, w2c); const a3 = A[0], b3 = A[1];
+  const w1d = w1 + h * a3, w2d = w2 + h * b3;
+  acc(t1 + h * w1c, t2 + h * w2c, w1d, w2d); const a4 = A[0], b4 = A[1];
+  S[o] = t1 + h / 6 * (w1 + 2 * w1b + 2 * w1c + w1d); S[o + 1] = t2 + h / 6 * (w2 + 2 * w2b + 2 * w2c + w2d);
+  S[o + 2] = w1 + h / 6 * (a1 + 2 * a2 + 2 * a3 + a4); S[o + 3] = w2 + h / 6 * (b1 + 2 * b2 + 2 * b3 + b4);
+}
+function energy(s, o) {
+  const { m1, m2, l1, l2, g } = P, t1 = s[o], t2 = s[o + 1], w1 = s[o + 2], w2 = s[o + 3];
+  return .5 * (m1 + m2) * l1 * l1 * w1 * w1 + .5 * m2 * l2 * l2 * w2 * w2 + m2 * l1 * l2 * w1 * w2 * Math.cos(t1 - t2) - (m1 + m2) * g * l1 * Math.cos(t1) - m2 * g * l2 * Math.cos(t2);
+}
+
+// ---------- scene ----------
+const pivot = W.ball(.07, 0x9a9ab8); pivot.position.set(0, PY, 0);
+const frame = W.rod(0x55556a, .04); W.setRod(frame, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, PY, 0));
+const rod1 = W.rod(0xb8b8d0, .025), rod2 = W.rod(0xb8b8d0, .025);
+const bob1 = W.ball(.16, 0x8fb8ff), bob2 = W.ball(.16, 0xffb38f);
+const hit = new THREE.MeshBasicMaterial({ visible: false });
+[bob1, bob2].forEach(b => b.add(new THREE.Mesh(new THREE.SphereGeometry(.38, 8, 6), hit)));
+const trail = W.trail(0xffb38f, 700);
+// the lower bob is a little paper lantern, the upper one a brass weight
+bob2.material = new THREE.MeshStandardMaterial({ color: 0xffb38f, emissive: 0xff8a3a, emissiveIntensity: .9, roughness: .8 }); bob2.scale.y = 1.25;
+const cap = new THREE.Mesh(new THREE.CylinderGeometry(.07, .09, .06, 16), W.mat(0x3a3040)); cap.position.y = .17; bob2.add(cap);
+const cap2 = cap.clone(); cap2.position.y = -.17; bob2.add(cap2);
+const glow = new THREE.PointLight(0xffa060, 2.2, 3.5); bob2.add(glow);
+bob1.material = W.mat(0xc9a25a, { metalness: .8, roughness: .25 });
+// ghosts: rods as line segments, tips leave coloured dotted trails
+const gPos = new Float32Array(MAXG * 4 * 3), gCol = new Float32Array(MAXG * 4 * 3), gg = new THREE.BufferGeometry();
+gg.setAttribute('position', new THREE.BufferAttribute(gPos, 3)); gg.setAttribute('color', new THREE.BufferAttribute(gCol, 3));
+const ghosts = new THREE.LineSegments(gg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: .35, depthWrite: false })); ghosts.frustumCulled = false; W.scene.add(ghosts);
+const TR = 26, tPos = new Float32Array(MAXG * TR * 3).fill(-99), tCol = new Float32Array(MAXG * TR * 3), tg = new THREE.BufferGeometry();
+tg.setAttribute('position', new THREE.BufferAttribute(tPos, 3)); tg.setAttribute('color', new THREE.BufferAttribute(tCol, 3));
+const tips = new THREE.Points(tg, new THREE.PointsMaterial({ size: .035, vertexColors: true, transparent: true, opacity: .75, depthWrite: false, blending: THREE.AdditiveBlending })); tips.frustumCulled = false; W.scene.add(tips);
+let tSlot = 0;
+const col = new THREE.Color();
+
+const COUNTS = [0, 20, 50, 100, 300, 1000];
+const gs = document.getElementById('gs'), gl = document.getElementById('gl'), ticks = document.getElementById('ticks');
+COUNTS.forEach((c, i) => { const el = document.createElement('i'); el.style.left = i / 5 * 100 + '%'; ticks.appendChild(el); });
+let peeled = false, sepT = null, lyap = null;
+function refan() {
+  NG = COUNTS[+gs.value]; peeled = false; sepT = null;
+  for (let i = 1; i <= NG; i++) { const o = i * 4; S[o] = S[0] + i * 1e-9; S[o + 1] = S[1]; S[o + 2] = S[2]; S[o + 3] = S[3];
+    col.setHSL((i / NG) * .85, .75, .6); for (let k = 0; k < 4; k++) gCol.set([col.r, col.g, col.b], ((i - 1) * 4 + k) * 3); for (let k = 0; k < TR; k++) gCol && tCol.set([col.r, col.g, col.b], ((i - 1) * TR + k) * 3); }
+  tPos.fill(-99); gg.setDrawRange(0, NG * 4); tg.setDrawRange(0, NG * TR); gg.attributes.color.needsUpdate = tg.attributes.color.needsUpdate = true;
+  gl.textContent = NG ? `${NG} ghosts · Δθ₁ = 1e-9 … ${(NG * 1e-9).toExponential(0)}` : 'no ghosts · slide for a fan';
+  if (NG === 1000) found('thousand');
+}
+gs.oninput = refan;
+
+// ---------- state / release ----------
+let target = 2, judged = false, relT = 0, flips = 0, totalFlips = 0, kPrev = [0, 0], dragging = null, hist = [], quiet = 0, upT = 0;
+function release(t1, t2, w1, w2) {
+  S[0] = t1; S[1] = t2; S[2] = w1; S[3] = w2; E0 = energy(S, 0); relT = W.t; flips = 0; quiet = 0; upT = 0; judged = false;
+  kPrev = [Math.floor((t1 + Math.PI) / TAU), Math.floor((t2 + Math.PI) / TAU)]; trail.reset(); W.clear(); relT = 0; refan();
+}
+release(2.2, 2.6, 0, 0);
+
+const tmp = new THREE.Vector3();
+W.drag([bob1, bob2], {
+  start: h => { dragging = h.object === bob1 || h.object.parent === bob1 ? 1 : 2; hist = []; },
+  move: p => {
+    if (dragging === 1) { S[0] = Math.atan2(p.x, -(p.y - PY)); }
+    else { const x1 = P.l1 * Math.sin(S[0]), y1 = PY - P.l1 * Math.cos(S[0]); S[1] = Math.atan2(p.x - x1, -(p.y - y1)); }
+    S[2] = S[3] = 0; hist.push([performance.now(), S[0], S[1]]); if (hist.length > 8) hist.shift();
+  },
+  end: () => {
+    let w1 = 0, w2 = 0;
+    const now = performance.now(), recent = hist.filter(q => now - q[0] < 120);
+    if (recent.length >= 2) { const a = recent[0], b = recent[recent.length - 1], dt = (b[0] - a[0]) / 1000; if (dt > .005) { w1 = wrap(b[1] - a[1]) / dt; w2 = wrap(b[2] - a[2]) / dt; } }
+    const cap = 18; w1 = Math.max(-cap, Math.min(cap, w1)); w2 = Math.max(-cap, Math.min(cap, w2));
+    dragging = null; release(S[0], S[1], w1, w2);
+    if (Math.abs(w1) + Math.abs(w2) > 3) W.toast('flicked');
+  },
+});
+
+W.addBtn('fan', 'spawn 100 ghosts from the current state', () => { gs.value = NG >= 100 ? 0 : 3; refan(); });
+
+// ---------- idle: new releases from a drifting energy, sometimes a fan, rarely a handstand ----------
+const eDrift = new Drift(.4, 1, 8, 20);
+let idleNext = 6;
+function idleLaunch() {
+  const r = Math.random(), e = eDrift.v ?? .7;
+  if (r < .08) { release(Math.PI + rnd(-1, 1) * 2e-4, Math.PI + rnd(-1, 1) * 2e-4, 0, 0); W.toast('balanced on end…'); }
+  else if (r < .14) { release(.08, .08 * Math.SQRT2 * (Math.random() < .5 ? 1 : -1), 0, 0); }
+  else release(rnd(.4, 1) * Math.PI * e * 1.3, rnd(-1, 1) * Math.PI, rnd(-2, 2), rnd(-3, 3));
+  if (NG === 0 && Math.random() < .35) { gs.value = Math.random() < .1 ? 5 : 3; refan(); }
+  idleNext = rnd(14, 28);
+}
+
+// ---------- loop ----------
+W.run(dt => {
+  W.controls.autoRotate = W.idle; W.controls.autoRotateSpeed = .25;
+  if (W.idle) { eDrift.update(dt); if ((idleNext -= dt) < 0) idleLaunch(); }
+  if (!dragging) {
+    // big fans step the whole family (real one included) at ≥ 4 ms so the frame stays light
+    const h = NG > 300 ? Math.max(W.dt, .004) : W.dt, n = Math.max(1, Math.min(200, Math.round(dt / h)));
+    for (let k = 0; k < n; k++) { for (let i = 0; i <= NG; i++) step(i * 4, h); relT += h; W.t += h; }
+    // flips of the real pendulum
+    for (let a = 0; a < 2; a++) { const k = Math.floor((S[a] + Math.PI) / TAU); if (k !== kPrev[a]) { kPrev[a] = k; flips++; totalFlips++; blip(a ? 880 : 520);
+      if (relT < 3) found('quick'); if (totalFlips >= 100) found('century'); } }
+  }
+  const { l1, l2 } = P, x1 = l1 * Math.sin(S[0]), y1 = PY - l1 * Math.cos(S[0]), x2 = x1 + l2 * Math.sin(S[1]), y2 = y1 - l2 * Math.cos(S[1]);
+  bob1.position.set(x1, y1, 0); bob2.position.set(x2, y2, 0); W.setRod(rod1, pivot.position, bob1.position); W.setRod(rod2, bob1.position, bob2.position);
+  bob1.scale.setScalar(Math.cbrt(P.m1)); bob2.scale.setScalar(Math.cbrt(P.m2));
+  if (!dragging) trail.push(bob2.position);
+  // ghosts
+  let spread = 0;
+  tSlot = (tSlot + 1) % TR;
+  for (let i = 1; i <= NG; i++) {
+    const o = i * 4, a = S[o], b = S[o + 1], gx1 = l1 * Math.sin(a), gy1 = PY - l1 * Math.cos(a), gx2 = gx1 + l2 * Math.sin(b), gy2 = gy1 - l2 * Math.cos(b), z = -.002 * i;
+    gPos.set([0, PY, z, gx1, gy1, z, gx1, gy1, z, gx2, gy2, z], (i - 1) * 12);
+    tPos.set([gx2, gy2, z], ((i - 1) * TR + tSlot) * 3);
+    const d = Math.abs(wrap(b - S[1])); if (d > spread) spread = d;
+  }
+  if (NG) { gg.attributes.position.needsUpdate = true; tg.attributes.position.needsUpdate = true; }
+  if (NG && sepT === null) { const d = Math.hypot(S[4] - S[0], S[5] - S[1], .3 * (S[6] - S[2]), .3 * (S[7] - S[3])); if (d > 1e-3) { sepT = relT; lyap = Math.log(1e-3 / 1e-9) / relT; } }
+  if (NG >= 20 && !peeled && spread > 2.5) { peeled = true; W.toast(`the fan peeled apart after ${relT.toFixed(1)} s`); found('peel'); blip(330, .5); }
+  // normal mode (equal masses & lengths only)
+  if (Math.abs(P.m1 - P.m2) < .02 && Math.abs(P.l1 - P.l2) < .02 && !dragging) {
+    const r2 = Math.SQRT2, c1 = (S[0] + S[1] / r2) / 2, c2 = (S[0] - S[1] / r2) / 2, d1 = (S[2] + S[3] / r2) / 2, d2 = (S[2] - S[3] / r2) / 2, gl_ = P.g / P.l1;
+    const e1 = (4 + 2 * r2) * d1 * d1 + 4 * gl_ * c1 * c1, e2 = (4 - 2 * r2) * d2 * d2 + 4 * gl_ * c2 * c2;
+    const small = Math.abs(S[0]) < .3 && Math.abs(S[1]) < .4 && e1 + e2 > 1e-6;
+    if (small && Math.min(e1, e2) < .01 * Math.max(e1, e2)) { if ((quiet += dt) > 4) { found('normal'); if (quiet - dt <= 4) W.toast(e1 > e2 ? 'in phase · θ₂ = √2 θ₁' : 'anti-phase · θ₂ = −√2 θ₁'); } } else quiet = 0;
+  }
+  // handstand: both arms up and nearly still
+  if (Math.abs(wrap(S[0] - Math.PI)) < .25 && Math.abs(wrap(S[1] - Math.PI)) < .25 && Math.abs(S[2]) + Math.abs(S[3]) < .8 && !dragging) { if ((upT += dt) > .8) found('handstand'); } else upT = 0;
+
+  // challenge: exactly N flips in the first 5 s after a release
+  const fl = n => `${n} flip${n === 1 ? '' : 's'}`;
+  if (!judged && !dragging && relT >= 5) { judged = true; if (flips === target) { win(10 * target, `exactly ${fl(target)}`); target = 1 + Math.floor(Math.random() * 5); } else if (!W.idle) W.toast(`${fl(flips)} · aim for ${target}`); }
+  goal(dragging ? `release for exactly ${fl(target)} in 5 s` : relT < 5 ? `${fl(target)} in 5 s · ${flips} so far · ${(5 - relT).toFixed(1)} s` : `next: exactly ${fl(target)} in 5 s · drag &amp; release`);
+  const E = energy(S, 0), dE = (E - E0) / Math.max(1e-9, Math.abs(E0) + P.m2 * P.g * P.l2);
+  W.record({ t: W.t, dE, th1: S[0], th2: S[1], th2w: wrap(S[1]), w2: S[3], E });
+  if (!NG) gl.textContent = `${flips} flips · no ghosts · slide for a fan`; else gl.textContent = `${flips} flips · ${NG} ghosts · spread ${spread.toFixed(2)} rad`;
+  W.check(`integrator ${W.method}, dt = ${W.dt} s\nE₀ = ${E0.toFixed(5)} J   E = ${E.toFixed(5)} J\nrelative drift ${dE.toExponential(2)} over ${relT.toFixed(1)} s ${Math.abs(dE) < 1e-4 ? '✓' : Math.abs(dE) < 1e-2 ? '(ok)' : '✗ reduce dt / use rk4'}\nflips this release ${flips}, total ${totalFlips}\n${NG ? (sepT !== null ? `ghost #1 reached 1e-3 after ${sepT.toFixed(2)} s → λ ≈ ${lyap.toFixed(2)} s⁻¹` : 'ghost #1 still within 1e-3') : 'no ghosts — slide for a fan'}`);
+});
+</script></body></html>

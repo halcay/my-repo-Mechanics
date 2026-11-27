@@ -1,0 +1,220 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="vr" type="range" min="0" max="1000" value="500"><span id="vl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const EPS = 1e-3;
+const W = world({
+  title: 'Three Bodies', line: 'drag a body to move it, flick to throw · tap a body to change its mass · try the presets · slide time',
+  eq: '$$\\ddot{\\mathbf r}_i=\\sum_{j\\ne i}G m_j\\,\\frac{\\mathbf r_j-\\mathbf r_i}{\\big(|\\mathbf r_j-\\mathbf r_i|^2+\\varepsilon^2\\big)^{3/2}}$$$$E=\\sum_i\\tfrac12m_iv_i^2-\\sum_{i<j}\\frac{Gm_im_j}{\\sqrt{r_{ij}^2+\\varepsilon^2}},\\quad \\mathbf L=\\sum_i m_i\\,\\mathbf r_i\\times\\mathbf v_i,\\quad \\mathbf P=\\sum_i m_i\\mathbf v_i$$',
+  notes: 'G = 1, softening ε = 10⁻³ (Plummer); E above is exactly conserved by the softened equations, so drift measures integrator error only. Adaptive step: h = min(dt, η·min r_ij^{3/2}/√(G(m_i+m_j))), η = 0.008 — variable h makes verlet no longer strictly symplectic, so rk4 is the default. Figure-eight (Chenciner & Montgomery 2000, Simó’s initial data): r₁ = −r₂ = (0.97000436, −0.24308753), r₃ = 0, v₃ = −2v₁ = (−0.93240737, −0.86473146), period T ≈ 6.32591. Lagrange: equilateral, v = √(Gm/(√3 r)); for equal masses it is unstable (Routh: needs 27(m₁m₂+m₂m₃+m₃m₁) < (Σm)²), so a 10⁻⁶ nudge breaks it. Pythagorean (Burrau 1913): masses 3, 4, 5 at rest at the corners of a 3-4-5 triangle. After a flick, the total momentum is removed so the centre of mass stays put. A twin copy starts with body 1 shifted by 10⁻⁹.',
+  params: { eta: { v: .008, min: .002, max: .1, step: .001, label: 'step η' } },
+  plots: [{ label: 'relative energy error (log₁₀)', keys: ['lE'] }, { label: 'distances r₁₂ r₂₃ r₁₃', keys: ['r12', 'r23', 'r13'] }],
+  cam: [0, 7, 8.5], target: [0, 1.6, 0], integrator: 'rk4', dt: .004,
+  reset: () => preset(PRESETS[cur] ? cur : 'fig8'),
+});
+const { P } = W, Y0 = 1.6;
+
+// ---------- discoveries ----------
+const PAGE = 'threebody', DISC = { fig8: 'the figure-eight held three periods', ejection: 'an ejection', binary: 'a binary left behind', graze: 'a near-collision', lagrange: 'the triangle breaks', split: 'twin worlds diverge' };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const loadF = () => { try { return JSON.parse(localStorage.getItem('mech-found')) || {}; } catch (e) { return {}; } };
+const showF = () => { const m = loadF()[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+// ---------- challenge & score (best kept in localStorage 'mech-score') ----------
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const best = (() => { try { return JSON.parse(localStorage.getItem('mech-score')) || {}; } catch (e) { return {}; } })();
+let score = 0;
+function goal(txt) { goalEl.innerHTML = `${txt}<br><b>score ${score} · best ${best[PAGE] || 0}</b>`; }
+function win(pts, msg) { score += pts; best[PAGE] = Math.max(best[PAGE] || 0, score); try { localStorage.setItem('mech-score', JSON.stringify(best)); } catch (e) {} goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadF(); a[PAGE] = a[PAGE] || {}; if (a[PAGE][id]) return; a[PAGE][id] = true; try { localStorage.setItem('mech-found', JSON.stringify(a)); } catch (e) {} showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'hear close encounters', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05) { if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, actx.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- time slider ----------
+const sl = document.getElementById('vr'), vl = document.getElementById('vl'), ticksEl = document.getElementById('ticks');
+const toS = v => .1 * 80 ** (v / 1000), toV = s => 1000 * Math.log(s / .1) / Math.log(80);
+const one = document.createElement('i'); one.style.left = toV(1) / 10 + '%'; ticksEl.appendChild(one);
+let speed = toS(+sl.value);
+sl.oninput = () => { speed = toS(+sl.value); };
+sl.onchange = () => { if (Math.abs(Math.log(speed)) < .15) { speed = 1; sl.value = toV(1); } };
+
+// ---------- physics ----------
+let m = [1, 1, 1], y = [], twin = [];
+function f(t, s) {
+  const d = new Array(18).fill(0);
+  for (let i = 0; i < 9; i++) d[i] = s[9 + i];
+  for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) {
+    const dx = s[3 * j] - s[3 * i], dy = s[3 * j + 1] - s[3 * i + 1], dz = s[3 * j + 2] - s[3 * i + 2], r2 = dx * dx + dy * dy + dz * dz + EPS * EPS, k = 1 / (r2 * Math.sqrt(r2));
+    d[9 + 3 * i] += m[j] * dx * k; d[10 + 3 * i] += m[j] * dy * k; d[11 + 3 * i] += m[j] * dz * k;
+    d[9 + 3 * j] -= m[i] * dx * k; d[10 + 3 * j] -= m[i] * dy * k; d[11 + 3 * j] -= m[i] * dz * k;
+  }
+  return d;
+}
+// allocation-free steppers (same schemes as the engine's rk4 / verlet / euler)
+function deriv(s, d) {
+  for (let i = 0; i < 9; i++) { d[i] = s[9 + i]; d[9 + i] = 0; }
+  for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) {
+    const dx = s[3 * j] - s[3 * i], dy = s[3 * j + 1] - s[3 * i + 1], dz = s[3 * j + 2] - s[3 * i + 2], r2 = dx * dx + dy * dy + dz * dz + EPS * EPS, k = 1 / (r2 * Math.sqrt(r2));
+    d[9 + 3 * i] += m[j] * dx * k; d[10 + 3 * i] += m[j] * dy * k; d[11 + 3 * i] += m[j] * dz * k;
+    d[9 + 3 * j] -= m[i] * dx * k; d[10 + 3 * j] -= m[i] * dy * k; d[11 + 3 * j] -= m[i] * dz * k;
+  }
+}
+const K1 = new Float64Array(18), K2 = new Float64Array(18), K3 = new Float64Array(18), K4 = new Float64Array(18), TM = new Float64Array(18);
+function stepFast(s, h) {
+  if (W.method === 'euler') { deriv(s, K1); for (let i = 0; i < 18; i++) s[i] += h * K1[i]; return; }
+  if (W.method === 'verlet') { deriv(s, K1); for (let i = 0; i < 9; i++) { s[9 + i] += h / 2 * K1[9 + i]; s[i] += h * s[9 + i]; } deriv(s, K1); for (let i = 0; i < 9; i++) s[9 + i] += h / 2 * K1[9 + i]; return; }
+  deriv(s, K1); for (let i = 0; i < 18; i++) TM[i] = s[i] + h / 2 * K1[i];
+  deriv(TM, K2); for (let i = 0; i < 18; i++) TM[i] = s[i] + h / 2 * K2[i];
+  deriv(TM, K3); for (let i = 0; i < 18; i++) TM[i] = s[i] + h * K3[i];
+  deriv(TM, K4); for (let i = 0; i < 18; i++) s[i] += h / 6 * (K1[i] + 2 * K2[i] + 2 * K3[i] + K4[i]);
+}
+const rij = (s, i, j) => Math.hypot(s[3 * j] - s[3 * i], s[3 * j + 1] - s[3 * i + 1], s[3 * j + 2] - s[3 * i + 2]);
+function invariants(s) {
+  let K = 0, U = 0; const L = [0, 0, 0], Pm = [0, 0, 0], C = [0, 0, 0]; let M = 0;
+  for (let i = 0; i < 3; i++) { const r = s.slice(3 * i, 3 * i + 3), v = s.slice(9 + 3 * i, 12 + 3 * i);
+    K += .5 * m[i] * (v[0] ** 2 + v[1] ** 2 + v[2] ** 2); L[0] += m[i] * (r[1] * v[2] - r[2] * v[1]); L[1] += m[i] * (r[2] * v[0] - r[0] * v[2]); L[2] += m[i] * (r[0] * v[1] - r[1] * v[0]);
+    for (let k = 0; k < 3; k++) { Pm[k] += m[i] * v[k]; C[k] += m[i] * r[k]; } M += m[i]; }
+  for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) U -= m[i] * m[j] / Math.sqrt(rij(s, i, j) ** 2 + EPS * EPS);
+  return { E: K + U, L, P: Pm, C: C.map(c => c / M) };
+}
+function centre(s) { // remove CM position and velocity
+  const M = m[0] + m[1] + m[2];
+  for (let k = 0; k < 3; k++) { let c = 0, v = 0; for (let i = 0; i < 3; i++) { c += m[i] * s[3 * i + k]; v += m[i] * s[9 + 3 * i + k]; } for (let i = 0; i < 3; i++) { s[3 * i + k] -= c / M; s[9 + 3 * i + k] -= v / M; } }
+  return s;
+}
+// sim plane is x–z (y up), so planar presets use (x, 0, z)
+const pl = (a, b) => [a, 0, b];
+const T8 = 6.32591398;
+const PRESETS = {
+  fig8: () => { m = [1, 1, 1]; const r1 = [.97000436, -.24308753], v3 = [-.93240737, -.86473146]; return [...pl(...r1), ...pl(-r1[0], -r1[1]), ...pl(0, 0), ...pl(-v3[0] / 2, -v3[1] / 2), ...pl(-v3[0] / 2, -v3[1] / 2), ...pl(...v3)]; },
+  lagrange: () => { m = [1, 1, 1]; const v = Math.sqrt(1 / Math.sqrt(3)), s = []; const vs = [];
+    for (let i = 0; i < 3; i++) { const a = i * 2 * Math.PI / 3; s.push(...pl(Math.cos(a), Math.sin(a))); vs.push(...pl(-v * Math.sin(a), v * Math.cos(a))); } s[0] += 1e-6 * rnd(-1, 1); return [...s, ...vs]; },
+  pythagorean: () => { m = [3, 4, 5]; return [...pl(1, 3), ...pl(-2, -1), ...pl(1, -1), 0, 0, 0, 0, 0, 0, 0, 0, 0]; },
+  random: () => { m = [rnd(.6, 1.6), rnd(.6, 1.6), rnd(.6, 1.6)]; const s = []; for (let i = 0; i < 9; i++) s.push(rnd(-1.2, 1.2) * (i % 3 === 1 ? .35 : 1)); for (let i = 0; i < 9; i++) s.push(rnd(-.35, .35) * (i % 3 === 1 ? .4 : 1)); return s; },
+};
+let chI = 0, cur = 'fig8', E0 = 0, L0 = [0, 0, 0], C0 = [0, 0, 0], runT = 0, perturbed = false, events;
+function start(s, name) {
+  y = centre(s.slice()); twin = y.slice(); twin[0] += 1e-9; cur = name; runT = 0; perturbed = name === 'custom';
+  const I = invariants(y); E0 = I.E; L0 = I.L; C0 = I.C;
+  events = { ejected: false, ejT: 0, fig: 0, nextK: 1, best: 9, lag: false, split: false, graze: 0, minR: 9, won: false };
+  trails.forEach(t => t.reset()); W.clear(); sizeBodies();
+  vl.dataset.name = name;
+}
+function preset(name) { start(PRESETS[name](), name); if (name === 'pythagorean') W.toast('Burrau 1913 · masses 3, 4, 5 at rest'); }
+
+// ---------- scene ----------
+const COLS = [0x8fb8ff, 0xffb38f, 0xa8f0b0];
+const bodies = COLS.map(c => { const b = W.ball(.14, c, { emissive: c, emissiveIntensity: .35 }); b.add(new THREE.Mesh(new THREE.SphereGeometry(.4, 8, 6), new THREE.MeshBasicMaterial({ visible: false }))); return b; });
+const ghosts = COLS.map(c => { const g = new THREE.Mesh(new THREE.SphereGeometry(.14, 16, 10), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: .25, wireframe: true })); W.scene.add(g); return g; });
+const trails = COLS.map(c => W.trail(c, 900));
+// planets with character: a banded gas giant, a ringed world, a small icy moon-world
+const bandTex = (a, b) => { const c = document.createElement('canvas'); c.width = 8; c.height = 64; const g = c.getContext('2d'); for (let i = 0; i < 64; i += 8) { g.fillStyle = (i / 8) % 2 ? a : b; g.fillRect(0, i, 8, 5 + (i % 3)); } return new THREE.CanvasTexture(c); };
+bodies[0].material = W.mat(0xffffff, { map: bandTex('#8fb8ff', '#d6e4ff'), emissive: 0x223355, roughness: .6, metalness: 0 });
+bodies[1].material = W.mat(0xffffff, { map: bandTex('#ffb38f', '#ffe0c8'), emissive: 0x332010, roughness: .6, metalness: 0 });
+const ring = new THREE.Mesh(new THREE.RingGeometry(.2, .3, 40), new THREE.MeshBasicMaterial({ color: 0xf5e6c0, side: THREE.DoubleSide, transparent: true, opacity: .55 })); ring.rotation.x = -1.2; bodies[1].add(ring);
+bodies[2].material = W.mat(0xa8f0b0, { emissive: 0x1a3320, roughness: .9, metalness: 0, flatShading: true }); bodies[2].geometry = new THREE.IcosahedronGeometry(.14, 1);
+const shadowDisk = new THREE.Mesh(new THREE.RingGeometry(.05, .07, 24), new THREE.MeshBasicMaterial({ color: 0x8d8aa8, transparent: true, opacity: .3 })); shadowDisk.rotation.x = -Math.PI / 2; W.scene.add(shadowDisk);
+let SC = 1.6;
+function sizeBodies() { bodies.forEach((b, i) => b.scale.setScalar(.7 + .5 * Math.cbrt(m[i]))); ghosts.forEach((g, i) => g.scale.setScalar(.7 + .5 * Math.cbrt(m[i]))); }
+const toWorld = (s, i) => new THREE.Vector3(s[3 * i] * SC, Y0 + s[3 * i + 1] * SC, s[3 * i + 2] * SC);
+const flash = new THREE.PointLight(0xffe0b0, 0, 4); W.scene.add(flash);
+
+// ---------- pointer ----------
+let grab = null;
+W.drag(() => bodies, {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, 1, 0), -h.object.getWorldPosition(new THREE.Vector3()).y),
+  start: (h, e) => { const o = bodies.includes(h.object) ? h.object : h.object.parent; grab = { i: bodies.indexOf(o), sx: e.clientX, sy: e.clientY, moved: 0, hist: [] }; },
+  move: (p, h, e) => { const g = grab; g.moved = Math.max(g.moved, Math.hypot(e.clientX - g.sx, e.clientY - g.sy)); if (g.moved < 6) return;
+    const i = g.i; y[3 * i] = p.x / SC; y[3 * i + 2] = p.z / SC; y[9 + 3 * i] = y[10 + 3 * i] = y[11 + 3 * i] = 0; g.hist.push([performance.now(), y[3 * i], y[3 * i + 2]]); if (g.hist.length > 6) g.hist.shift(); },
+  end: () => {
+    const g = grab; grab = null; if (!g) return; const i = g.i;
+    if (g.moved < 6) { const seq = [1, 2, 4, .5], k = (seq.indexOf(m[i]) + 1) % seq.length; m[i] = seq[k] ?? 1; W.toast(`mass ${i + 1} → ${m[i]}`); start(y, 'custom'); return; }
+    const now = performance.now(), r = g.hist.filter(q => now - q[0] < 120);
+    if (r.length >= 2) { const a = r[0], b = r[r.length - 1], dt = (b[0] - a[0]) / 1000 * Math.max(.2, speed); if (dt > .003) { y[9 + 3 * i] = Math.max(-3, Math.min(3, (b[1] - a[1]) / dt)); y[11 + 3 * i] = Math.max(-3, Math.min(3, (b[2] - a[2]) / dt)); } }
+    start(y, 'custom');
+  },
+});
+W.addBtn('8', 'figure-eight choreography', () => preset('fig8'));
+W.addBtn('△', 'Lagrange equilateral', () => preset('lagrange'));
+W.addBtn('3·4·5', 'Pythagorean problem', () => preset('pythagorean'));
+W.addBtn('?', 'random 3D start', () => preset('random'));
+W.addBtn('tilt', 'kick the bodies out of the plane', () => { for (let i = 0; i < 3; i++) y[10 + 3 * i] += rnd(-.15, .15); start(y, 'custom'); W.toast('now in three dimensions'); });
+
+// ---------- stepping ----------
+function advance(simT) {
+  let done = 0, it = 0;
+  while (done < simT && it++ < 4000) {
+    let rmin = Infinity, mm = 1;
+    for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) { const r = rij(y, i, j); if (r < rmin) { rmin = r; mm = m[i] + m[j]; } }
+    const h = Math.max(2e-6, Math.min(W.dt, simT - done, P.eta * Math.pow(rmin + EPS, 1.5) / Math.sqrt(mm)));
+    stepFast(y, h); stepFast(twin, h); done += h; W.t += h; runT += h;
+    if (rmin < events.minR) events.minR = rmin;
+    if (rmin < .05 && performance.now() - events.graze > 600) { events.graze = performance.now(); blip(300 + 2000 * (.05 - rmin), .2, .06); flash.intensity = 6; if (rmin < .01) found('graze'); W.toast(`close encounter · r = ${rmin.toExponential(1)}`); }
+    // figure-eight: compare with the initial state at each multiple of T
+    if (cur === 'fig8' && !perturbed && runT >= events.nextK * T8 - .05) {
+      if (runT <= events.nextK * T8 + .05) { const s0 = PRESETS.fig8(); let d = 0; for (let k = 0; k < 9; k++) d += (y[k] - s0[k]) ** 2; events.best = Math.min(events.best, Math.sqrt(d)); }
+      else { if (events.best < .05) { events.fig++; if (events.fig >= 3) found('fig8'); } events.best = 9; events.nextK++; }
+    }
+  }
+}
+
+// ---------- idle ----------
+const pDrift = new Drift(0, 1, 6, 20);
+let idleNext = 50;
+function idlePick() { const r = Math.random(); if (r < .3) { preset('fig8'); for (let k = 0; k < 9; k++) y[9 + k] *= 1 + rnd(-1, 1) * 1e-3 * pDrift.v; start(y, 'custom'); W.toast('a figure-eight, slightly off'); } else if (r < .5) preset('pythagorean'); else if (r < .65) preset('lagrange'); else preset('random'); idleNext = rnd(60, 120); }
+
+// ---------- loop ----------
+preset('fig8');
+W.run(dt => {
+  W.controls.autoRotate = W.idle; W.controls.autoRotateSpeed = .25;
+  if (W.idle) { pDrift.update(dt); if ((idleNext -= dt) < 0 || (events.ejected && W.t - events.ejT > 25)) idlePick(); }
+  if (!grab || grab.moved < 6) advance(dt * speed);
+  flash.intensity *= .9;
+  // framing: scale to the two closest bodies' extent, ignore an escaper
+  const I = invariants(y), rs = [0, 1, 2].map(i => Math.hypot(y[3 * i], y[3 * i + 1], y[3 * i + 2])).sort((a, b) => a - b);
+  const tgt = 2.6 / Math.max(.9, rs[1] * 1.3); SC += (tgt - SC) * Math.min(1, dt * .8);
+  bodies.forEach((b, i) => { b.position.copy(toWorld(y, i)); trails[i].push(b.position); ghosts[i].position.copy(toWorld(twin, i)); });
+  const cl = bodies.reduce((a, b) => a.position.distanceTo(b.position) < 1e9 ? a : b); flash.position.copy(cl.position);
+  // events: ejection & binary
+  if (!events.ejected) for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3, k = (i + 2) % 3, M = m[j] + m[k], c = [0, 1, 2].map(a => (m[j] * y[3 * j + a] + m[k] * y[3 * k + a]) / M), cv = [0, 1, 2].map(a => (m[j] * y[9 + 3 * j + a] + m[k] * y[9 + 3 * k + a]) / M);
+    const dr = [0, 1, 2].map(a => y[3 * i + a] - c[a]), dv = [0, 1, 2].map(a => y[9 + 3 * i + a] - cv[a]), r = Math.hypot(...dr), mu = m[i] * M / (m[i] + M);
+    const Ei = .5 * mu * (dv[0] ** 2 + dv[1] ** 2 + dv[2] ** 2) - m[i] * M / r, rad = dr[0] * dv[0] + dr[1] * dv[1] + dr[2] * dv[2];
+    if (Ei > 0 && r > 5 && rad > 0) {
+      events.ejected = true; events.ejT = W.t; found('ejection'); blip(180, .8, .08);
+      const vr = [0, 1, 2].map(a => y[9 + 3 * j + a] - y[9 + 3 * k + a]), rr = rij(y, j, k), Eb = .5 * (m[j] * m[k] / M) * (vr[0] ** 2 + vr[1] ** 2 + vr[2] ** 2) - m[j] * m[k] / Math.sqrt(rr * rr + EPS * EPS);
+      if (Eb < 0) { found('binary'); W.toast(`body ${i + 1} ejected · ${j + 1} and ${k + 1} stay bound`); } else W.toast(`body ${i + 1} ejected`);
+      break;
+    }
+  }
+  if (cur === 'lagrange' && !events.lag) { const a = rij(y, 0, 1), b = rij(y, 1, 2), c = rij(y, 0, 2); if (Math.max(a, b, c) / Math.min(a, b, c) > 1.3) { events.lag = true; found('lagrange'); W.toast(`the triangle broke after t = ${runT.toFixed(1)}`); } }
+  bodies.forEach((b, i) => { b.rotation.y += dt * (.6 + i * .4); });
+  // challenges
+  const CHX = ['keep the figure-eight alive 3 orbits (press 8)', 'throw one body out within t = 40', 'thread a near miss: r < 0.02'];
+  const ok = chI === 0 ? (cur === 'fig8' && events.fig >= 3 && !events.won) : chI === 1 ? (events.ejected && events.ejT < 40 && !events.won) : (events.minR < .02 && !events.won);
+  if (ok) { events.won = true; win([15, 20, 25][chI], ['figure-eight kept', 'ejected fast', 'near miss'][chI]); chI = (chI + 1) % 3; }
+  goal(CHX[chI]);
+  let sep = 0; for (let k = 0; k < 9; k++) sep = Math.max(sep, Math.abs(y[k] - twin[k]));
+  if (!events.split && sep > .3) { events.split = true; found('split'); W.toast(`twin world diverged at t = ${runT.toFixed(1)}`); }
+  const dE = (I.E - E0) / Math.abs(E0 || 1), dL = Math.hypot(I.L[0] - L0[0], I.L[1] - L0[1], I.L[2] - L0[2]), Pn = Math.hypot(...I.P), dC = Math.hypot(I.C[0] - C0[0], I.C[1] - C0[1], I.C[2] - C0[2]);
+  one.classList.toggle('hot', Math.abs(speed - 1) < .02);
+  vl.textContent = `${cur} · t ${runT.toFixed(1)} · ×${speed.toFixed(2)} · twin ${sep < 1e-12 ? '<1e-12' : sep.toExponential(0)}`;
+  W.record({ t: runT, lE: Math.log10(Math.abs(dE) + 1e-17), r12: rij(y, 0, 1), r23: rij(y, 1, 2), r13: rij(y, 0, 2), E: I.E });
+  W.check(`${cur}, t = ${runT.toFixed(3)}, masses ${m.join(', ')}\nintegrator ${W.method}, h ≤ ${W.dt}, η = ${P.eta}, ε = ${EPS}\nE₀ = ${E0.toFixed(9)}\nΔE/|E₀| = ${dE.toExponential(2)} ${Math.abs(dE) < 1e-6 ? '✓' : Math.abs(dE) < 1e-3 ? '(ok)' : '✗ lower η / dt'}\n|ΔL| = ${dL.toExponential(2)}   |P| = ${Pn.toExponential(2)}\nCM drift = ${dC.toExponential(2)}\n${cur === 'fig8' ? `figure-eight returns within 0.05: ${events.fig}` : ''}${events.ejected ? 'ejection at t = ' + (events.ejT).toFixed(1) : ''}`);
+});
+</script></body></html>

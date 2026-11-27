@@ -1,0 +1,122 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#ffb38f}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#ffb38f55}
+.ticks i.hot{background:#8fb8ff;width:2px}
+.watch{position:fixed;right:20px;top:max(18px,env(safe-area-inset-top));text-align:right;pointer-events:none;font-variant-numeric:tabular-nums}
+.watch b{display:block;font-size:30px;font-weight:200;letter-spacing:.05em;color:#e9e7f5}
+.watch small{font-size:11px;letter-spacing:.15em;color:#8d8aa8}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.watch b{font-size:22px}}
+</style></head><body>
+<div class="watch"><b id="sw">0.000 s</b><small id="swt">drag a weight up, let go</small></div>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="fr" type="range" min="0.5" max="3" step="0.01" value="1.15"><span id="fl">—</span></div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const G = 9.81, R = .35, TOP = 4.4, SMAX = 1.85, WASH = .05, HEAVY = 3;
+const W = world({
+  title: 'Atwood Machine', line: 'tap a weight to hang a washer · tap a washer to take it off · drag a weight and let go · tap the pulley to make it heavy',
+  eq: '$$a=\\frac{(m_2-m_1)\\,g}{m_1+m_2+I/r^2}$$$$T_1=m_1(g+a),\\quad T_2=m_2(g-a)$$$$I=\\tfrac12 M r^2\\ \\text{(disc pulley)}$$$$t_{\\text{fall}}=\\sqrt{2d/|a|}$$',
+  notes: 'Massless, inextensible rope; no slip on the pulley. Each weight is a 1 kg block plus 50 g washers. With nearly equal masses the acceleration is a small fraction of g — Atwood’s original purpose (1784) was measuring g this way. A heavy pulley (3 kg disc, I/r² = 1.5 kg) slows everything and makes the two tensions differ. The stopwatch runs from release (from rest) until a weight reaches the floor stop, and is compared with √(2d/|a|).',
+  params: { m1: { v: 1, min: .1, max: 5, step: .01, label: 'm left', unit: 'kg' }, m2: { v: 1.15, min: .1, max: 5, step: .01, label: 'm right', unit: 'kg' }, M: { v: .4, min: 0, max: 4, step: .01, label: 'pulley M', unit: 'kg' } },
+  plots: [{ label: 'height of right weight', keys: ['y2'] }, { label: 'tensions', keys: ['T1', 'T2'] }],
+  cam: [0, 2.6, 7.5], target: [0, 2.3, 0], integrator: 'rk4', dt: .002,
+  onParam: () => { reset(y[0]); drawWashers(); }, reset: () => reset(0),
+});
+const { P } = W;
+const pulley = new THREE.Mesh(new THREE.CylinderGeometry(R, R, .12, 40), W.mat(0x9a9ab8, { metalness: .8 })); pulley.rotation.x = Math.PI / 2; pulley.position.y = TOP; pulley.userData.tag = 'pulley'; W.scene.add(pulley);
+const spoke = new THREE.Mesh(new THREE.BoxGeometry(R * 1.9, .05, .14), W.mat(0x3a3a50)); pulley.add(spoke); spoke.rotation.x = Math.PI / 2;
+const post = W.rod(0x3a3a50, .05); W.setRod(post, new THREE.Vector3(0, 0, -.2), new THREE.Vector3(0, TOP, -.2));
+const stopPad = new THREE.Mesh(new THREE.BoxGeometry(1.6, .04, .6), W.mat(0x2a2a3c)); stopPad.position.y = .02; W.scene.add(stopPad);
+const box = (c, side) => { const m = new THREE.Mesh(new THREE.BoxGeometry(.4, .4, .4), W.mat(c)); m.castShadow = true; m.userData = { tag: 'box', side }; W.scene.add(m); return m; };
+const b1 = box(0x8fb8ff, 0), b2 = box(0xffb38f, 1), r1 = W.rod(0xe9e7f5, .008), r2 = W.rod(0xe9e7f5, .008);
+// washers hang under each block
+const washers = [b1, b2].map((b, side) => Array.from({ length: 24 }, (_, i) => {
+  const w = new THREE.Mesh(new THREE.CylinderGeometry(.27, .27, .022, 28), W.mat(0xc8c8d8, { metalness: .9, roughness: .25 }));
+  w.position.y = -.215 - i * .03; w.castShadow = true; w.visible = false; w.userData = { tag: 'wash', side }; b.add(w); return w;
+}));
+const nW = m => Math.max(0, Math.round((m - 1) / WASH));
+function drawWashers() { [P.m1, P.m2].forEach((m, s) => { const n = nW(m); washers[s].forEach((w, i) => w.visible = i < n); }); }
+function drawPulley() { const h = P.M > 1; pulley.material.color.setHex(h ? 0x4a4a58 : 0x9a9ab8); pulley.scale.set(1, h ? 2.2 : 1, 1); }
+drawWashers(); drawPulley();
+
+let y = [0, 0], drag = -1, s0 = 0, running = false, tLand = NaN, tShow = 0;
+const acc = () => (P.m2 - P.m1) * G / (P.m1 + P.m2 + P.M / 2);
+function reset(s_ = 0) { s0 = Math.max(-SMAX, Math.min(SMAX, s_)); y = [s0, 0]; W.t = 0; W.clear(); tLand = NaN; running = Math.abs(acc()) > 1e-9 && Math.abs(s0) < SMAX - 1e-6 && !(acc() > 0 && s0 >= SMAX) ; }
+reset(0);
+const theoryT = () => { const a = acc(); if (Math.abs(a) < 1e-9) return NaN; const d = a > 0 ? SMAX - s0 : SMAX + s0; return d > 0 ? Math.sqrt(2 * d / Math.abs(a)) : NaN; };
+
+// ---------- sound (off by default) ----------
+let AC = null, soundOn = false;
+const snd = W.addBtn('♪', 'sound', () => { if (!AC) AC = new AudioContext(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; if (soundOn) AC.resume(); });
+function blip(f, dur, vol, type = 'sine') {
+  if (!soundOn || !AC) return; const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+  o.type = type; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * .5, t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(1e-4, t + dur); o.connect(g).connect(AC.destination); o.start(t); o.stop(t + dur + .02);
+}
+W.addBtn('drop', 'raise the heavier side and release', () => reset(acc() >= 0 ? -1.6 : 1.6));
+
+// ---------- pointer ----------
+const tagOf = o => { while (o && !o.userData.tag) o = o.parent; return o ? o.userData : {}; };
+let grab = null, p0 = null, moved = false;
+function setMass(side, m) { m = Math.max(.1, Math.min(5, +m.toFixed(2))); W.setParam(side ? 'm2' : 'm1', m); drawWashers(); }
+W.drag(() => [b1, b2, pulley, ...washers[0], ...washers[1]], {
+  start: (h, e) => { grab = tagOf(h.object); p0 = [e.clientX, e.clientY]; moved = false; },
+  move: p => {
+    if (grab.tag !== 'box' && grab.tag !== 'wash') return;
+    if (!moved) { moved = true; drag = grab.side; }
+    const yy = Math.max(2.2 - SMAX, Math.min(2.2 + SMAX, p.y)); y = [drag ? 2.2 - yy : yy - 2.2, 0]; running = false;
+  },
+  end: (e) => {
+    if (moved && drag >= 0) { drag = -1; reset(y[0]); blip(880, .05, .06, 'square'); }
+    else if (Math.hypot(e.clientX - p0[0], e.clientY - p0[1]) < 8) {
+      if (grab.tag === 'box') { setMass(grab.side, [P.m1, P.m2][grab.side] + WASH); reset(y[0]); blip(1500, .06, .08, 'triangle'); }
+      if (grab.tag === 'wash') { setMass(grab.side, [P.m1, P.m2][grab.side] - WASH); reset(y[0]); blip(1100, .06, .08, 'triangle'); }
+      if (grab.tag === 'pulley') { W.setParam('M', P.M > 1 ? 0 : HEAVY); drawPulley(); reset(y[0]); W.toast(P.M > 1 ? `heavy pulley · ${HEAVY} kg disc` : 'light pulley · massless'); }
+    }
+    drag = -1; grab = null;
+  },
+});
+
+// ---------- right-mass slider, snaps to balance ----------
+const sl = document.getElementById('fr'), fl = document.getElementById('fl'), ticks = document.getElementById('ticks');
+for (let m = .5; m <= 3.001; m += .25) { const i = document.createElement('i'); i.style.left = (m - .5) / 2.5 * 100 + '%'; ticks.appendChild(i); }
+const bal = document.createElement('i'); bal.className = 'hot'; ticks.appendChild(bal);
+sl.oninput = () => { let m = +sl.value; if (Math.abs(m - P.m1) < .025) m = P.m1; setMass(1, m); reset(y[0]); };
+
+const swEl = document.getElementById('sw'), swT = document.getElementById('swt');
+let idleT = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 12) { idleT = 0; setMass(1, P.m1 + WASH * Math.round(1 + Math.random() * 6) * (Math.random() < .5 ? -1 : 1)); reset(acc() >= 0 ? -1.6 : 1.6); }
+  if (drag < 0) W.substeps(dt, h => {
+    if (Math.abs(y[0]) < SMAX || (y[0] >= SMAX && acc() < 0) || (y[0] <= -SMAX && acc() > 0)) {
+      const yn = W.integrate((t, q) => [q[1], acc()], y, W.t, h);
+      if (Math.abs(yn[0]) >= SMAX && Math.abs(y[0]) < SMAX) {
+        const fr = (SMAX - Math.abs(y[0])) / (Math.abs(yn[0]) - Math.abs(y[0]));
+        if (running) { tLand = W.t + fr * h; running = false; blip(110, .35, .35); }
+        y = [Math.sign(yn[0]) * SMAX, 0];
+      } else y = yn;
+    } else y[1] = 0;
+  });
+  const s = y[0], yl = 2.2 + s, yr = 2.2 - s;
+  b1.position.set(-R, yl, 0); b2.position.set(R, yr, 0);
+  W.setRod(r1, new THREE.Vector3(-R, TOP, 0), new THREE.Vector3(-R, yl + .2, 0)); W.setRod(r2, new THREE.Vector3(R, TOP, 0), new THREE.Vector3(R, yr + .2, 0));
+  pulley.rotation.y = -s / R;
+  const a = acc(), T1 = P.m1 * (G + a), T2 = P.m2 * (G - a), tT = theoryT();
+  // stopwatch
+  tShow = running ? W.t : isNaN(tLand) ? 0 : tLand;
+  swEl.textContent = `${tShow.toFixed(3)} s`;
+  swT.textContent = drag >= 0 ? 'let go to start' : running || !isNaN(tLand) ? `theory ${isNaN(tT) ? '—' : tT.toFixed(3) + ' s'}` : Math.abs(a) < 1e-9 ? 'balanced — nothing moves' : 'drag a weight up, let go';
+  if (document.activeElement !== sl) sl.value = P.m2;
+  bal.style.left = (P.m1 - .5) / 2.5 * 100 + '%';
+  fl.textContent = `right ${P.m2.toFixed(2)} kg · left ${P.m1.toFixed(2)} kg · a ${a.toFixed(3)} m/s²`;
+  W.record({ t: W.t, y2: yr, T1, T2 });
+  const se = s0 + .5 * a * W.t * W.t;
+  W.check(`a = ${a.toFixed(4)} m/s²  (${(a / G * 100).toFixed(2)} % of g), pulley M = ${P.M} kg\nT₁ = ${T1.toFixed(3)} N, T₂ = ${T2.toFixed(3)} N\nfrom rest: s = ½at² → ${drag >= 0 ? 'held' : Math.abs(se) < SMAX ? `|sim − exact| = ${Math.abs(se - s).toExponential(2)} m` : 'reached the stop'}\nstopwatch ${isNaN(tLand) ? (running ? 'running…' : '—') : tLand.toFixed(4) + ' s'}, theory √(2d/|a|) = ${isNaN(tT) ? '—' : tT.toFixed(4) + ' s'}`);
+});
+</script></body></html>

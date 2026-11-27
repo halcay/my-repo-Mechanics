@@ -1,0 +1,130 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="wr" type="range" min="0" max="1000" value="500"><span id="wl">—</span></div>
+<script type="module">
+import { world, THREE, Drift } from './mech-core.js';
+
+const N = 14, G = 9.81;
+const W = world({
+  title: 'Resonance', line: 'slide the shaking rate · tap a pendulum to shake at its pace · grab the rail and shake it yourself · pull any bob',
+  eq: '$$\\ddot x_i + 2\\zeta\\omega_i\\dot x_i + \\omega_i^2 x_i = \\omega_i^2\\, b(t),\\quad \\omega_i=\\sqrt{g/L_i}$$$$b(t)=B\\sin\\phi(t),\\;\\dot\\phi=\\Omega:\\quad\\frac{X_i}{B}=\\frac{\\omega_i^2}{\\sqrt{(\\omega_i^2-\\Omega^2)^2+(2\\zeta\\omega_i\\Omega)^2}}$$',
+  notes: 'Barton-style pendulums (small-angle) hung from a rail that moves sideways. The drive phase is accumulated (φ̇ = Ω) so changing Ω never jumps the rail. While you hold the rail, b(t) is your hand (linearly interpolated within each frame) and the check pauses; your rhythm is measured from the rail’s turning points and becomes Ω when you let go. The check compares the measured steady-state amplitude of the pendulum closest to Ω against the formula; wait a few damping times after a change.',
+  params: { W: { v: 3.6, min: 1.5, max: 7, step: .01, label: 'drive Ω', unit: 'rad/s' }, B: { v: .008, min: 0, max: .03, step: .0005, label: 'drive B', unit: 'm' }, z: { v: .04, min: .005, max: .3, step: .001, label: 'ζ' } },
+  plots: [{ label: 'rail and nearest pendulum', keys: ['rail', 'x_near'] }],
+  cam: [0, 2.2, 8.5], target: [0, 1.6, 0], integrator: 'rk4', dt: .002,
+  reset: () => reset(),
+});
+const { P } = W, TOP = 3.4, DISP = 2, cl = (v, a, b) => Math.max(a, Math.min(b, v));
+const L = Array.from({ length: N }, (_, i) => .25 + 2.6 * (i / (N - 1)) ** 1.3), w = L.map(l => Math.sqrt(G / l));
+const X = i => -3.4 + i * 6.8 / (N - 1);
+const rail = new THREE.Mesh(new THREE.BoxGeometry(7.4, .07, .07), W.mat(0x9a9ab8)); W.scene.add(rail);
+const railHit = new THREE.Mesh(new THREE.BoxGeometry(7.6, .35, .35), new THREE.MeshBasicMaterial({ visible: false })); rail.add(railHit);
+const grip = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, .5, 16), W.mat(0xe8c4b0, { metalness: 0, roughness: .8 })); grip.rotation.z = Math.PI / 2; grip.position.x = 3.95; rail.add(grip);
+const sg = new THREE.BufferGeometry(), spos = new Float32Array(N * 6); sg.setAttribute('position', new THREE.BufferAttribute(spos, 3));
+const strLines = new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ color: 0x9a9ab8, transparent: true, opacity: .7 })); strLines.frustumCulled = false; W.scene.add(strLines);
+const bobs = L.map((l, i) => W.ball(.09 + .02 * Math.sqrt(l), new THREE.Color().setHSL(.6 - i / N * .55, .6, .62)));
+const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+const bobHits = bobs.map(b => { const h = new THREE.Mesh(new THREE.SphereGeometry(.22, 8, 6), hitMat); b.add(h); return h; });   // bigger touch target
+let S, maxA, tSince = 0, phase = 0;
+function reset() { S = L.map(() => [0, 0]); maxA = new Array(N).fill(0); cur = new Array(N).fill(0); W.clear(); tSince = 0; phase = 0; }
+let cur = []; reset();
+
+// ---------- bottom drive slider: ticks at every pendulum, snaps on release ----------
+const sl = document.getElementById('wr'), wl = document.getElementById('wl'), ticks = document.getElementById('ticks');
+const WMIN = 1.5, WMAX = 7, toW = v => WMIN * (WMAX / WMIN) ** (v / 1000), toV = x => 1000 * Math.log(x / WMIN) / Math.log(WMAX / WMIN);
+const tickEls = w.map(wi => { const i = document.createElement('i'); i.style.left = toV(cl(wi, WMIN, WMAX)) / 10 + '%'; ticks.appendChild(i); return i; });
+let glide = null, slHeld = false;
+sl.addEventListener('pointerdown', () => { slHeld = true; glide = null; });
+addEventListener('pointerup', () => { slHeld = false; });
+sl.oninput = () => { W.setParam('W', +toW(+sl.value).toFixed(3)); glide = null; };
+sl.onchange = () => { const k = nearest(P.W); if (Math.abs(Math.log(w[k] / P.W)) < .04) glide = w[k]; };
+const nearest = x => { let k = 0; w.forEach((wi, i) => { if (Math.abs(wi - x) < Math.abs(w[k] - x)) k = i; }); return k; };
+
+// ---------- sound: every pendulum sings at a pitch set by its length, loudness by its swing ----------
+let actx = null, soundOn = false, voices = [];
+const snd = W.addBtn('♪', 'hear which pendulum answers', () => {
+  if (!actx) { actx = new AudioContext(); const out = actx.createGain(); out.gain.value = .5; out.connect(actx.destination);
+    voices = w.map(wi => { const o = actx.createOscillator(), g = actx.createGain(); o.type = 'triangle'; o.frequency.value = 55 * wi; g.gain.value = 0; o.connect(g).connect(out); o.start(); return g; }); }
+  actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6;
+});
+
+// ---------- pointer: rail = shake by hand, bob = tap to tune / pull ----------
+let grab = null, hand = null, handPrev = 0, turns = [], lastDir = 0;
+W.drag(() => [railHit, ...bobHits], {
+  start: (h, e) => {
+    if (h.object === railHit) { hand = { x0: h.point.x - rail.position.x, b: phase0b() }; handPrev = hand.b; turns = []; lastDir = 0; grab = { rail: true }; return; }
+    grab = { i: bobHits.indexOf(h.object), sx: e.clientX, sy: e.clientY, moved: 0, pulling: false };
+  },
+  move: (p, h, e) => {
+    if (grab.rail) { hand.b = cl((p.x - hand.x0) / DISP, -.06, .06); return; }
+    grab.moved = Math.max(grab.moved, Math.hypot(e.clientX - grab.sx, e.clientY - grab.sy)); if (grab.moved < 6) return;
+    const i = grab.i, b = railB(); grab.pulling = true; S[i] = [b + cl((p.x - X(i) - b * DISP) / DISP, -.45 * L[i], .45 * L[i]), 0];
+  },
+  end: () => {
+    const g = grab; grab = null; if (!g) return;
+    if (g.rail) {   // hand rhythm becomes the drive
+      const b = hand.b; let msg = 'rail released';
+      if (turns.length >= 3) { const per = 2 * (turns[turns.length - 1] - turns[0]) / (turns.length - 1); const Wh = cl(2 * Math.PI / per, WMIN, WMAX); W.setParam('W', +Wh.toFixed(3)); const k = nearest(Wh); if (Math.abs(Math.log(w[k] / Wh)) < .04) glide = w[k]; msg = `your rhythm · Ω ≈ ${Wh.toFixed(2)} rad/s`; }
+      const B = Math.max(P.B, Math.abs(b)); W.setParam('B', +Math.min(.03, B).toFixed(4)); phase = Math.asin(cl(b / P.B, -1, 1));
+      hand = null; tSince = 0; W.toast(msg); return;
+    }
+    if (g.pulling) { tSince = 0; return; }
+    if (g.moved < 8) { glide = w[g.i]; W.toast(`pendulum ${g.i + 1} · L = ${L[g.i].toFixed(2)} m · ω = ${w[g.i].toFixed(2)} rad/s`); }
+  },
+});
+const phase0b = () => P.B * Math.sin(phase);
+const railB = () => hand ? hand.b : P.B * Math.sin(phase);
+
+const drive = new Drift(1.8, 6.5, 6, 18);
+let lastW = P.W, lastZ = P.z, lastB = P.B, win = 0;
+W.run(dt => {
+  if (W.idle && !hand) W.setParam('W', +drive.update(dt).toFixed(3));
+  if (glide) { W.setParam('W', P.W + (glide - P.W) * Math.min(1, dt * 3)); if (Math.abs(glide - P.W) < 1e-3) { W.setParam('W', glide); glide = null; } }
+  if (P.W !== lastW || P.z !== lastZ || P.B !== lastB) { lastW = P.W; lastZ = P.z; lastB = P.B; tSince = 0; }
+  if (!slHeld) sl.value = toV(P.W);
+  const pullI = grab && grab.pulling ? grab.i : -1;
+  // drive signal over this frame
+  const t0 = W.t, hb0 = handPrev, hb1 = hand ? hand.b : 0;
+  if (hand) {   // detect turning points of the hand to measure its rhythm
+    const d = Math.sign(hb1 - hb0); if (Math.abs(hb1 - hb0) > 2e-4 && d && d !== lastDir) { if (lastDir) turns.push(W.t); lastDir = d; if (turns.length > 7) turns.shift(); }
+    tSince = 0;
+  }
+  W.substeps(dt, h => {
+    const t = W.t, ph = phase;
+    const bf = hand ? tt => hb0 + (hb1 - hb0) * cl((tt - t0) / dt, 0, 1) : tt => P.B * Math.sin(ph + P.W * (tt - t));
+    S = S.map((s, i) => i === pullI ? s : W.integrate((tt, y) => [y[1], -(w[i] ** 2) * (y[0] - bf(tt)) - 2 * P.z * w[i] * y[1]], s, t, h));
+    if (!hand) phase += P.W * h;
+    S.forEach((s, i) => { cur[i] = Math.max(cur[i], Math.abs(s[0])); });
+  });
+  if (hand) handPrev = hand.b;
+  tSince += dt;
+  if ((win += dt) > 2 * Math.PI / P.W * 2) { win = 0; maxA = cur; cur = new Array(N).fill(0); }
+  const b = railB();
+  rail.position.set(b * DISP, TOP, 0);   // rail motion exaggerated ×DISP so it is visible
+  S.forEach((s, i) => {
+    const top = new THREE.Vector3(X(i) + b * DISP, TOP, 0), d = Math.max(-.95 * L[i], Math.min(.95 * L[i], (s[0] - b) * DISP));
+    const p = new THREE.Vector3(top.x + d, TOP - Math.sqrt(L[i] ** 2 - d * d), 0);
+    bobs[i].position.copy(p); spos.set([top.x, top.y, 0, p.x, p.y, 0], i * 6);
+    if (soundOn) voices[i].gain.setTargetAtTime(.07 * Math.min(1, Math.abs(maxA[i] - 0) / .12), actx.currentTime, .1);
+  });
+  if (!soundOn && voices.length) voices.forEach(g => g.gain.setTargetAtTime(0, actx.currentTime, .05));
+  sg.attributes.position.needsUpdate = true;
+  const k = nearest(P.W);
+  tickEls.forEach((el, i) => el.classList.toggle('hot', i === k && Math.abs(Math.log(w[i] / P.W)) < .02));
+  wl.textContent = hand ? 'shaking by hand' : `Ω ${P.W.toFixed(2)} rad/s · nearest #${k + 1}`;
+  W.record({ t: W.t, rail: b, x_near: S[k][0] });
+  const theory = P.B * w[k] ** 2 / Math.sqrt((w[k] ** 2 - P.W ** 2) ** 2 + (2 * P.z * w[k] * P.W) ** 2);
+  const settle = 4 / (P.z * w[k]);
+  W.check(`nearest: #${k + 1}, L = ${L[k].toFixed(3)} m, ω = ${w[k].toFixed(3)}\nmeasured X = ${maxA[k].toExponential(3)} m\ntheory   X = ${theory.toExponential(3)} m\n${hand ? 'hand drive — check paused' : tSince < settle ? `settling… ${(settle - tSince).toFixed(0)} s` : `error ${(Math.abs(maxA[k] - theory) / theory * 100).toFixed(2)} %`}\n(display ×${DISP})`);
+});
+</script></body></html>

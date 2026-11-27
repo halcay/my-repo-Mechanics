@@ -1,0 +1,216 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="vr" type="range" min="-0.2" max="0.2" step="0.001" value="0.05"><span id="vl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const G = 9.81, DS = 8, TY = .4;
+const W = world({
+  title: 'Rattleback', line: 'flick it to spin either way · tap an end to make it nod · tap a side to make it rock · slide the hidden twist',
+  eq: '$$\\mathbf v=\\mathbf a\\times\\boldsymbol\\omega,\\qquad \\mathbf a(\\boldsymbol\\gamma)=\\mathbf c+\\frac{D\\mathbf u}{\\sqrt{\\mathbf u^{\\!\\top}D\\mathbf u}},\\ \\ \\mathbf u=-\\boldsymbol\\gamma,\\ D=\\operatorname{diag}(A^2,B^2,C^2)$$$$\\big[I+m(|\\mathbf a|^2\\mathbb 1-\\mathbf a\\mathbf a^{\\!\\top})\\big]\\dot{\\boldsymbol\\omega}=-\\boldsymbol\\omega\\times I\\boldsymbol\\omega+m\\,\\mathbf a\\times(\\dot{\\mathbf a}\\times\\boldsymbol\\omega+\\boldsymbol\\omega\\times\\mathbf v)+mg\\,\\mathbf a\\times\\boldsymbol\\gamma-c\\,\\boldsymbol\\omega$$$$\\dot{\\boldsymbol\\gamma}=\\boldsymbol\\gamma\\times\\boldsymbol\\omega,\\qquad I=R_z(\\delta)\\,\\operatorname{diag}(I_x,I_y,I_z)\\,R_z(\\delta)^{\\!\\top}$$$$E=\\tfrac12m|\\mathbf v|^2+\\tfrac12\\boldsymbol\\omega\\!\\cdot\\! I\\boldsymbol\\omega-mg\\,\\mathbf a\\!\\cdot\\!\\boldsymbol\\gamma,\\qquad \\dot E=-c|\\boldsymbol\\omega|^2$$',
+  notes: 'Model: the classic rolling-without-slipping rigid body (Walker 1896; Kane & Levinson 1982; Garcia & Hubbard 1988 used the same constraint with a paraboloid). Here the bottom is half of an ellipsoid with semi-axes A, B, C, its centre a height c above the centre of mass; the inertia axes are turned by δ about the vertical against the shape axes — that skew is the whole secret (δ = 0: no spin from rocking, no reversals). All vectors are in the body frame; the contact point is the support point of the ellipsoid in −γ. Rolling is workless, so with c = 0 the energy is exactly conserved and the celt reverses again and again, in both directions (these parameters are unstable both ways, so one direction just lasts longer). The damping −cω is a crude stand-in for rolling and air losses; the check books ∫c|ω|² dt. Slipping is not modelled. Centre-of-mass height is computed from the constraint, not integrated; the no-slip residual compares its finite-difference rate with the constraint velocity. Verlet does not apply (first-order state) and falls back to rk4. The ghost starts 10⁻⁶ rad/s off.',
+  params: { c: { v: 1.5e-6, min: 0, max: 1e-5, step: 1e-7, label: 'damping c', unit: 'N·m·s' }, kick: { v: 1, min: .3, max: 3, step: .1, label: 'tap strength ×' } },
+  plots: [{ label: 'spin about the vertical ω·γ (rad/s), ghost', keys: ['spin', 'ghost'] }, { label: 'energy (mJ)', keys: ['E'] }],
+  cam: [1.4, 2.0, 2.6], target: [0, .45, 0], integrator: 'rk4', dt: .001,
+  reset: () => { place(); },
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'rattleback', DISC = { reverse: 'it changed its mind', triple: 'three reversals from one flick', tapspin: 'spinning from taps alone', symmetric: 'no twist, no reversal', mirror: 'flip the twist, flip the favourite', twin: 'the ghost reversed at another time' };
+const loadJ = k => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (e) { return {}; } };
+const saveJ = (k, o) => { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+function found(id) { const a = loadJ('mech-found'); a[PAGE] = { ...(a[PAGE] || {}) }; if (a[PAGE][id]) return; a[PAGE][id] = true; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = () => { const s = loadJ('mech-score')[PAGE]; return typeof s === 'number' ? s : (s && s.best) || 0; };
+let score = 0, bestV = bestOf(), goalTxt = '';
+function goal(t) { const h = `${t}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalTxt) { goalTxt = h; goalEl.innerHTML = h; } }
+function win(pts, msg) { score += pts; bestV = Math.max(bestV, score); const s = loadJ('mech-score'), o = s[PAGE] && typeof s[PAGE] === 'object' ? s[PAGE] : {}; s[PAGE] = { ...o, best: bestV, last: score }; saveJ('mech-score', s); goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sound', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05) { if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, actx.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+function clack(v) { if (!soundOn || !actx || v < .02) return; const n = actx.createBufferSource(), b = actx.createBuffer(1, 800, actx.sampleRate), d = b.getChannelData(0); for (let i = 0; i < 800; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / 90); n.buffer = b; const g = actx.createGain(); g.gain.value = Math.min(.15, v * .5); n.connect(g).connect(actx.destination); n.start(); }
+
+// ---------- bodies ----------
+const KINDS = {
+  stone: { name: 'stone celt', A: .10, B: .03, C: .02, dz: .008, m: .3, Ix: 7.8e-5, Iy: 6.24e-4, Iz: 6.54e-4 },
+  wood: { name: 'wooden rattleback', A: .12, B: .025, C: .016, dz: .006, m: .12, Ix: 2.4e-5, Iy: 3.5e-4, Iz: 3.7e-4 },
+};
+let K = KINDS.stone, kind = 'stone', del = .05, Imat = null;
+const D = [0, 0, 0];
+function setup() {
+  const cd = Math.cos(del), sd = Math.sin(del);
+  Imat = [[K.Ix * cd * cd + K.Iy * sd * sd, (K.Ix - K.Iy) * cd * sd, 0], [(K.Ix - K.Iy) * cd * sd, K.Ix * sd * sd + K.Iy * cd * cd, 0], [0, 0, K.Iz]];
+  D[0] = K.A * K.A; D[1] = K.B * K.B; D[2] = K.C * K.C;
+}
+const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const mv = (M, v) => [M[0][0] * v[0] + M[0][1] * v[1] + M[0][2] * v[2], M[1][0] * v[0] + M[1][1] * v[1] + M[1][2] * v[2], M[2][0] * v[0] + M[2][1] * v[1] + M[2][2] * v[2]];
+const gam = s => [2 * (s[1] * s[2] + s[0] * s[3]), 1 - 2 * (s[1] * s[1] + s[3] * s[3]), 2 * (s[2] * s[3] - s[0] * s[1])];
+function contact(g) { const u0 = -g[0], u1 = -g[1], u2 = -g[2], d0 = D[0] * u0, d1 = D[1] * u1, d2 = D[2] * u2, s = Math.sqrt(u0 * d0 + u1 * d1 + u2 * d2); return { a: [d0 / s, d1 / s, d2 / s + K.dz], u: [u0, u1, u2], Du: [d0, d1, d2], s }; }
+const det3 = M => M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+function f(t, y) {
+  const w = [y[4], y[5], y[6]], g = gam(y), { a, Du, s } = contact(g), m = K.m;
+  const gd = cr(g, w), ud = [-gd[0], -gd[1], -gd[2]], dd = Du[0] * ud[0] + Du[1] * ud[1] + Du[2] * ud[2], s3 = s * s * s;
+  const ad = [0, 1, 2].map(i => D[i] * ud[i] / s - Du[i] * dd / s3);
+  const v = cr(a, w), Iw = mv(Imat, w), t1 = cr(w, Iw), wv = cr(w, v), adw = cr(ad, w), t2 = cr(a, [adw[0] + wv[0], adw[1] + wv[1], adw[2] + wv[2]]), t3 = cr(a, g);
+  const rhs = [0, 1, 2].map(i => -t1[i] + m * t2[i] + m * G * t3[i] - P.c * w[i]);
+  const aa = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], Me = [0, 1, 2].map(i => [0, 1, 2].map(j => Imat[i][j] + m * ((i === j ? aa : 0) - a[i] * a[j])));
+  const d = det3(Me), sol = [0, 1, 2].map(k => det3(Me.map((r, i) => r.map((x, j) => j === k ? rhs[i] : x))) / d);
+  const [qw, qx, qy, qz] = y;
+  return [-.5 * (qx * w[0] + qy * w[1] + qz * w[2]), .5 * (qw * w[0] + qy * w[2] - qz * w[1]), .5 * (qw * w[1] + qz * w[0] - qx * w[2]), .5 * (qw * w[2] + qx * w[1] - qy * w[0]), sol[0], sol[1], sol[2]];
+}
+function energy(y) { const w = [y[4], y[5], y[6]], g = gam(y), { a } = contact(g), v = cr(a, w), Iw = mv(Imat, w); return .5 * K.m * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) + .5 * (w[0] * Iw[0] + w[1] * Iw[1] + w[2] * Iw[2]) - K.m * G * (a[0] * g[0] + a[1] * g[1] + a[2] * g[2]); }
+const spinOf = y => { const g = gam(y); return y[4] * g[0] + y[5] * g[1] + y[6] * g[2]; };
+const comH = y => { const g = gam(y), { a } = contact(g); return -(a[0] * g[0] + a[1] * g[1] + a[2] * g[2]); };
+function vWorld(y) { const g = gam(y), { a } = contact(g), v = cr(a, [y[4], y[5], y[6]]); return new THREE.Vector3(...v).applyQuaternion(new THREE.Quaternion(y[1], y[2], y[3], y[0])); }
+const norm = s => { const n = Math.hypot(s[0], s[1], s[2], s[3]); for (let i = 0; i < 4; i++) s[i] /= n; return s; };
+const INT = (fn, s, t, h) => { if (W.method !== 'verlet') return W.integrate(fn, s, t, h); const m = W.method; W.method = 'rk4'; const r = W.integrate(fn, s, t, h); W.method = m; return r; };
+
+// ---------- scene ----------
+const tex = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
+const tableTex = tex(512, 512, (c, w, h) => { c.fillStyle = '#6e4a2c'; c.fillRect(0, 0, w, h); for (let i = 0; i < 90; i++) { c.strokeStyle = `rgba(30,15,5,${rnd(.08, .22)})`; c.lineWidth = rnd(1, 3); c.beginPath(); const y0 = rnd(0, h); c.moveTo(0, y0); c.bezierCurveTo(w / 3, y0 + rnd(-10, 10), 2 * w / 3, y0 + rnd(-10, 10), w, y0 + rnd(-8, 8)); c.stroke(); } });
+const table = new THREE.Mesh(new THREE.BoxGeometry(4, .08, 3), W.mat(0xffffff, { map: tableTex, metalness: 0, roughness: .55 })); table.position.y = TY - .04; table.receiveShadow = true; W.scene.add(table);
+[[-1.8, -1.3], [1.8, -1.3], [-1.8, 1.3], [1.8, 1.3]].forEach(([x, z]) => { const l = new THREE.Mesh(new THREE.BoxGeometry(.1, TY - .08, .1), W.mat(0x4a3020, { metalness: 0 })); l.position.set(x, (TY - .08) / 2, z); W.scene.add(l); });
+const stoneTex = tex(256, 128, (c, w, h) => { c.fillStyle = '#4f5b52'; c.fillRect(0, 0, w, h); for (let i = 0; i < 400; i++) { c.fillStyle = `rgba(${rnd(120, 200)},${rnd(130, 200)},${rnd(120, 180)},${rnd(.05, .2)})`; c.beginPath(); c.arc(rnd(0, w), rnd(0, h), rnd(1, 6), 0, 7); c.fill(); } c.strokeStyle = '#c8d0c055'; c.lineWidth = 1.5; for (let i = 0; i < 5; i++) { c.beginPath(); c.moveTo(rnd(0, w), 0); c.bezierCurveTo(rnd(0, w), h / 3, rnd(0, w), 2 * h / 3, rnd(0, w), h); c.stroke(); } });
+const woodTex = tex(256, 64, (c, w, h) => { c.fillStyle = '#b98a52'; c.fillRect(0, 0, w, h); for (let i = 0; i < 30; i++) { c.strokeStyle = `rgba(90,50,20,${rnd(.1, .3)})`; c.lineWidth = rnd(.5, 2); c.beginPath(); const y0 = rnd(0, h); c.moveTo(0, y0); c.bezierCurveTo(w / 3, y0 + rnd(-4, 4), 2 * w / 3, y0 + rnd(-4, 4), w, y0); c.stroke(); } });
+function celt(ghost) {
+  const g = new THREE.Group(), inner = new THREE.Group(); g.add(inner);
+  const mat = ghost ? new THREE.MeshBasicMaterial({ color: 0x9ee7f0, wireframe: true, transparent: true, opacity: .15 }) : W.mat(0xffffff, { map: kind === 'stone' ? stoneTex : woodTex, metalness: kind === 'stone' ? .15 : 0, roughness: kind === 'stone' ? .3 : .55 });
+  const bot = new THREE.SphereGeometry(1, 64, 24, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2); bot.rotateX(Math.PI / 2);
+  const m1 = new THREE.Mesh(bot, mat); m1.scale.set(K.A, K.B, K.C); m1.castShadow = !ghost; inner.add(m1);
+  const topM = new THREE.Mesh(new THREE.CircleGeometry(1, 64), mat); topM.scale.set(K.A, K.B, 1); inner.add(topM);
+  inner.position.z = K.dz;
+  if (!ghost) {
+    // the hidden twist: a painted line along the inertia axis and two inset weights
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(K.A * 1.7, .0025), new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .7 })); line.position.z = .0005; inner.add(line); g.userData.line = line;
+    const dots = [-1, 1].map(s => { const d = new THREE.Mesh(new THREE.CircleGeometry(.006, 20), new THREE.MeshBasicMaterial({ color: 0x2a2a30 })); d.position.z = .0006; inner.add(d); return d; }); g.userData.dots = dots;
+    const hit = new THREE.Mesh(new THREE.BoxGeometry(K.A * 2.2, K.B * 2.6, K.C * 2.5), new THREE.MeshBasicMaterial({ visible: false })); hit.userData.tag = 'celt'; g.add(hit);
+  }
+  g.scale.setScalar(DS); return g;
+}
+let body = null, ghostM = null;
+function build() { if (body) W.scene.remove(body); if (ghostM) W.scene.remove(ghostM); body = celt(false); ghostM = celt(true); W.scene.add(body); W.scene.add(ghostM); twistMarks(); }
+function twistMarks() { if (!body) return; body.userData.line.rotation.z = del; body.userData.dots.forEach((d, i) => d.position.set((i ? 1 : -1) * K.A * .6 * Math.cos(del) * 1, (i ? 1 : -1) * K.A * .6 * Math.sin(del) * 1 + (i ? -1 : 1) * Math.sign(del || 0) * 0, .0006)); }
+const trail = W.trail(0xf5e6c0, 500);
+
+// ---------- state ----------
+const qUp = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+let y, yg, px = 0, pz = 0, E0 = 0, Ediss = 0, Emax = 0, mono = 0, rev = 0, revG = 0, sg = 0, sgG = 0, sinceFlick = 0, tappedOnly = true, flickSign = 0, revT = [], resid = 0, lastH = 0, ghostDiff = 0;
+function place() {
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd(0, 6.28)).multiply(qUp);
+  y = [q.w, q.x, q.y, q.z, 0, 0, 0]; yg = y.slice(); px = pz = 0; baseline(); rev = revG = 0; sg = sgG = 0; tappedOnly = true; trail.reset();
+}
+function baseline() { E0 = energy(y); Ediss = 0; Emax = E0; mono = 0; lastH = comH(y); }
+function kickBody(dw, flick = false) {
+  for (let i = 0; i < 3; i++) { y[4 + i] += dw[i]; yg[4 + i] += dw[i]; }
+  yg[6] += 1e-6; baseline();
+  if (flick) { rev = revG = 0; sg = sgG = 0; sinceFlick = 0; tappedOnly = false; flickSign = Math.sign(spinOf(y)); revT = []; won = false; }
+}
+// flick: spin about the world vertical
+function flick(w) { const g = gam(y); kickBody([g[0] * w + rnd(-.08, .08), g[1] * w + rnd(-.08, .08), g[2] * w], true); blip(500 + Math.abs(w) * 20, .1); }
+const nod = s => { kickBody([0, 1.6 * s * P.kick, 0]); clack(.1); };   // about the short axis: the long ends go up and down
+const rock = s => { kickBody([3.5 * s * P.kick, 0, 0]); clack(.1); };  // about the long axis: side to side
+
+// ---------- pointer ----------
+let ptr = null;
+W.drag(() => body ? [body] : [], {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, 1, 0), -h.point.y),
+  start: (h, e) => { ptr = { sx: e.clientX, sy: e.clientY, moved: 0, p0: h.point.clone(), hist: [], local: body.worldToLocal(h.point.clone()) }; },
+  move: (p, h, e) => { const q = ptr; if (!q) return; q.moved = Math.max(q.moved, Math.hypot(e.clientX - q.sx, e.clientY - q.sy)); q.hist.push([performance.now(), p.clone()]); if (q.hist.length > 8) q.hist.shift(); },
+  end: () => {
+    const q = ptr; ptr = null; if (!q) return;
+    if (q.moved < 6) { const lx = q.local.x / K.A, ly = q.local.y / K.B; if (Math.abs(lx) > .45) nod(-Math.sign(lx)); else rock(Math.sign(ly) || 1); return; }
+    const now = performance.now(), r = q.hist.filter(z => now - z[0] < 150); if (r.length < 2) return;
+    const a = r[0], b = r[r.length - 1], dt = Math.max(.01, (b[0] - a[0]) / 1000), v = b[1].clone().sub(a[1]).divideScalar(dt), rr = q.p0.clone().sub(body.position); rr.y = 0; v.y = 0;
+    const L = rr.clone().cross(v).y / Math.max(.05, rr.lengthSq());
+    flick(Math.max(-14, Math.min(14, L * .35)));
+  },
+});
+
+// ---------- slider: twist δ ----------
+const sl = document.getElementById('vr'), vl = document.getElementById('vl'), ticksEl = document.getElementById('ticks');
+const TK = [-.1, -.05, 0, .05, .1].map(v => { const i = document.createElement('i'); i.style.left = (v + .2) / .4 * 100 + '%'; ticksEl.appendChild(i); return [v, i]; });
+function setDel(v) { del = v; setup(); twistMarks(); baseline(); }
+sl.oninput = () => setDel(+sl.value);
+sl.onchange = () => { const n = Math.round(+sl.value / .05) * .05; if (Math.abs(n - +sl.value) < .008) { sl.value = n; setDel(n); } };
+
+// ---------- keys & buttons ----------
+W.key('ArrowLeft', 'flick it anticlockwise', () => flick(6));
+W.key('ArrowRight', 'flick it clockwise', () => flick(-6));
+W.key('ArrowUp', 'tap an end (nod)', () => nod(1));
+W.key('ArrowDown', 'tap a side (rock)', () => rock(1));
+W.key('Space', 'a flick, random way', () => flick((Math.random() < .5 ? -1 : 1) * rnd(4, 8)));
+W.key('0', 'no twist', () => { sl.value = 0; setDel(0); });
+W.key('1', 'stone celt', () => swap('stone')); W.key('2', 'wooden rattleback', () => swap('wood'));
+function swap(k) { kind = k; K = KINDS[k]; setup(); build(); place(); W.toast(K.name); }
+W.addBtn('celt', 'stone / wood (1 / 2)', () => swap(kind === 'stone' ? 'wood' : 'stone'));
+
+// ---------- challenges ----------
+let chI = 0, tgtR = 1, won = false;
+const CH = () => [`flick it and make it reverse ${tgtR}× · ${rev}`, `get it spinning (> 2 rad/s) with taps only · ${tappedOnly ? Math.abs(spinOf(y)).toFixed(1) : 'no flicks!'}`, `flick it its favourite way: 10 s, no reversal · ${!rev && flickSign ? sinceFlick.toFixed(1) : '0.0'}`][chI];
+function nextCh() { chI = (chI + 1) % 3; if (chI === 0) tgtR = Math.min(4, tgtR + 1); won = false; }
+
+// ---------- idle ----------
+const idleD = new Drift(0, 1, 6, 18); let idleNext = 2;
+
+// ---------- loop ----------
+setup(); build(); place();
+let chkT = 0, plotT = 0;
+W.run(dt => {
+  if (W.idle) { idleD.update(dt); if ((idleNext -= dt) < 0) { const r = Math.random(); if (r < .45) flick((Math.random() < .5 ? -1 : 1) * rnd(3, 8)); else if (r < .75) nod(Math.random() < .5 ? -1 : 1); else rock(Math.random() < .5 ? -1 : 1); idleNext = rnd(8, 20) * (.6 + idleD.v); } }
+  sinceFlick += dt;
+  W.substeps(dt, h => {
+    const w0 = y[4] ** 2 + y[5] ** 2 + y[6] ** 2, v0 = vWorld(y), h0 = comH(y);
+    y = norm(INT(f, y, W.t, h)); yg = norm(INT(f, yg, W.t, h));
+    const w1 = y[4] ** 2 + y[5] ** 2 + y[6] ** 2, v1 = vWorld(y), h1 = comH(y);
+    Ediss += P.c * (w0 + w1) / 2 * h;
+    px += (v0.x + v1.x) / 2 * h; pz += (v0.z + v1.z) / 2 * h;
+    resid = Math.max(resid * .999, Math.abs((h1 - h0) / h - (v0.y + v1.y) / 2));
+    const s = spinOf(y), si = Math.abs(s) > .6 ? Math.sign(s) : 0; if (si) { if (sg && si !== sg) { rev++; revT.push(W.t); blip(rev % 2 ? 880 : 660, .15); } sg = si; }
+    const sG = spinOf(yg), siG = Math.abs(sG) > .6 ? Math.sign(sG) : 0; if (siG) { if (sgG && siG !== sgG) revG++; sgG = siG; }
+  });
+  const E = energy(y); if (E > Emax) mono = Math.max(mono, (E - Emax) / Math.abs(E0)); Emax = E;
+  // keep it on the table
+  if (Math.hypot(px, pz) > .2) { const k = .2 / Math.hypot(px, pz); px *= k; pz *= k; }
+  const hgt = comH(y);
+  body.position.set(px * DS, TY + hgt * DS, pz * DS); body.quaternion.set(y[1], y[2], y[3], y[0]);
+  const gh = comH(yg); ghostM.position.set(px * DS, TY + gh * DS, pz * DS); ghostM.quaternion.set(yg[1], yg[2], yg[3], yg[0]);
+  const tipP = new THREE.Vector3(K.A * DS, 0, K.dz * DS).applyQuaternion(body.quaternion).add(body.position); trail.push(tipP);
+  const s = spinOf(y), sG = spinOf(yg);
+  // events
+  if (rev >= 1) found('reverse');
+  if (rev >= 3) found('triple');
+  if (Math.abs(del) < 1e-4 && flickSign && sinceFlick > 10 && !rev && Math.abs(s) > .6) found('symmetric');
+  if (del < -.01 && rev >= 1) found('mirror');
+  if (tappedOnly && Math.abs(s) > 2) found('tapspin');
+  if (Math.sign(s) !== Math.sign(sG) && Math.abs(s) > 1 && Math.abs(sG) > 1) { if ((ghostDiff += dt) > 1) found('twin'); } else ghostDiff = 0;
+  if (!W.idle && !won) {
+    if (chI === 0 && !tappedOnly && rev >= tgtR) { won = true; win(10 * tgtR, `${tgtR} reversal${tgtR > 1 ? 's' : ''}`); setTimeout(nextCh, 1200); }
+    if (chI === 1 && tappedOnly && Math.abs(s) > 2) { won = true; win(20, 'spun up by rocking'); setTimeout(nextCh, 1200); }
+    if (chI === 2 && flickSign && !rev && sinceFlick > 10 && Math.abs(s) > .6) { won = true; win(15, 'it likes this way'); setTimeout(nextCh, 1200); }
+  }
+  TK.forEach(([v, i]) => i.classList.toggle('hot', Math.abs(del - v) < 1e-4));
+  vl.textContent = `twist δ ${(del * 180 / Math.PI).toFixed(1)}° · spin ${s >= 0 ? '↺' : '↻'} ${Math.abs(s).toFixed(1)} rad/s · reversals ${rev}`;
+  goal(CH());
+  if ((plotT += dt) > .04) { plotT = 0; W.record({ t: W.t, spin: s, ghost: sG, E: E * 1000, wx: y[4], wy: y[5] }); }
+  if ((chkT += dt) > .25) { chkT = 0;
+    const bud = (E + Ediss - E0) / Math.abs(E0 || 1);
+    W.check(`${K.name}: A B C = ${K.A * 1000} ${K.B * 1000} ${K.C * 1000} mm, m = ${K.m} kg, δ = ${del.toFixed(3)} rad\n${W.method === 'verlet' ? 'rk4 (verlet n/a)' : W.method}, dt = ${W.dt}, c = ${P.c.toExponential(1)}\nspin ω·γ = ${s.toFixed(3)} rad/s (ghost ${sG.toFixed(3)})\nreversals ${rev} (ghost ${revG})${revT.length > 1 ? `, mean gap ${((revT[revT.length - 1] - revT[0]) / (revT.length - 1)).toFixed(2)} s` : ''}\nE = ${(E * 1000).toFixed(5)} mJ, dissipated ${(Ediss * 1000).toFixed(5)} mJ\nE + ∫c|ω|²dt − E₀ = ${bud.toExponential(2)} ${Math.abs(bud) < 1e-6 ? '✓' : Math.abs(bud) < 1e-4 ? '(ok)' : '✗'}\nlargest energy rise since last kick ${mono.toExponential(1)} ${P.c > 0 ? (mono < 1e-8 ? '✓ monotone' : '✗ not monotone') : '(c = 0: conserved)'}\nno-slip residual |ḣ_fd − v_y| = ${resid.toExponential(1)} m/s ${resid < 1e-6 ? '✓' : '(ok)'}\n|q| − 1 = ${(Math.hypot(y[0], y[1], y[2], y[3]) - 1).toExponential(1)}`);
+  }
+});
+</script></body></html>

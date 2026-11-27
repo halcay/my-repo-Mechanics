@@ -1,0 +1,163 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#8fb8ff}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#8fb8ff55}
+.ticks i.hot{background:#ffb38f;width:2px}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="fr" type="range" min="0" max="60" step="0.1" value="25"><span id="fl">—</span></div>
+<script type="module">
+import { world, THREE, Drift } from './mech-core.js';
+
+const G = 9.81, LEN = 6, R = .22, S0 = .5, SEND = LEN - .3, MU_R = 1, MUK_R = .8;
+const P0 = new THREE.Vector3(3, .1, 0);   // fixed lower end of the plank
+const KINDS = {
+  box: { name: 'box', k: null, color: 0x8fb8ff },
+  solid: { name: 'solid ball', k: 2 / 5, color: 0xffb38f },
+  hollow: { name: 'hollow ball', k: 2 / 3, color: 0xf0a8e0 },
+  cyl: { name: 'cylinder', k: 1 / 2, color: 0xa8f0b0 },
+  ring: { name: 'ring', k: 1, color: 0xf5e08a },
+};
+const MATS = [{ name: 'ice', ms: .1, mk: .05, color: 0xcfeeff }, { name: 'wood', ms: .55, mk: .4, color: 0x8fb8ff }, { name: 'rubber', ms: 1, mk: .8, color: 0x3a3a46 }];
+const W = world({
+  title: 'Inclined Plane', line: 'drag the plank to tilt · tap the tray to load a lane · tap the plank to race · tap the box to change its surface',
+  eq: '$$\\tan\\theta_c=\\mu_s$$$$a_{\\text{box}}=g(\\sin\\theta-\\mu_k\\cos\\theta)$$$$a_{\\text{roll}}=\\frac{g\\sin\\theta}{1+I/mr^2}$$$$\\tfrac{I}{mr^2}:\\ \\text{solid }\\tfrac25,\\ \\text{cylinder }\\tfrac12,\\ \\text{hollow }\\tfrac23,\\ \\text{ring }1$$',
+  notes: 'Three lanes race from rest over the same distance. The box slides only when tan θ exceeds μs (its surface is set by tapping it: ice, wood, rubber), then accelerates at g(sin θ − μk cos θ). Round objects roll without slipping: a = g sin θ/(1 + I/mr²), independent of mass and radius — so the solid ball always beats the ring. Rolling needs μs ≥ tan θ · k/(1+k) with k = I/mr²; the round objects have grippy surfaces (μs = 1, μk = 0.8) and switch to sliding when that fails (only at steep angles). Arrows on the box: weight (white), normal (blue), friction (orange).',
+  params: { th: { v: 25, min: 0, max: 60, step: .1, label: 'angle θ', unit: '°' }, ms: { v: .55, min: 0, max: 1.2, step: .01, label: 'box μ static' }, mk: { v: .4, min: 0, max: 1.2, step: .01, label: 'box μ kinetic' } },
+  plots: [{ label: 'distance along slope', keys: ['lane1', 'lane2', 'lane3'] }],
+  cam: [1, 3, 9], target: [0, 1.4, 0], dt: .001,
+  onParam: k => { if (k === 'th') hold(); }, reset: () => hold(),
+});
+const { P } = W;
+const slope = new THREE.Group(); W.scene.add(slope);
+const plank = new THREE.Mesh(new THREE.BoxGeometry(LEN, .12, 2.2), W.mat(0x3a3a50, { roughness: .8 })); plank.receiveShadow = true; plank.position.set(LEN / 2, -.06, 0); plank.userData.tag = 'plank'; slope.add(plank);
+const gate = new THREE.Mesh(new THREE.BoxGeometry(.04, .3, 2.2), W.mat(0x8d8aa8)); gate.position.set(S0 - .32, .15, 0); slope.add(gate);
+const finish = new THREE.Mesh(new THREE.BoxGeometry(.05, .005, 2.2), new THREE.MeshBasicMaterial({ color: 0xa8f0b0 })); finish.position.set(SEND, .004, 0); slope.add(finish);
+const knob = new THREE.Mesh(new THREE.SphereGeometry(.16, 24, 16), W.mat(0xe9e7f5, { emissive: 0x222233 })); knob.userData.tag = 'knob'; knob.castShadow = true; W.scene.add(knob);
+const post = W.rod(0x55556a, .04);
+const arrows = [0xffffff, 0x8fb8ff, 0xffb38f].map(c => { const a = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 1, c, .12, .08); W.scene.add(a); return a; });
+const LZ = [-.7, 0, .7];
+
+// ---------- object meshes ----------
+function makeMesh(kind, mat) {
+  const g = new THREE.Group(), K = KINDS[kind]; let m;
+  if (kind === 'box') { m = new THREE.Mesh(new THREE.BoxGeometry(.5, .35, .5), W.mat(MATS[mat ?? 1].color, { roughness: .6 })); }
+  else if (kind === 'cyl') { m = new THREE.Mesh(new THREE.CylinderGeometry(R, R, .45, 32), W.mat(K.color)); m.rotation.x = Math.PI / 2; }
+  else if (kind === 'ring') { m = new THREE.Mesh(new THREE.TorusGeometry(R - .035, .035, 12, 40), W.mat(K.color, { metalness: .7 })); const sp = new THREE.Mesh(new THREE.BoxGeometry(2 * R - .07, .015, .015), W.mat(0x555566)); m.add(sp); }
+  else { m = new THREE.Mesh(new THREE.SphereGeometry(R, 32, 20), W.mat(K.color, kind === 'hollow' ? { transparent: true, opacity: .55, metalness: .6 } : {})); }
+  if (kind !== 'box' && kind !== 'ring') { const t = new THREE.Mesh(new THREE.TorusGeometry(R + .002, .012, 6, 24), W.mat(0x222230)); if (kind === 'cyl') t.rotation.x = Math.PI / 2; m.add(t); }
+  m.castShadow = true; g.add(m); g.userData.tag = 'obj'; return g;
+}
+// ---------- lanes ----------
+const lanes = [];
+function setLane(i, kind) {
+  if (lanes[i]) slope.remove(lanes[i].g);
+  const o = { kind, mat: 1, g: makeMesh(kind, 1), s: S0, v: 0, moving: false, done: false, tFin: NaN, slip: false };
+  o.g.userData.lane = i; slope.add(o.g); lanes[i] = o;
+}
+['box', 'solid', 'ring'].forEach((k, i) => setLane(i, k));
+// tray of objects to load into lanes (in front of the plank)
+const tray = new THREE.Mesh(new THREE.BoxGeometry(4.6, .08, .8), W.mat(0x24242f, { roughness: .9 })); tray.position.set(-.2, .2, 2.3); tray.receiveShadow = true; W.scene.add(tray);
+const trayItems = Object.keys(KINDS).map((k, i) => { const g = makeMesh(k); g.userData = { tag: 'tray', kind: k }; g.position.set(-2 + i * .9, .24 + (k === 'box' ? .175 : R), 2.3); g.scale.setScalar(.8); W.scene.add(g); return g; });
+let nextLane = 0, go = false;
+function hold() { lanes.forEach(o => { o.s = S0; o.v = 0; o.moving = false; o.done = false; o.tFin = NaN; o.slip = false; }); go = false; W.t = 0; W.clear(); }
+function race() { hold(); go = true; blip(660, .12, .1, 'triangle'); }
+function boxMat(o, j) {
+  o.mat = j; const M = MATS[j]; o.g.children[0].material.color.setHex(M.color); W.setParam('ms', M.ms); W.setParam('mk', M.mk);
+}
+
+// ---------- sound (off by default) ----------
+let AC = null, soundOn = false;
+const snd = W.addBtn('♪', 'sound', () => { if (!AC) AC = new AudioContext(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; if (soundOn) AC.resume(); });
+function blip(f, dur, vol, type = 'sine') {
+  if (!soundOn || !AC) return; const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+  o.type = type; o.frequency.value = f; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(1e-4, t + dur); o.connect(g).connect(AC.destination); o.start(t); o.stop(t + dur + .02);
+}
+W.addBtn('race', 'release all lanes', race);
+
+// ---------- pointer ----------
+const tagOf = o => { while (o && !o.userData.tag) o = o.parent; return o ? o.userData : {}; };
+let grab = null, p0 = null, moved = false;
+const setAngle = p => { const th = Math.atan2(p.y - P0.y, P0.x - p.x) * 180 / Math.PI; W.setParam('th', +Math.max(0, Math.min(60, th)).toFixed(1)); hold(); };
+W.drag(() => [knob, plank, ...lanes.map(o => o.g), ...trayItems], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: (h, e) => { grab = tagOf(h.object); p0 = [e.clientX, e.clientY]; moved = false; },
+  move: (p, _, e) => { if (Math.hypot(e.clientX - p0[0], e.clientY - p0[1]) > 6) moved = true; if (moved && (grab.tag === 'knob' || grab.tag === 'plank')) setAngle(p); },
+  end: () => {
+    if (!moved) {
+      if (grab.tag === 'plank') race();
+      if (grab.tag === 'tray') { setLane(nextLane, grab.kind); W.toast(`lane ${nextLane + 1}: ${KINDS[grab.kind].name}`); nextLane = (nextLane + 1) % 3; hold(); }
+      if (grab.tag === 'obj') { const o = lanes[grab.lane]; if (o.kind === 'box') { boxMat(o, (o.mat + 1) % MATS.length); W.toast(`box on plank: ${MATS[o.mat].name} · μs ${P.ms} · μk ${P.mk}`); hold(); } else W.toast(`${KINDS[o.kind].name} · I/mr² = ${(+KINDS[o.kind].k.toFixed(3))}`); }
+    }
+    grab = null;
+  },
+});
+
+// ---------- angle slider ----------
+const sl = document.getElementById('fr'), fl = document.getElementById('fl'), ticks = document.getElementById('ticks');
+for (let a = 0; a <= 60; a += 10) { const i = document.createElement('i'); i.style.left = a / 60 * 100 + '%'; ticks.appendChild(i); }
+const crit = document.createElement('i'); crit.className = 'hot'; ticks.appendChild(crit);
+sl.oninput = () => { let a = Math.round(+sl.value); const c = Math.atan(P.ms) * 180 / Math.PI; if (Math.abs(+sl.value - c) < .6) a = +c.toFixed(1); W.setParam('th', a); hold(); };
+
+const tilt = new Drift(8, 50, 6, 16); let idleT = 0;
+const lanePick = Object.keys(KINDS);
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 9) {
+    idleT = 0; W.setParam('th', +tilt.update(9).toFixed(1));
+    const i = Math.floor(Math.random() * 3); setLane(i, lanePick[Math.floor(Math.random() * lanePick.length)]);
+    race();
+  }
+  const th = P.th * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th), tn = Math.tan(th);
+  if (go) W.substeps(dt, h => {
+    lanes.forEach((o, i) => {
+      if (o.done) return;
+      let a;
+      if (o.kind === 'box') { if (!o.moving && tn > P.ms) o.moving = true; a = o.moving ? G * (sn - P.mk * cs) : 0; }
+      else { const k = KINDS[o.kind].k; o.slip = tn * k / (1 + k) > MU_R; a = o.slip ? G * (sn - MUK_R * cs) : G * sn / (1 + k); }
+      o.v = Math.max(0, o.v + a * h); o.s += o.v * h;
+      if (o.s >= SEND) { o.done = true; o.tFin = W.t + h - (o.s - SEND) / Math.max(o.v, 1e-9); o.s = SEND; blip(440 * [1, 1.26, 1.5][i], .3, .12, 'triangle'); }
+    });
+  });
+  // plank: lower end fixed at P0, raised end follows θ; local +x points down-slope
+  const E = new THREE.Vector3(P0.x - LEN * cs, P0.y + LEN * sn, 0);
+  slope.position.copy(E); slope.rotation.z = -th;
+  knob.position.set(E.x, E.y + .1, -1.25);
+  W.setRod(post, new THREE.Vector3(E.x, 0, -1.25), new THREE.Vector3(E.x, Math.max(.05, E.y), -1.25));
+  gate.visible = !go;
+  lanes.forEach((o, i) => {
+    const y = o.kind === 'box' ? .175 : R;
+    o.g.position.set(o.s, y, LZ[i]);
+    if (o.kind !== 'box') o.g.rotation.z = -(o.s - S0) / R;
+  });
+  // force arrows on the first box (world space)
+  const bx = lanes.find(o => o.kind === 'box');
+  arrows.forEach(a => a.visible = !!bx);
+  if (bx) {
+    const c = bx.g.getWorldPosition(new THREE.Vector3()), f = bx.moving ? P.mk * cs : Math.min(sn, P.ms * cs);
+    const down = new THREE.Vector3(cs, -sn, 0), nrm = new THREE.Vector3(sn, cs, 0);
+    arrows[0].position.copy(c); arrows[0].setDirection(new THREE.Vector3(0, -1, 0)); arrows[0].setLength(1, .12, .08);
+    arrows[1].position.copy(c); arrows[1].setDirection(nrm); arrows[1].setLength(cs + .01, .12, .08);
+    arrows[2].position.copy(c); arrows[2].setDirection(down.negate()); arrows[2].setLength(f + .01, .12, .08);
+  }
+  const cDeg = Math.atan(P.ms) * 180 / Math.PI;
+  crit.style.left = cDeg / 60 * 100 + '%';
+  if (document.activeElement !== sl) sl.value = P.th;
+  fl.textContent = `θ ${P.th.toFixed(1)}° · box lets go at ${cDeg.toFixed(1)}°`;
+  W.record({ t: W.t, lane1: lanes[0].s, lane2: lanes[1].s, lane3: lanes[2].s });
+  // analytic finish times over the same distance D from rest
+  const D = SEND - S0;
+  const rows = lanes.map((o, i) => {
+    let a, how;
+    if (o.kind === 'box') { if (tn <= P.ms) return `${i + 1} box (${MATS[o.mat].name})  holds: tanθ ${tn.toFixed(3)} ≤ μs ${P.ms}`; a = G * (sn - P.mk * cs); how = 'g(sinθ−μk cosθ)'; if (a <= 0) return `${i + 1} box  a ≤ 0 (μk > tanθ), stops`; }
+    else { const k = KINDS[o.kind].k; const slip = tn * k / (1 + k) > MU_R; a = slip ? G * (sn - MUK_R * cs) : G * sn / (1 + k); how = slip ? 'slides (μs too small to roll)' : `g sinθ/${(1 + k).toFixed(3)}`; if (a <= 0) return `${i + 1} ${KINDS[o.kind].name}  stays`; }
+    const tT = Math.sqrt(2 * D / a);
+    return `${i + 1} ${KINDS[o.kind].name.padEnd(11)} a=${a.toFixed(3)} ${how}\n   t theory ${tT.toFixed(3)} s · sim ${go ? (o.done ? o.tFin.toFixed(3) + ' s' : '…') : '(tap plank)'}`;
+  });
+  W.check(`θ = ${P.th.toFixed(1)}°, critical atan μs = ${cDeg.toFixed(2)}°, distance ${D.toFixed(2)} m\n${rows.join('\n')}${P.mk > P.ms ? '\nnote: μk > μs is unphysical' : ''}`);
+});
+</script></body></html>

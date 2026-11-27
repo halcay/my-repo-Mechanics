@@ -1,0 +1,249 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="tr" type="range" min="0" max="40" step=".1" value="0"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, TW = 1.6, TD = .9, TY = .75, D2R = Math.PI / 180;
+const W = world({
+  title: 'Toppling', line: 'tap the shelf to pick a thing · tap the table to set it down, on top of a book to stack · drag to slide · tap a thing to lift it off · tilt with the slider',
+  eq: '$$\\text{tips when the plumb line from the CoM leaves the support:}\\quad x_c+h\\tan\\theta>x_{\\text{edge}}\\iff\\tan\\theta>\\frac bh$$$$\\text{slides when}\\quad\\tan\\theta>\\mu_s\\qquad N=Mg\\cos\\theta,\\;F=Mg\\sin\\theta\\le\\mu_sN$$$$\\text{equilibrium: }\\;N\\,(x_N-x_c)=F\\,h\\;\\Rightarrow\\;x_N=x_c+h\\tan\\theta\\in[x_-,x_+]$$$$\\text{tipping about the edge: }I_P\\ddot\\phi=\\big(\\mathbf r_{PC}\\times M\\mathbf g\\big)_z$$',
+  notes: 'Quasi-static rigid-body statics in the frame of the tilted table, applied stack by stack from the bottom up: for every object the combined centre of mass of everything it carries is projected along gravity onto its base; the support is the overlap of its footprint with whatever holds it (the table top or the object below). If the projection leaves that interval the whole load rotates about the edge (rigid, I_P = Σ m(r² + k²)); if tan θ exceeds the static friction μ_s the load slides (kinetic μ = μ_s). Round things use their base radius. Objects do not collide sideways. A jolt adds a brief 3 m/s² sideways acceleration (pseudo-tilt atan(a/g cosθ)). The table tilts at most 12°/s so the fall angle is quasi-static; the check logs observed fall angles beside atan(b/h) from the geometry at that moment and from the untilted geometry.',
+  params: { rate: { v: 12, min: 2, max: 40, step: 1, label: 'tilt rate', unit: '°/s' }, jolt: { v: 3, min: .5, max: 8, step: .1, label: 'jolt', unit: 'm/s²' } },
+  plots: [{ label: 'tilt θ (°) and the next predicted limit', keys: ['tilt', 'limit'] }, { label: 'objects standing', keys: ['n'] }],
+  cam: [1.2, 2.2, 2.9], target: [0, .85, 0], integrator: null,
+  reset: () => { clearAll(); starter(); tiltT = 0; sl.value = 0; },
+});
+const { P } = W;
+
+// ---------- discoveries & score ----------
+const PAGE = 'toppling', DISC = { harmonic: 'a stack hanging past the edge', glassfirst: 'the glass tips before it slides', slide: 'something slid off', chair: 'a chair goes over', jenga: 'a tower of six blocks', steep: '30° and still standing', rattle: 'a jolt that topples' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- tilt slider ----------
+const sl = document.getElementById('tr'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+for (let a = 5; a < 40; a += 5) { const i = document.createElement('i'); i.style.left = a / 40 * 100 + '%'; ticksEl.appendChild(i); }
+const limTick = document.createElement('i'); limTick.className = 'hot'; ticksEl.appendChild(limTick);
+let tiltT = 0, tilt = 0;
+sl.oninput = () => { tiltT = +sl.value; };
+sl.onchange = () => { const r = Math.round(tiltT / 5) * 5; if (Math.abs(r - tiltT) < .6) { tiltT = r; sl.value = r; } };
+
+// ---------- room & table ----------
+W.floor.material.color.set(0x2a2018); W.grid.visible = false;
+const woodTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d'); x.fillStyle = '#8a5a3a'; x.fillRect(0, 0, 256, 256); for (let i = 0; i < 50; i++) { x.strokeStyle = `rgba(50,25,10,${rnd(.1, .3)})`; x.lineWidth = rnd(1, 3); x.beginPath(); const y = rnd(0, 256); x.moveTo(0, y); x.bezierCurveTo(90, y + rnd(-8, 8), 170, y + rnd(-8, 8), 256, y + rnd(-5, 5)); x.stroke(); } return new THREE.CanvasTexture(c); })();
+const tbl = new THREE.Group(); tbl.position.set(0, TY, 0); W.scene.add(tbl);
+const top = new THREE.Mesh(new THREE.BoxGeometry(TW, .04, TD), W.mat(0xffffff, { map: woodTex, metalness: 0, roughness: .6 })); top.position.y = -.02; top.receiveShadow = top.castShadow = true; tbl.add(top);
+const hinge = new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, TD * .8, 16), W.mat(0x555560, { metalness: .8 })); hinge.rotation.x = Math.PI / 2; hinge.position.set(0, TY - .07, 0); W.scene.add(hinge);
+const stand = new THREE.Mesh(new THREE.BoxGeometry(.3, TY - .07, .5), W.mat(0x3a2a20, { metalness: 0 })); stand.position.set(0, (TY - .07) / 2, 0); stand.castShadow = true; W.scene.add(stand);
+const handle = new THREE.Mesh(new THREE.SphereGeometry(.05, 12, 8), W.mat(0xd9c38a, { metalness: 1 })); handle.position.set(-TW / 2 - .04, 0, 0); tbl.add(handle);
+// sideboard with one of each thing
+const shelf = new THREE.Mesh(new THREE.BoxGeometry(2.2, .5, .4), W.mat(0x4a3324, { metalness: 0, roughness: .8 })); shelf.position.set(0, .25, -1.4); shelf.castShadow = true; W.scene.add(shelf);
+
+// ---------- things ----------
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: .35, roughness: .05, metalness: 0 });
+const TYPES = {
+  book: { name: 'book', w: .24, d: .17, h: .04, c: .02, m: .6, mu: .45, stack: true },
+  block: { name: 'block', w: .15, d: .05, h: .03, c: .015, m: .03, mu: .5, stack: true },
+  glass: { name: 'wine glass', w: .07, d: .07, h: .2, c: .12, m: .25, mu: .3, round: true },
+  bottle: { name: 'bottle', w: .08, d: .08, h: .3, c: .11, m: 1, mu: .35, round: true },
+  chair: { name: 'small chair', w: .2, d: .2, h: .4, c: .17, m: .5, mu: .5 },
+};
+const COVERS = [0x8a2a2a, 0x2a4a7a, 0x2f6b46, 0xc8a040, 0x5a3a6a, 0xd9d0c0];
+function build(type) {
+  const T = TYPES[type], gr = new THREE.Group(); const add = (geo, mat, y, x = 0, z = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; gr.add(m); return m; };
+  if (type === 'book') { add(new THREE.BoxGeometry(T.w, T.h, T.d), W.mat(COVERS[Math.floor(Math.random() * COVERS.length)], { metalness: 0, roughness: .7 }), T.h / 2); add(new THREE.BoxGeometry(T.w - .012, T.h - .008, T.d - .004), W.mat(0xf2efe6, { metalness: 0 }), T.h / 2, .007); }
+  else if (type === 'block') add(new THREE.BoxGeometry(T.w, T.h, T.d), W.mat(0xd9b080, { metalness: 0, roughness: .8, map: woodTex }), T.h / 2);
+  else if (type === 'glass') { const pts = [[0, 0], [.035, 0], [.035, .006], [.004, .012], [.004, .1], [.03, .12], [.04, .16], [.038, .2], [.036, .2], [.037, .16], [.028, .122], [.0, .11]].map(p => new THREE.Vector2(p[0], p[1])); add(new THREE.LatheGeometry(pts, 24), glassMat, 0); add(new THREE.CylinderGeometry(.035, .022, .035, 20), new THREE.MeshStandardMaterial({ color: 0x7a0a1a, roughness: .2 }), .135); }
+  else if (type === 'bottle') { const pts = [[0, 0], [.04, 0], [.04, .19], [.03, .23], [.013, .26], [.013, .3], [0, .3]].map(p => new THREE.Vector2(p[0], p[1])); add(new THREE.LatheGeometry(pts, 24), new THREE.MeshPhysicalMaterial({ color: 0x1f5a2a, transparent: true, opacity: .8, roughness: .1 }), 0); add(new THREE.CylinderGeometry(.041, .041, .07, 24), W.mat(0xf2efe6, { metalness: 0 }), .11); }
+  else { const wm = W.mat(0xa0683a, { metalness: 0, map: woodTex }); add(new THREE.BoxGeometry(T.w, .02, T.d), wm, .2); for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) add(new THREE.BoxGeometry(.018, .2, .018), wm, .1, x * (T.w / 2 - .01), z * (T.d / 2 - .01)); add(new THREE.BoxGeometry(.02, .2, T.d), wm, .3, -T.w / 2 + .01); }
+  return gr;
+}
+const shelfItems = Object.keys(TYPES).map((t, i) => { const m = build(t); m.position.set(-.85 + i * .42, .5, -1.4); if (t === 'chair') m.scale.setScalar(.6); m.userData.type = t; W.scene.add(m); return m; });
+let pick = 'book';
+
+let objs = [], tippers = [], fallLog = [], roundMax = 0, roundOK = true, joltA = 0, joltT = -9, firstSlide = {};
+function place(type, x, z, sup) {
+  const T = TYPES[type], o = { type, ...T, x, z, base: sup ? sup.base + sup.h : 0, sup: sup || null, state: 'stand', v: 0, mesh: build(type) };
+  o.mesh.position.set(x, o.base, z); o.mesh.traverse(m => m.userData.obj = o); tbl.add(o.mesh);
+  // markers for base stacks: CoM ball, plumb line, support shadow
+  o.mk = new THREE.Mesh(new THREE.SphereGeometry(.014, 10, 8), new THREE.MeshBasicMaterial({ color: 0xff6a4a, depthTest: false })); o.mk.renderOrder = 9; tbl.add(o.mk);
+  o.pl = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xff6a4a, transparent: true, opacity: .7, depthTest: false })); o.pl.renderOrder = 9; tbl.add(o.pl);
+  o.sh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x3aa860, transparent: true, opacity: .35, depthWrite: false })); o.sh.rotation.x = -Math.PI / 2; tbl.add(o.sh);
+  objs.push(o); blip(500 + rnd(-50, 50), .06, .04, 'triangle'); return o;
+}
+const kids = o => objs.filter(q => q.sup === o && q.state === 'stand');
+const load = o => { const L = [o]; for (let i = 0; i < L.length; i++) L.push(...kids(L[i])); return L; };
+function removeObj(o) { tbl.remove(o.mesh); o.mesh.parent?.remove(o.mesh); [o.mk, o.pl, o.sh].forEach(m => tbl.remove(m)); objs = objs.filter(q => q !== o); }
+function clearAll() { [...objs].forEach(removeObj); tippers = []; fallLog = []; roundMax = 0; roundOK = true; }
+function starter() { const b1 = place('book', -.35, 0), b2 = place('book', -.32, .01, b1); place('book', -.3, -.01, b2); place('glass', .2, .2); place('bottle', .25, -.2); }
+function supporterAt(x, z, except) { let best = null; for (const o of objs) if (o.state === 'stand' && o.stack && o !== except && Math.abs(x - o.x) < o.w / 2 && Math.abs(z - o.z) < o.d / 2 && (!best || o.base > best.base)) best = o; return best; }
+
+// ---------- pointer ----------
+let drag = null;
+W.drag(() => objs.filter(o => o.state === 'stand').map(o => o.mesh), {
+  plane: h => { const n = new THREE.Vector3(0, 1, 0).applyQuaternion(tbl.quaternion); return new THREE.Plane().setFromNormalAndCoplanarPoint(n, h.point); },
+  start: (h, e) => { const o = h.object.userData.obj; drag = { o, p0: tbl.worldToLocal(h.point.clone()), x0: o.x, z0: o.z, moved: 0, sx: e.clientX, sy: e.clientY }; },
+  move: (p, h, e) => { if (!drag || drag.o.state !== 'stand') return; drag.moved = Math.max(drag.moved, Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy)); if (drag.moved < 6) return;
+    const l = tbl.worldToLocal(p.clone()), o = drag.o, nx = drag.x0 + l.x - drag.p0.x, nz = Math.max(-TD / 2 + o.d / 2, Math.min(TD / 2 - o.d / 2, drag.z0 + l.z - drag.p0.z)), dx = nx - o.x, dz = nz - o.z;
+    for (const q of load(o)) { q.x += dx; q.z += dz; } o.v = 0; },
+  end: () => { const d = drag; drag = null; if (!d) return; if (d.moved < 6) { const o = d.o; if (kids(o).length) W.toast('lift the top one first'); else { removeObj(o); blip(700, .05); } } },
+});
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = drag ? null : [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  const hs = W.pick(e, shelfItems); if (hs) { let o = hs.object; while (!o.userData.type) o = o.parent; choose(o.userData.type); return; }
+  if (W.pick(e, [handle])) { jolt(); return; }
+  const ht = W.pick(e, [top]); if (ht) { const l = tbl.worldToLocal(ht.point.clone()); putDown(l.x, l.z); }
+});
+function choose(t) { pick = t; shelfItems.forEach(m => m.position.y = m.userData.type === t ? .56 : .5); W.toast(TYPES[t].name); }
+function putDown(x, z) {
+  if (objs.filter(o => o.state === 'stand').length >= 30) { W.toast('the table is full'); return; }
+  const T = TYPES[pick], sup = supporterAt(x, z);
+  place(pick, x, Math.max(-TD / 2 + T.d / 2, Math.min(TD / 2 - T.d / 2, z)), sup);
+  if (sup && pick === 'block' && load(objs.find(o => o.type === 'block' && !o.sup) || sup).filter(q => q.type === 'block').length >= 6) found('jenga');
+}
+function jolt() { joltT = W.t; joltA = P.jolt; blip(120, .15, .08, 'square'); W.toast('jolt'); }
+W.addBtn('bank', 'bank the tilt score (Enter)', () => bank());
+W.addBtn('sweep', 'clear fallen things (C)', () => objs.filter(o => o.state !== 'stand' && o.state !== 'tip').forEach(removeObj));
+// keyboard
+let tiltKey = 0, cx0 = 0, cz0 = 0;
+W.key('ArrowUp', 'tilt more', on => { tiltKey = on ? 1 : 0; }, true);
+W.key('ArrowDown', 'tilt less', on => { tiltKey = on ? -1 : 0; }, true);
+W.key('Space', 'jolt the table', jolt);
+W.key('Enter', 'bank the tilt score', () => bank());
+W.key('c', 'clear fallen things', () => objs.filter(o => o.state !== 'stand' && o.state !== 'tip').forEach(removeObj));
+Object.keys(TYPES).forEach((t, i) => W.key(String(i + 1), TYPES[t].name, () => choose(t)));
+W.key('p', 'put the chosen thing down (a cursor walks the table)', () => { putDown(cx0, cz0); cx0 += .17; if (cx0 > TW / 2 - .1) { cx0 = -TW / 2 + .1; cz0 = cz0 > .2 ? -.25 : cz0 + .25; } });
+W.key('o', 'add a book on the right-most stack, a little further out', () => { const tops = objs.filter(o => o.state === 'stand' && o.stack && !kids(o).length); const t = tops.sort((a, b) => (b.x + b.w / 2) - (a.x + a.w / 2))[0]; if (!t) return; pick = 'book'; place('book', t.x + t.w * .12, t.z, t); });
+W.key(['ArrowRight'], 'push the right-most thing toward the edge', () => { const b = objs.filter(o => o.state === 'stand' && !o.sup).sort((a, c) => c.x - a.x)[0]; if (b) for (const q of load(b)) q.x += .01; });
+W.key(['ArrowLeft'], 'pull it back', () => { const b = objs.filter(o => o.state === 'stand' && !o.sup).sort((a, c) => c.x - a.x)[0]; if (b) for (const q of load(b)) q.x -= .01; });
+function bank() {
+  const n = objs.filter(o => o.state === 'stand').length;
+  if (n < 3) { W.toast('need three things standing'); return; }
+  if (!roundOK) { W.toast('something fell this round — tilt back to 0° to start again'); return; }
+  const pts = Math.round(roundMax); if (pts > 0) win(pts, `held ${roundMax.toFixed(1)}° with ${n} things`); roundMax = 0; tiltT = 0; sl.value = 0;
+}
+
+// ---------- statics, sliding, tipping ----------
+function stackInfo(o, tanE) {
+  const L = load(o); let M = 0, cx = 0, cy = 0, cz = 0; for (const q of L) { M += q.m; cx += q.m * q.x; cy += q.m * (q.base + q.c); cz += q.m * q.z; } cx /= M; cy /= M; cz /= M;
+  let lo = o.x - o.w / 2, hi = o.x + o.w / 2; if (o.sup) { lo = Math.max(lo, o.sup.x - o.sup.w / 2); hi = Math.min(hi, o.sup.x + o.sup.w / 2); } else { lo = Math.max(lo, -TW / 2); hi = Math.min(hi, TW / 2); }
+  const hgt = cy - o.base, xp = cx + hgt * tanE; return { L, M, cx, cy, cz, lo, hi, hgt, xp };
+}
+function startTip(o, I, dir) {
+  const edge = I.hi < I.lo ? (o.sup ? (dir > 0 ? o.sup.x + o.sup.w / 2 : o.sup.x - o.sup.w / 2) : dir * TW / 2) : dir > 0 ? I.hi : I.lo;
+  const grp = new THREE.Group(); grp.position.set(edge, o.base, I.cz); tbl.add(grp);
+  let Ip = 0; for (const q of I.L) { q.state = 'tip'; grp.attach(q.mesh); const rx = q.x - edge, ry = q.base + q.c - o.base; Ip += q.m * (rx * rx + ry * ry + (q.w * q.w + q.h * q.h) / 12); [q.mk, q.pl, q.sh].forEach(m => m.visible = false); }
+  const pred = Math.atan(Math.abs(edge - I.cx) / I.hgt) / D2R;
+  fallLog.unshift(`${TYPES[o.type].name}${I.L.length > 1 ? ' +' + (I.L.length - 1) : ''} tipped at θ=${tilt.toFixed(1)}°${W.t - joltT < .5 ? ' (jolt)' : ''}, atan(b/h)=${(Math.sign((edge - I.cx) * dir) * pred).toFixed(1)}° now${o.base0 !== undefined ? '' : ''}`); fallLog.length = Math.min(fallLog.length, 6);
+  if (o.type === 'glass' && !o.sup && Math.abs(o.v) < 1e-3) found('glassfirst');
+  if (I.L.some(q => q.type === 'chair')) found('chair');
+  if (W.t - joltT < .6) found('rattle');
+  roundOK = false; blip(260, .3, .06, 'triangle');
+  tippers.push({ grp, L: I.L, M: I.M, Ip, r0: [I.cx - edge, I.cy - o.base], phi: 0, w: -dir * .3 });
+}
+const tmpV = new THREE.Vector3();
+function physics(dt) {
+  const th = tilt * D2R, push = W.t - joltT < .3 ? joltA : 0, gx = g * Math.sin(th) + push, gy = g * Math.cos(th), tanE = gx / gy;
+  const stand = objs.filter(o => o.state === 'stand').sort((a, b) => a.base - b.base);
+  for (const o of stand) {
+    if (o.state !== 'stand') continue;
+    const I = stackInfo(o, tanE);
+    if (I.hi < I.lo || I.xp > I.hi || I.xp < I.lo) { startTip(o, I, I.hi < I.lo ? Math.sign(I.cx - (o.sup ? o.sup.x : 0)) || 1 : I.xp > I.hi ? 1 : -1); continue; }
+    // friction: static unless tan θ_eff exceeds μ_s; then slide with kinetic μ
+    if (Math.abs(tanE) > o.mu || Math.abs(o.v) > 1e-4) { const a = gx - Math.sign(o.v || gx) * o.mu * gy; o.v += a * dt; if (Math.abs(tanE) <= o.mu && Math.sign(o.v) !== Math.sign(o.v - a * dt)) o.v = 0; for (const q of I.L) q.x += o.v * dt; if (!firstSlide[o.type] && Math.abs(o.v) > .02) firstSlide[o.type] = tilt; }
+  }
+  // tipping groups
+  for (const t of tippers) {
+    const c = Math.cos(t.phi), s = Math.sin(t.phi), rx = t.r0[0] * c - t.r0[1] * s, ry = t.r0[0] * s + t.r0[1] * c;
+    const tau = t.M * (rx * -gy - ry * gx); t.w += tau / t.Ip * dt; t.phi += t.w * dt; t.grp.rotation.z = t.phi;
+    if (Math.abs(t.phi) > 1.4) { t.done = true; for (const q of t.L) { W.scene.attach(q.mesh); q.state = 'fall'; q.vel = new THREE.Vector3(Math.sign(-t.phi) * .8, 0, 0).applyQuaternion(tbl.quaternion); q.spin = rnd(-6, 6); } tbl.remove(t.grp); }
+  }
+  tippers = tippers.filter(t => !t.done);
+  // falling: drop to the floor or onto the table top
+  for (const q of objs) if (q.state === 'fall') {
+    q.vel.y -= g * dt; q.mesh.position.addScaledVector(q.vel, dt); q.mesh.rotation.x += q.spin * dt * .3; q.mesh.rotation.z += q.spin * dt;
+    const l = tbl.worldToLocal(tmpV.copy(q.mesh.position));
+    if (Math.abs(l.x) < TW / 2 && Math.abs(l.z) < TD / 2 && l.y < .03 && l.y > -.2) { q.state = 'down'; tbl.attach(q.mesh); q.mesh.position.y = Math.max(q.mesh.position.y, .02); blip(180, .12, .06, 'square'); }
+    else if (q.mesh.position.y < .04) { q.mesh.position.y = .04; q.state = 'floor'; blip(90 + rnd(0, 40), .2, .08, 'square'); if (q.type === 'glass') blip(2400, .3, .03); if (firstSlide[q.type] !== undefined && Math.abs(q.v) > .02) found('slide'); }
+  }
+  return { tanE, gx, gy };
+}
+
+// ---------- idle ----------
+const idleTilt = new Drift(0, 26, 8, 22); let idleT = 0;
+
+// ---------- loop ----------
+starter(); choose('book');
+let holdOver = 0, overWon = false;
+W.run(dt => {
+  W.controls.autoRotate = W.idle; W.controls.autoRotateSpeed = .25;
+  if (W.idle) { idleTilt.update(dt); tiltT = idleTilt.v; sl.value = tiltT; if ((idleT += dt) > 45 || objs.filter(o => o.state === 'stand').length < 2) { idleT = 0; clearAll(); starter(); const t = Object.keys(TYPES); for (let i = 0; i < 3; i++) { pick = t[Math.floor(Math.random() * t.length)]; putDown(rnd(-.6, .6), rnd(-.3, .3)); } } }
+  if (tiltKey) { tiltT = Math.max(0, Math.min(40, tiltT + tiltKey * dt * 6)); sl.value = tiltT; }
+  const mx = P.rate * dt; tilt += Math.max(-mx, Math.min(mx, tiltT - tilt));
+  tbl.rotation.z = -tilt * D2R;
+  const sub = Math.max(1, Math.ceil(dt / .004)); let G;
+  for (let i = 0; i < sub; i++) { G = physics(dt / sub); W.t += dt / sub; }
+  const standing = objs.filter(o => o.state === 'stand');
+  // markers + predicted limits
+  let limit = 99, worst = '';
+  for (const o of standing) {
+    const base = !o.sup; [o.mk, o.pl, o.sh].forEach(m => m.visible = base);
+    o.mesh.position.set(o.x, o.base, o.z);
+    if (!base) continue;
+    const I = stackInfo(o, G.tanE), margin = Math.min(I.hi - I.xp, I.xp - I.lo) / Math.max(1e-3, (I.hi - I.lo) / 2);
+    o.mk.position.set(I.cx, I.cy, I.cz); o.pl.geometry.setFromPoints([new THREE.Vector3(I.cx, I.cy, I.cz), new THREE.Vector3(I.xp, .002, I.cz)]);
+    o.sh.position.set((I.lo + I.hi) / 2, .002, o.z); o.sh.scale.set(Math.max(.005, I.hi - I.lo), o.d, 1); o.sh.material.color.setHSL(.33 * Math.max(0, Math.min(1, margin)), .7, .45);
+    const tipA = Math.atan((I.hi - I.cx) / I.hgt) / D2R, slA = Math.atan(o.mu) / D2R, lim = Math.min(tipA, slA);
+    if (lim < limit) { limit = lim; worst = `${TYPES[o.type].name}${I.L.length > 1 ? ' stack' : ''}: tips at ${tipA.toFixed(1)}° (b=${((I.hi - I.cx) * 100).toFixed(1)} cm, h=${(I.hgt * 100).toFixed(1)} cm), slides at ${slA.toFixed(1)}°`; }
+  }
+  limTick.style.display = limit < 40 ? '' : 'none'; limTick.style.left = Math.min(40, limit) / 40 * 100 + '%';
+  // game
+  const n = standing.length;
+  if (tilt < .3 && !tippers.length) roundOK = true;
+  if (roundOK && n >= 3) roundMax = Math.max(roundMax, tilt);
+  if (n >= 1 && tilt >= 30) found('steep');
+  let over = 0; for (const o of standing) over = Math.max(over, o.x + o.w / 2 - TW / 2);
+  const overB = over / TYPES.book.w;
+  if (tilt < 1 && overB > .5) { holdOver += dt; if (holdOver > 2 && overB > 1) found('harmonic'); } else holdOver = 0;
+  if (holdOver > 2 && overB >= 1 && !overWon) { overWon = true; win(Math.round(25 * overB), `overhang ${overB.toFixed(2)} book lengths`); }
+  if (overB < .2) overWon = false;
+  goal(`tilt with ≥3 standing, then bank (Enter): ${roundOK ? roundMax.toFixed(1) + '°' : 'bust'}<br>or hang books past the right edge: ${Math.max(0, overB).toFixed(2)} / 1 book`);
+  tl.textContent = `tilt ${tilt.toFixed(1)}° · ${n} standing · next limit ${limit < 99 ? limit.toFixed(1) + '°' : '—'}${W.t - joltT < .3 ? ' · jolt' : ''}`;
+  W.record({ t: W.t, tilt, limit: Math.min(45, limit), n });
+  const b0 = standing.filter(o => !o.sup).map(o => { const I = stackInfo(o, 0); return { o, I }; });
+  const eq = b0.length ? (() => { const { o, I } = b0[0], J = stackInfo(o, G.tanE), N = J.M * G.gy, F = J.M * G.gx; return `equilibrium of the ${TYPES[o.type].name}: N = ${N.toFixed(2)} N acts at x_N − x_c = ${((J.xp - J.cx) * 100).toFixed(2)} cm\n  N(x_N − x_c) = ${(N * (J.xp - J.cx)).toFixed(4)} N·m,  F·h = ${(F * J.hgt).toFixed(4)} N·m ✓  F/N = ${(F / N).toFixed(3)} ${F / N <= o.mu ? '≤' : '>'} μ_s = ${o.mu}`; })() : '';
+  W.check(`tilt θ = ${tilt.toFixed(2)}°${W.t - joltT < .3 ? ` + jolt ${joltA} m/s²` : ''}, tan θ_eff = ${G.tanE.toFixed(4)}
+standing ${n}, tipping ${tippers.length}, fallen ${objs.filter(o => o.state === 'floor' || o.state === 'down').length}
+weakest: ${worst || '—'}
+${eq}
+${fallLog.length ? 'falls (observed vs quasi-static atan(b/h)):\n  ' + fallLog.join('\n  ') : 'no falls yet'}
+overhang past the edge: ${(over * 100).toFixed(1)} cm = ${overB.toFixed(3)} book lengths (harmonic stack of n books: Σ 1/(2k))`);
+});
+</script></body></html>

@@ -1,0 +1,225 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="vr" type="range" min="0" max="1000" value="769"><span id="vl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
+
+const g = 9.81, S = 10, D2R = Math.PI / 180;   // 1 scene unit = 10 cm
+const W = world({
+  title: "Euler's Disk", line: 'tap or flick the disk to spin it · tap the shelf for a coin, a lid or a plate · tap the floor to change the surface · ring the bell at the final second',
+  eq: '$$\\Omega^2=\\frac{4g}{a\\sin\\alpha},\\qquad \\dot\\psi=-\\Omega\\cos\\alpha,\\qquad |\\boldsymbol\\omega|=\\Omega\\sin\\alpha$$$$E=\\tfrac12 I_1\\omega^2+Mga\\sin\\alpha=\\tfrac32Mga\\sin\\alpha\\quad(I_1=\\tfrac14Ma^2)$$$$\\text{air layer (Moffatt 2000): }\\dot\\alpha=-\\frac{k}{\\alpha^2}\\;\\Rightarrow\\;\\alpha^3=3k\\,(t_0-t),\\;\\Omega\\propto(t_0-t)^{-1/6}$$$$\\text{rolling friction: }\\dot\\alpha=-\\frac{k_r}{\\sqrt\\alpha}\\;\\Rightarrow\\;\\alpha^{3/2}=\\tfrac32k_r\\,(t_0-t)$$',
+  notes: 'Reduced (adiabatic) model: the disk is assumed to roll without slipping in steady motion with its centre at rest, so at every instant the contact point circles at Ω(α) given by the exact thin-disk steady-state relation above (derived from dL/dt = r × Mg with ω along the line centre→contact), and the logo turns only at Ω(1 − cos α) in space. Energy is lost slowly: either through the viscous air layer under the rim (Moffatt’s model, energy loss ∝ Ω²/α) or by rolling resistance (loss ∝ contact speed); choose with the "air / roll" button. Both reach α = 0 in finite time t₀ while Ω → ∞ — the finite-time singularity; real disks stop a few ms earlier (rim slip, lift-off). The run ends at α = 0.25°. k is scaled per object and surface (felt is very lossy). The state y = (α, φ, ψ) is integrated with an adaptive step h = min(dt, 0.05 α/|α̇|); verlet makes no sense for this first-order system and is replaced by rk4.',
+  params: { k: { v: 6e-5, min: 1e-5, max: 5e-4, step: 1e-6, label: 'air k', unit: 'rad³/s' }, kr: { v: 1.2e-3, min: 2e-4, max: 6e-3, step: 1e-5, label: 'roll k_r', unit: 'rad^½/s' }, a0: { v: 14, min: 4, max: 30, step: .5, label: 'tap launch α₀', unit: '°' } },
+  plots: [{ label: 'tilt α (°)', keys: ['alpha'] }, { label: 'precession Ω measured / steady theory (rad/s)', keys: ['Om', 'OmTh'] }, { label: 'α³ (air) or α^{3/2} (roll): a straight line to zero', keys: ['lin'] }],
+  cam: [0, 1.5, 2.6], target: [0, .15, 0], integrator: 'rk4', dt: .004,
+  reset: () => launch(P.a0 * D2R),
+});
+const { P } = W;
+W.controls.minDistance = .4;
+
+// ---------- discoveries & score (shared localStorage, merged per page) ----------
+const PAGE = 'eulerdisk', DISC = { still: 'the face hardly turns', scream: 'a scream above 300 rad/s', felt: 'felt swallows the spin', plate: 'a dinner plate keeps going', perfect: 'the bell on the last tenth', marathon: 'two minutes of spinning', hop: 'a final hop' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const myScore = () => { const o = loadJ('mech-score')[PAGE]; return o && typeof o === 'object' ? o : { best: +o || 0 }; };
+let score = 0, bestV = +myScore().best || 0, longest = +myScore().longest || 0, goalH = '';
+function saveScore() { const b = loadJ('mech-score'), o = myScore(); bestV = Math.max(bestV, +o.best || 0, score); longest = Math.max(longest, +o.longest || 0); b[PAGE] = { ...o, best: bestV, longest: +longest.toFixed(2) }; saveJ('mech-score', b); goalH = ''; }
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV} · longest ${longest.toFixed(1)} s</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; saveScore(); goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false, whirr = null;
+const snd = W.addBtn('♪', 'hear the whirr', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+function whirrTo(f, v) {
+  if (!actx) return;
+  if (!whirr) { const o = actx.createOscillator(), fl = actx.createBiquadFilter(), gg = actx.createGain(); o.type = 'sawtooth'; fl.type = 'bandpass'; fl.Q.value = 1.2; gg.gain.value = 0; o.connect(fl).connect(gg).connect(actx.destination); o.start(); whirr = { o, fl, gg }; }
+  whirr.o.frequency.setTargetAtTime(f, actx.currentTime, .04); whirr.fl.frequency.setTargetAtTime(f * 2, actx.currentTime, .04); whirr.gg.gain.setTargetAtTime(soundOn ? v : 0, actx.currentTime, .06);
+}
+
+// ---------- time slider (slow motion) ----------
+const sl = document.getElementById('vr'), vl = document.getElementById('vl'), ticksEl = document.getElementById('ticks');
+const toS = v => .1 * 20 ** (v / 1000), toV = s => 1000 * Math.log(s / .1) / Math.log(20);
+const SNAP = [.25, .5, 1, 2], snapEls = SNAP.map(s => { const i = document.createElement('i'); i.style.left = toV(s) / 10 + '%'; ticksEl.appendChild(i); return i; });
+let speed = toS(+sl.value);
+sl.oninput = () => { speed = toS(+sl.value); };
+sl.onchange = () => { for (const s of SNAP) if (Math.abs(Math.log(speed / s)) < .1) { speed = s; sl.value = toV(s); } };
+
+// ---------- objects & surfaces ----------
+const face = (draw) => { const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d'); draw(x); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
+const OBJ = {
+  disk: { name: 'chrome disk', a: .0375, th: .013, M: .45, kf: 1, side: 0xd8dbe6, metal: 1, rough: .1,
+    tex: face(x => { const gr = x.createRadialGradient(128, 128, 10, 128, 128, 128); gr.addColorStop(0, '#f4f6ff'); gr.addColorStop(1, '#9aa0b4'); x.fillStyle = gr; x.fillRect(0, 0, 256, 256); x.strokeStyle = '#5a6078'; x.lineWidth = 6; x.beginPath(); x.arc(128, 128, 110, 0, 7); x.stroke(); x.fillStyle = '#3a3f55'; x.font = 'bold 120px serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('e', 128, 120); }) },
+  coin: { name: 'coin', a: .0125, th: .0022, M: .0075, kf: 3, side: 0xc9993c, metal: 1, rough: .25,
+    tex: face(x => { x.fillStyle = '#d9a845'; x.fillRect(0, 0, 256, 256); x.strokeStyle = '#8a6420'; x.lineWidth = 10; x.beginPath(); x.arc(128, 128, 112, 0, 7); x.stroke(); x.fillStyle = '#8a6420'; x.font = 'bold 110px serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('1', 128, 132); }) },
+  lid: { name: 'jar lid', a: .041, th: .011, M: .02, kf: 2, side: 0xc8442f, metal: .6, rough: .35,
+    tex: face(x => { x.fillStyle = '#c8442f'; x.fillRect(0, 0, 256, 256); x.fillStyle = '#f2e6cf'; for (let i = 0; i < 8; i++) { x.beginPath(); x.arc(128 + 70 * Math.cos(i * .785), 128 + 70 * Math.sin(i * .785), 14, 0, 7); x.fill(); } x.font = '34px sans-serif'; x.textAlign = 'center'; x.fillText('JAM', 128, 140); }) },
+  plate: { name: 'dinner plate', a: .12, th: .016, M: .5, kf: 1.3, side: 0xf2f0ea, metal: 0, rough: .3,
+    tex: face(x => { x.fillStyle = '#f6f4ee'; x.fillRect(0, 0, 256, 256); x.strokeStyle = '#2d58a8'; x.lineWidth = 8; x.beginPath(); x.arc(128, 128, 118, 0, 7); x.stroke(); x.lineWidth = 3; x.beginPath(); x.arc(128, 128, 92, 0, 7); x.stroke(); x.fillStyle = '#2d58a8'; x.beginPath(); x.ellipse(128, 128, 30, 12, .6, 0, 7); x.fill(); }) },
+};
+const SURF = [['mirror', 1], ['wooden table', 2.5], ['felt', 25]];
+let objId = 'disk', O = OBJ.disk, surfI = 0, model = 'air';
+W.grid.visible = false;
+const mirror = new Reflector(new THREE.CircleGeometry(3, 64), { textureWidth: 512, textureHeight: 512, color: 0x9a9aa8, clipBias: .003 });
+mirror.rotation.x = -Math.PI / 2; mirror.position.y = .001; W.scene.add(mirror);
+const rim = new THREE.Mesh(new THREE.TorusGeometry(3, .04, 8, 96), W.mat(0x8a7a5a, { metalness: .8 })); rim.rotation.x = Math.PI / 2; W.scene.add(rim);
+const woodTex = face(x => { x.fillStyle = '#7a4e2e'; x.fillRect(0, 0, 256, 256); for (let i = 0; i < 40; i++) { x.strokeStyle = `rgba(40,20,10,${rnd(.1, .35)})`; x.lineWidth = rnd(1, 4); x.beginPath(); const y = rnd(0, 256); x.moveTo(0, y); x.bezierCurveTo(80, y + rnd(-10, 10), 170, y + rnd(-10, 10), 256, y + rnd(-6, 6)); x.stroke(); } });
+const base = new THREE.Mesh(new THREE.CircleGeometry(3, 64), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .7 })); base.rotation.x = -Math.PI / 2; base.position.y = .0015; base.receiveShadow = true; W.scene.add(base);
+function setSurface(i) { surfI = i; mirror.visible = i === 0; base.visible = i !== 0; if (i === 1) { base.material.map = woodTex; base.material.color.set(0xffffff); } else { base.material.map = null; base.material.color.set(0x1f5a3a); } base.material.needsUpdate = true; }
+setSurface(0);
+const kEff = () => (model === 'air' ? P.k : P.kr) * O.kf * SURF[surfI][1];
+
+// disk mesh (rebuilt on swap)
+let disk = null;
+function buildDisk() {
+  if (disk) W.scene.remove(disk);
+  const r = O.a * S, h = O.th * S, side = W.mat(O.side, { metalness: O.metal, roughness: O.rough });
+  const top = new THREE.MeshStandardMaterial({ map: O.tex, metalness: O.metal * .7, roughness: O.rough + .1 });
+  disk = new THREE.Mesh(new THREE.CylinderGeometry(r, r * (O === OBJ.plate ? .7 : 1), h, 72), [side, top, side]); disk.castShadow = true; W.scene.add(disk);
+}
+// shelf: small copies to swap
+const shelf = new THREE.Group(); W.scene.add(shelf);
+const shelfBoard = new THREE.Mesh(new THREE.BoxGeometry(3.4, .05, .5), W.mat(0x4a3324, { metalness: 0, roughness: .8 })); shelfBoard.position.set(0, .025, -2.2); shelf.add(shelfBoard);
+const shelfItems = Object.entries(OBJ).map(([id, o], i) => {
+  const r = Math.min(o.a * S, .5), m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, Math.max(.02, o.th * S), 40), [W.mat(o.side, { metalness: o.metal, roughness: o.rough }), new THREE.MeshStandardMaterial({ map: o.tex }), W.mat(o.side)]);
+  m.position.set(-1.2 + i * .8, .05 + o.th * S / 2, -2.2); m.rotation.x = -.5; m.userData.id = id; shelf.add(m); return m;
+});
+// desk bell for the guess
+const bell = new THREE.Group(); bell.position.set(1.3, 0, .6); W.scene.add(bell);
+const bellBase = new THREE.Mesh(new THREE.CylinderGeometry(.16, .18, .04, 32), W.mat(0x2b2b33, { metalness: .4 })); bellBase.position.y = .02; bell.add(bellBase);
+const dome = new THREE.Mesh(new THREE.SphereGeometry(.14, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2), W.mat(0xe0b84a, { metalness: 1, roughness: .2 })); dome.position.y = .05; dome.castShadow = true; bell.add(dome);
+const knob = new THREE.Mesh(new THREE.SphereGeometry(.03, 12, 8), W.mat(0xe0b84a, { metalness: 1 })); knob.position.y = .21; bell.add(knob);
+const trail = W.trail(0x8fb8ff, 360);
+const glint = new THREE.PointLight(0xbfd4ff, 0, 1.2); W.scene.add(glint);
+
+// ---------- physics ----------
+let y = [0, 0, 0], st = 'rest', runT = 0, alpha0 = 0, guess = null, revPhi = 0, revFace = 0, flatT = 0, hopT = -1, hopWill = false, OmMeas = 0, lastPhi = 0, omSmooth = 0, lin0 = 1;
+const Om = a => Math.sqrt(4 * g / (O.a * Math.sin(Math.max(a, 1e-4))));
+const f = (t, s) => { const a = Math.max(s[0], 1e-5); return [model === 'air' ? -kEff() / (a * a) : -kEff() / Math.sqrt(a), Om(a), -Om(a) * Math.cos(a)]; };
+const rk = (s, h) => { const k1 = f(0, s), k2 = f(0, s.map((v, i) => v + h / 2 * k1[i])), k3 = f(0, s.map((v, i) => v + h / 2 * k2[i])), k4 = f(0, s.map((v, i) => v + h * k3[i])); return s.map((v, i) => v + h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i])); };
+const eu = (s, h) => { const d = f(0, s); return s.map((v, i) => v + h * d[i]); };
+const tPred = a => model === 'air' ? a ** 3 / (3 * kEff()) : (2 / 3) * a ** 1.5 / kEff();
+const AMIN = .25 * D2R;
+function launch(a) {
+  a = Math.max(3 * D2R, Math.min(32 * D2R, a));
+  y = [a, rnd(0, 6.283), rnd(0, 6.283)]; st = 'spin'; runT = 0; alpha0 = a; guess = null; revPhi = revFace = 0; hopT = -1; hopWill = Math.random() < .04; lastPhi = y[1]; omSmooth = Om(a);
+  lin0 = model === 'air' ? a ** 3 : a ** 1.5;
+  trail.reset(); W.clear(); blip(520, .08, .05, 'triangle');
+}
+function swap(id) { objId = id; O = OBJ[id]; buildDisk(); shelfItems.forEach(m => m.visible = m.userData.id !== id); st = 'rest'; y = [0, 0, 0]; W.toast(O.name); fitCam(); }
+function fitCam() { const d = W.camera.position.clone().sub(W.controls.target), want = Math.max(1.4, O.a * S * 7); W.controls.target.set(0, Math.max(.05, O.a * S * .3), 0); W.camera.position.copy(W.controls.target).addScaledVector(d.normalize(), want); }
+function ring() {
+  blip(1760, .9, .06); blip(2640, .6, .03); dome.position.y = .03; setTimeout(() => dome.position.y = .05, 120);
+  if (st === 'spin') { guess = runT; W.toast(`bell at ${runT.toFixed(2)} s`); } else W.toast('ring while it spins');
+}
+
+// ---------- pointer ----------
+let grab = null;
+W.drag(() => disk ? [disk] : [], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),
+  start: (h, e) => { grab = { x: e.clientX, y: e.clientY, hist: [[performance.now(), e.clientX, e.clientY]] }; },
+  move: (p, h, e) => { grab.hist.push([performance.now(), e.clientX, e.clientY]); if (grab.hist.length > 8) grab.hist.shift(); },
+  end: () => {
+    const gr = grab; grab = null; if (!gr) return; const now = performance.now(), r = gr.hist.filter(q => now - q[0] < 140), a = r[0], b = r[r.length - 1];
+    const v = r.length > 1 ? Math.hypot(b[1] - a[1], b[2] - a[2]) / Math.max(.01, (b[0] - a[0]) / 1000) : 0;
+    if (v < 150) launch(P.a0 * D2R * rnd(.9, 1.1)); else launch((6 + Math.min(24, v / 120)) * D2R);
+    W.toast(`spun at α₀ = ${(alpha0 / D2R).toFixed(1)}°`);
+  },
+});
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = grab ? null : [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  const hb = W.pick(e, [bell]); if (hb) { ring(); return; }
+  const hs = W.pick(e, shelfItems.filter(m => m.visible)); if (hs) { swap(hs.object.userData.id); return; }
+  const hf = W.pick(e, [mirror, base]); if (hf) { setSurface((surfI + 1) % SURF.length); W.toast(SURF[surfI][0]); }
+});
+const mb = W.addBtn('air', 'dissipation model: viscous air layer (Moffatt) / rolling friction', () => { model = model === 'air' ? 'roll' : 'air'; mb.textContent = model; W.toast(model === 'air' ? 'viscous air layer · α³ ∝ t₀ − t' : 'rolling friction · α^{3/2} ∝ t₀ − t'); st = 'rest'; });
+// keyboard
+let charging = false, power = 0;
+W.key('Space', 'spin (hold for a steeper launch)', on => { if (on) { charging = true; power = 0; } else if (charging) { charging = false; launch((5 + power * 25) * D2R); W.toast(`spun at α₀ = ${(alpha0 / D2R).toFixed(1)}°`); } }, true);
+W.key('b', 'ring the bell (guess the last second)', ring);
+['1', '2', '3', '4'].forEach((k, i) => W.key(k, Object.values(OBJ)[i].name, () => swap(Object.keys(OBJ)[i])));
+W.key('f', 'change the surface', () => { setSurface((surfI + 1) % SURF.length); W.toast(SURF[surfI][0]); });
+
+// ---------- loop ----------
+const idleA = new Drift(8, 24, 10, 30); let idleWait = 3;
+buildDisk(); swap('disk'); launch(P.a0 * D2R);
+const qA = new THREE.Quaternion(), qB = new THREE.Quaternion(), qC = new THREE.Quaternion(), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1), cp = new THREE.Vector3();
+let chI = 0;
+const CHX = () => [`spin the disk longer than ${Math.max(20, Math.round(longest * .8))} s`, 'ring the bell within 0.5 s of the end', 'make the plate spin 20 s', 'spin a coin on felt — then beat 3 s'][chI];
+W.run(dt => {
+  W.controls.autoRotate = W.idle; W.controls.autoRotateSpeed = .35;
+  if (W.idle) { idleA.update(dt); if (st !== 'spin' && (idleWait -= dt) < 0) { idleWait = rnd(2, 5); if (Math.random() < .25) swap(Object.keys(OBJ)[Math.floor(Math.random() * 4)]); if (Math.random() < .15) setSurface(Math.floor(Math.random() * 2)); launch(idleA.v * D2R); } }
+  if (charging) power = Math.min(1, power + dt / 1.5);
+  let simT = dt * speed;
+  if (st === 'spin') {
+    const integ = W.method === 'euler' ? eu : rk;
+    while (simT > 0 && st === 'spin') {
+      const a = y[0], ad = Math.abs(f(0, y)[0]), h = Math.min(W.dt, simT, .05 * a / ad, .2 / Om(a));
+      const ph0 = y[1], ps0 = y[2]; y = integ(y, h); simT -= h; runT += h; W.t += h;
+      OmMeas = (y[1] - ph0) / h; revPhi += (y[1] - ph0) / 6.2832; revFace += (y[1] - ph0 + y[2] - ps0) / 6.2832;
+      if (y[0] <= AMIN || !(y[0] > 0)) { y[0] = AMIN; st = 'flat'; flatT = 0; stopped(); }
+    }
+  } else if (st === 'flat') { flatT += dt; }
+  // pose: precess φ about y, tilt to α, spin ψ about the disk axis
+  const a = st === 'flat' ? Math.max(0, AMIN * (1 - flatT / .12)) : st === 'rest' ? 0 : y[0];
+  qA.setFromAxisAngle(Y, y[1]); qB.setFromAxisAngle(Z, a); qC.setFromAxisAngle(Y, y[2]);
+  disk.quaternion.copy(qA).multiply(qB).multiply(qC);
+  let hy = (O.a * Math.sin(a) + O.th / 2 * Math.cos(a)) * S;
+  if (hopT >= 0) { hopT += dt; hy += Math.max(0, Math.sin(hopT * 18)) * .04 * Math.exp(-hopT * 4); }
+  disk.position.set(0, hy, 0);
+  cp.set(-O.a * Math.cos(a) * S, .004, 0).applyQuaternion(qA);
+  if (st === 'spin') { trail.push(cp); glint.position.copy(cp); glint.intensity = Math.min(3, OmMeas / 60); } else glint.intensity *= .9;
+  // sound: the whirr follows the contact frequency Ω/2π
+  if (actx) whirrTo(30 + (st === 'spin' ? OmMeas / 6.283 * 5 : 0), st === 'spin' ? Math.min(.07, .015 + OmMeas / 6000) : 0);
+  if (st === 'spin' && OmMeas > 300) found('scream');
+  if (st === 'spin' && revPhi > 100 && Math.abs(revFace) < 1) found('still');
+  snapEls.forEach((el, i) => el.classList.toggle('hot', Math.abs(speed - SNAP[i]) < .01));
+  const lin = model === 'air' ? y[0] ** 3 : y[0] ** 1.5;
+  vl.textContent = `×${speed.toFixed(2)} · ${O.name} on ${SURF[surfI][0]} · ${st === 'spin' ? `${runT.toFixed(1)} s · α ${(y[0] / D2R).toFixed(2)}° · ${(OmMeas / 6.283).toFixed(1)} Hz` : st === 'flat' ? `stopped at ${runT.toFixed(2)} s` : 'tap the disk'}${charging ? ' · ' + Math.round(5 + power * 25) + '°' : ''}`;
+  goal(CHX());
+  if (st === 'spin') W.record({ t: runT, alpha: y[0] / D2R, Om: OmMeas, OmTh: Om(y[0]), lin: lin / lin0, E: 1.5 * O.M * g * O.a * Math.sin(y[0]) });
+  const tp = tPred(alpha0), sa = Math.sin(y[0]);
+  W.check(`${O.name}: a = ${(O.a * 100).toFixed(2)} cm, M = ${(O.M * 1000).toFixed(1)} g, on ${SURF[surfI][0]}
+model: ${model === 'air' ? 'viscous air layer (Moffatt), k' : 'rolling friction, k_r'} = ${kEff().toExponential(2)}
+integrator ${W.method === 'verlet' ? 'rk4 (verlet n/a)' : W.method}, h ≤ ${W.dt} s (adaptive)
+α₀ = ${(alpha0 / D2R).toFixed(2)}°   α = ${(y[0] / D2R).toFixed(3)}°   t = ${runT.toFixed(3)} s
+Ω from Δφ/h (last step) = ${OmMeas.toFixed(2)} rad/s,  √(4g/(a sin α)) = ${Om(y[0]).toFixed(2)}
+  Ω²·a·sinα/(4g) = ${(OmMeas * OmMeas * O.a * sa / (4 * g)).toFixed(4)} (1 = steady rolling; imposed by the model, so this checks the bookkeeping)
+E = 3/2·Mga sinα = ${(1.5 * O.M * g * O.a * sa * 1e3).toFixed(3)} mJ (of ${(1.5 * O.M * g * O.a * Math.sin(alpha0) * 1e3).toFixed(3)})
+finite-time t₀ predicted ${tp.toFixed(2)} s (to α = 0), to 0.25°: ${(tp - tPred(AMIN)).toFixed(2)} s${st === 'flat' ? `\nobserved stop ${runT.toFixed(2)} s  error ${((runT - (tp - tPred(AMIN))) / (tp - tPred(AMIN)) * 100).toFixed(3)} %` : ''}
+${model === 'air' ? 'α³' : 'α^{3/2}'} / initial = ${(lin / lin0).toFixed(4)}  vs 1 − t/t₀ = ${(1 - runT / tp).toFixed(4)}
+face turned ${revFace.toFixed(2)} rev while the contact went round ${revPhi.toFixed(1)} rev`);
+});
+function stopped() {
+  blip(140, .25, .09, 'square'); blip(90, .4, .06, 'triangle');
+  if (hopWill) { hopT = 0; found('hop'); W.toast('it hopped as it died'); }
+  const T = runT; let msg = `${O.name} spun ${T.toFixed(2)} s`;
+  if (T > longest) { longest = T; saveScore(); msg += ' · new longest'; }
+  if (SURF[surfI][0] === 'felt' && T < 5) found('felt');
+  if (objId === 'plate' && T > 20) found('plate');
+  if (T > 120) found('marathon');
+  if (guess !== null) { const e = Math.abs(T - guess); msg += ` · bell ${e.toFixed(2)} s early`; if (e < .1) found('perfect'); const pts = Math.max(0, Math.round(20 - 40 * e)); if (pts) win(pts, `bell ${e.toFixed(2)} s before the end`); if (chI === 1 && e < .5) { chI = 2; } }
+  if (chI === 0 && T > Math.max(20, longest * .8 - 1e-9) && objId === 'disk') { win(10, 'a long spin'); chI = 1; }
+  else if (chI === 2 && objId === 'plate' && T > 20) { win(15, 'plate kept going'); chI = 3; }
+  else if (chI === 3 && objId === 'coin' && SURF[surfI][0] === 'felt' && T > 3) { win(20, 'a coin on felt'); chI = 0; }
+  W.toast(msg);
+}
+</script></body></html>

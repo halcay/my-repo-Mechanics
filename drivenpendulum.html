@@ -1,0 +1,180 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="ar" type="range" min="0" max="1000" value="400"><span id="al">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Driven Pendulum', line: 'slide the drive from calm to chaos · tap the pivot to kick · drag the bob · watch the strobe dots settle or scatter',
+  eq: '$$\\ddot\\theta+\\gamma\\dot\\theta+\\omega_0^2\\sin\\theta=A\\cos\\Omega t$$$$\\text{linear limit: }\\theta(t)\\to\\Theta\\cos(\\Omega t-\\delta),\\quad \\Theta=\\frac{A}{\\sqrt{(\\omega_0^2-\\Omega^2)^2+\\gamma^2\\Omega^2}}$$$$\\text{strobe (Poincaré) map: }(\\theta,\\dot\\theta)\\big|_{\\,\\Omega t=\\phi_s+2\\pi n}$$',
+  notes: 'Dimensionless pendulum (ω₀ = 1 sets the time unit; A in units of ω₀²). With the classic γ = 0.5, Ω = 2/3 (Baker & Gollub) the attractor goes period-1 → period-2 (A ≈ 1.07) → period-4 → chaos (A ≈ 1.15), with periodic windows and running (rotating) solutions near A ≈ 1.35–1.5. The 3D box on the right is phase space: θ across, θ̇ up, drive phase in depth (one full drive period). The strobe dots sit on the plane φ = φₛ. Period is detected from the last 28 strobe points (tolerance 4·10⁻³); "chaos" is only called when no period ≤ 8 is found and the 10⁻⁹ twin has separated beyond 10⁻⁴ (kicks are applied to both). A twin starts 10⁻⁹ away; a "stranger" starts somewhere random so coexisting attractors can show up. The check runs the same integrator at A = 0.05 for 80 drive periods and compares with Θ above, then reports the live amplitude versus the linear formula.',
+  params: { g: { v: .5, min: .05, max: 1.5, step: .01, label: 'damping γ', unit: 'ω₀' }, W: { v: 2 / 3, min: .3, max: 1.6, step: .001, label: 'drive Ω', unit: 'ω₀' }, ph: { v: 0, min: 0, max: 6.283, step: .01, label: 'strobe φₛ', unit: 'rad' }, sp: { v: 8, min: .5, max: 20, step: .1, label: 'speed', unit: '×' } },
+  plots: [{ label: 'θ (wrapped) and θ̇', keys: ['th', 'om'] }, { label: 'phase portrait', keys: ['th', 'om'], xy: true }],
+  cam: [1.2, 3, 9.5], target: [1.2, 2.4, 0], integrator: 'rk4', dt: .01,
+  reset: () => { y = [.2, 0]; twin = [.2 + 1e-9, 0]; pts.length = 0; tau = 0; strobeN = 0; },
+  onParam: k => { if (k !== 'sp') { pts.length = 0; settle = 0; } },
+});
+const { P } = W, TAU = Math.PI * 2, wrap = a => a - TAU * Math.floor((a + Math.PI) / TAU);
+
+// ---------- discoveries ----------
+const PAGE = 'drivenpendulum', DISC = { p2: 'period doubling', p4: 'period four', chaos: 'a strange attractor', running: 'a running solution', coexist: 'two attractors at once', window: 'a periodic window inside chaos' };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const loadF = () => { try { return JSON.parse(localStorage.getItem('mech-found')) || {}; } catch (e) { return {}; } };
+const showF = () => { const m = loadF()[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+// ---------- challenge & score (best kept in localStorage 'mech-score') ----------
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const best = (() => { try { return JSON.parse(localStorage.getItem('mech-score')) || {}; } catch (e) { return {}; } })();
+let score = 0;
+function goal(txt) { goalEl.innerHTML = `${txt}<br><b>score ${score} · best ${best[PAGE] || 0}</b>`; }
+function win(pts, msg) { score += pts; best[PAGE] = Math.max(best[PAGE] || 0, score); try { localStorage.setItem('mech-score', JSON.stringify(best)); } catch (e) {} goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadF(); a[PAGE] = a[PAGE] || {}; if (a[PAGE][id]) return; a[PAGE][id] = true; try { localStorage.setItem('mech-found', JSON.stringify(a)); } catch (e) {} showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'a tick at every strobe', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .06, v = .04) { if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, actx.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- drive slider (A) with landmark ticks ----------
+const AMIN = .3, AMAX = 1.6, sl = document.getElementById('ar'), al = document.getElementById('al'), ticksEl = document.getElementById('ticks');
+const toA = v => AMIN + (AMAX - AMIN) * v / 1000, toV = a => (a - AMIN) / (AMAX - AMIN) * 1000;
+const MARKS = [[.9, 'period 1'], [1.07, 'period 2'], [1.15, 'chaos'], [1.35, 'running'], [1.47, 'window'], [1.5, 'chaos']];
+const tickEls = MARKS.map(([a]) => { const i = document.createElement('i'); i.style.left = toV(a) / 10 + '%'; ticksEl.appendChild(i); return i; });
+let Adr = toA(+sl.value), settle = 0;
+sl.oninput = () => { Adr = toA(+sl.value); pts.length = 0; settle = 0; };
+sl.onchange = () => { const m = MARKS.find(([a]) => Math.abs(a - Adr) < .012); if (m) { Adr = m[0]; sl.value = toV(Adr); } };
+
+// ---------- physics ----------
+const f = (t, s) => [s[1], -P.g * s[1] - Math.sin(s[0]) + Adr * Math.cos(P.W * t)];
+let y = [.2, 0], twin = [.2 + 1e-9, 0], stranger = null, tau = 0, strobeN = 0;
+const pts = [], spts = [];   // strobe points of main and stranger
+
+// ---------- scene: pendulum on the left, phase-space box on the right ----------
+const PIV = new THREE.Vector3(-2.2, 4, 0), LEN = 1.6;
+const post = W.rod(0x55556a, .04); W.setRod(post, new THREE.Vector3(PIV.x, 0, 0), PIV);
+const pivot = new THREE.Mesh(new THREE.CylinderGeometry(.14, .14, .2, 24), W.mat(0x9a9ab8)); pivot.rotation.x = Math.PI / 2; pivot.position.copy(PIV); W.scene.add(pivot);
+const drv = new THREE.Mesh(new THREE.BoxGeometry(.05, .3, .05), W.mat(0xf5e6c0)); pivot.add(drv);
+const rod = W.rod(0xb8b8d0, .025), bob = W.ball(.17, 0xffb38f);
+// a playground swing: wooden seat on a rope, motor in the hub
+bob.geometry = new THREE.BoxGeometry(.6, .07, .32); bob.material = W.mat(0x9a6a40, { metalness: 0, roughness: .8 });
+bob.add(new THREE.Mesh(new THREE.SphereGeometry(.4, 8, 6), new THREE.MeshBasicMaterial({ visible: false })));
+const twinBob = new THREE.Mesh(new THREE.BoxGeometry(.6, .07, .32), new THREE.MeshBasicMaterial({ color: 0x8fb8ff, transparent: true, opacity: .35 })); W.scene.add(twinBob);
+const strBob = new THREE.Mesh(new THREE.SphereGeometry(.13, 20, 14), new THREE.MeshBasicMaterial({ color: 0xa8f0b0, transparent: true, opacity: .5 })); strBob.visible = false; W.scene.add(strBob);
+const strRod = new THREE.Line(new THREE.BufferGeometry().setFromPoints([PIV, PIV]), new THREE.LineBasicMaterial({ color: 0xa8f0b0, transparent: true, opacity: .4 })); strRod.visible = false; W.scene.add(strRod);
+const BOX = new THREE.Vector3(2.2, 2.6, 0), BX = 1.5, BY = .45, BZ = 1.4;   // θ∈[-π,π] → ±BX, θ̇ scaled BY, phase → depth ±BZ
+const box = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(2 * BX, 6 * BY * 2, 2 * BZ)), new THREE.LineBasicMaterial({ color: 0x24243a })); box.position.copy(BOX); W.scene.add(box);
+const toPS = (th, om, phs) => new THREE.Vector3(BOX.x + wrap(th) / Math.PI * BX, BOX.y + Math.max(-6, Math.min(6, om)) * BY, BOX.z + (phs / TAU - .5) * 2 * BZ);
+const psTrail = W.trail(0xffb38f, 900), twTrail = W.trail(0x8fb8ff, 900);
+psTrail.material.opacity = .35; twTrail.material.opacity = .25;
+const plane = new THREE.Mesh(new THREE.PlaneGeometry(2 * BX, 12 * BY), new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .05, side: THREE.DoubleSide, depthWrite: false })); W.scene.add(plane);
+const NP = 1500, dPos = new Float32Array(NP * 3).fill(-99), dCol = new Float32Array(NP * 3), dg = new THREE.BufferGeometry();
+dg.setAttribute('position', new THREE.BufferAttribute(dPos, 3)); dg.setAttribute('color', new THREE.BufferAttribute(dCol, 3));
+const dots = new THREE.Points(dg, new THREE.PointsMaterial({ size: .045, vertexColors: true, transparent: true, opacity: .95, depthWrite: false })); dots.frustumCulled = false; W.scene.add(dots);
+let dK = 0; const c = new THREE.Color();
+function addDot(th, om, hex) { const p = toPS(th, om, P.ph); dPos.set([p.x, p.y, p.z], dK * 3); c.set(hex); dCol.set([c.r, c.g, c.b], dK * 3); dK = (dK + 1) % NP; dg.attributes.position.needsUpdate = dg.attributes.color.needsUpdate = true; }
+const pathW = W.trail(0xffb38f, 300);
+
+// ---------- pointer: tap pivot = kick, drag bob = set angle ----------
+let held = false, lastDragT = 0, prevTh = 0;
+W.drag(() => [pivot, bob], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: h => { if (h.object === pivot || h.object === drv) { const k = (Math.random() < .5 ? -1 : 1) * rnd(1.2, 2.4); y = [y[0], y[1] + k]; twin = [twin[0], twin[1] + k]; W.toast(`kick · Δθ̇ = ${k.toFixed(2)}`); blip(220, .15, .08); settle = 0; pts.length = 0; } else { held = true; prevTh = y[0]; lastDragT = performance.now(); } },
+  move: p => { if (!held) return; const th = Math.atan2(p.x - PIV.x, -(p.y - PIV.y)), now = performance.now(); const w = wrap(th - prevTh) / Math.max(.008, (now - lastDragT) / 1000) / Math.sqrt(1); y = [th, Math.max(-6, Math.min(6, w * .6))]; prevTh = th; lastDragT = now; },
+  end: () => { if (held) { held = false; twin = [y[0] + 1e-9, y[1]]; pts.length = 0; settle = 0; } },
+});
+W.addBtn('stranger', 'a second pendulum from a random start', () => { stranger = stranger ? null : [rnd(-3, 3), rnd(-2, 2)]; spts.length = 0; strBob.visible = strRod.visible = !!stranger; });
+W.addBtn('twin', 'reset the twin 1e-9 away', () => { twin = [y[0] + 1e-9, y[1]]; });
+
+// ---------- attractor classification ----------
+function classify(arr) {
+  if (arr.length < 28) return null;
+  const L = arr.slice(-28);
+  for (let p = 1; p <= 8; p++) { let ok = true; for (let i = L.length - 1; i >= L.length - 12 && ok; i--) { const a = L[i], b = L[i - p]; if (Math.abs(wrap(a[0] - b[0])) + Math.abs(a[1] - b[1]) > 4e-3) ok = false; } if (ok) return p; }
+  return 0;   // no period ≤ 8: chaotic (or very long period)
+}
+const CH = ['period 2', 'chaos', 'over the top', 'period 4', 'calm period 1'], CH_PTS = [10, 10, 15, 25, 5];
+let chI = 0;
+let lastCls = null, chaoticSeen = false, runSpeed = 0;
+
+// ---------- the check: run a separate small-drive simulation once per parameter set ----------
+let ref = null;
+function refCheck() {
+  const A0 = .05, g = P.g, Om = P.W, ff = (t, s) => [s[1], -g * s[1] - Math.sin(s[0]) + A0 * Math.cos(Om * t)];
+  let s = [0, 0], t = 0; const h = Math.min(W.dt, .01), T = TAU / Om, NP_ = Math.min(200, Math.max(40, Math.ceil(30 / (g * T)))), n = Math.round(NP_ * T / h); let mx = 0;
+  for (let i = 0; i < n; i++) { s = W.integrate(ff, s, t, h); t += h; if (t > (NP_ - 5) * T) mx = Math.max(mx, Math.abs(s[0])); }
+  const th = A0 / Math.sqrt((1 - Om * Om) ** 2 + (g * Om) ** 2);
+  ref = { key: `${g}|${Om}|${W.method}|${W.dt}`, mx, th };
+}
+
+// ---------- loop ----------
+const aDrift = new Drift(.85, 1.55, 10, 30);
+let idleKick = 15, unwrapRef = 0, periodsRun = 0;
+W.run(dt => {
+  W.controls.autoRotate = W.idle; W.controls.autoRotateSpeed = .2;
+  if (W.idle) { Adr = aDrift.update(dt); sl.value = toV(Adr); if ((idleKick -= dt) < 0) { idleKick = rnd(20, 45); const kk = rnd(-2, 2); y = [y[0], y[1] + kk]; twin = [twin[0], twin[1] + kk]; settle = 0; pts.length = 0; if (!stranger && Math.random() < .5) { stranger = [rnd(-3, 3), rnd(-2, 2)]; spts.length = 0; strBob.visible = strRod.visible = true; } } }
+  if (!ref || ref.key !== `${P.g}|${P.W}|${W.method}|${W.dt}`) refCheck();
+  const T = TAU / P.W;
+  if (!held) W.substeps(dt * P.sp, h => {
+    const t = W.t;
+    y = W.integrate(f, y, t, h); twin = W.integrate(f, twin, t, h); if (stranger) stranger = W.integrate(f, stranger, t, h);
+    const ph0 = (P.W * t - P.ph) / TAU, ph1 = (P.W * (t + h) - P.ph) / TAU;
+    if (Math.floor(ph1) > Math.floor(ph0)) {   // strobe
+      strobeN++; settle++; pts.push([y[0], y[1], y[0] - unwrapRef]); unwrapRef = y[0]; if (pts.length > 64) pts.shift();
+      if (settle > 20) addDot(y[0], y[1], 0xffb38f); blip(520 + 40 * Math.max(-5, Math.min(5, y[1])), .05, .03);
+      if (stranger) { spts.push([stranger[0], stranger[1]]); if (spts.length > 64) spts.shift(); if (settle > 20) addDot(stranger[0], stranger[1], 0xa8f0b0); }
+    }
+  });
+  else { W.t += dt * P.sp; }
+  // draw
+  const bp = new THREE.Vector3(PIV.x + LEN * Math.sin(y[0]), PIV.y - LEN * Math.cos(y[0]), 0);
+  bob.position.copy(bp); bob.rotation.z = y[0]; W.setRod(rod, PIV, bp); twinBob.rotation.z = twin[0];
+  twinBob.position.set(PIV.x + LEN * Math.sin(twin[0]), PIV.y - LEN * Math.cos(twin[0]), -.05);
+  if (stranger) { strBob.position.set(PIV.x + LEN * Math.sin(stranger[0]), PIV.y - LEN * Math.cos(stranger[0]), .08); strRod.geometry.setFromPoints([PIV, strBob.position]); }
+  pivot.rotation.z = .35 * Adr * Math.cos(P.W * W.t);   // the motor's forcing, shown as a rocking hub
+  const phs = ((P.W * W.t) % TAU + TAU) % TAU;
+  psTrail.push(toPS(y[0], y[1], phs)); twTrail.push(toPS(twin[0], twin[1], phs));
+  plane.position.set(BOX.x, BOX.y, BOX.z + (P.ph / TAU - .5) * 2 * BZ);
+  // classification
+  let sepNow = Math.hypot(wrap(twin[0] - y[0]), twin[1] - y[1]);
+  if (sepNow < 1e-10) { twin = [y[0] + 1e-9, y[1]]; sepNow = 1e-9; }   // a twin that collapsed onto a periodic orbit is re-offset
+  let cls = settle > 30 ? classify(pts) : null;
+  if (cls === 0 && sepNow < 1e-4) cls = null;   // not periodic yet, but the twin is not separating: still converging
+  const run = cls > 0 && pts.length >= 8 && pts.slice(-8).every(p => Math.abs(p[2]) > 1);
+  if (cls !== null) {
+    if (cls === 2) found('p2'); if (cls === 4) found('p4');
+    if (cls === 0 && settle > 45) { found('chaos'); chaoticSeen = Math.min(chaoticSeen || 9, Adr); }
+    if (run) found('running');
+    if (cls > 0 && chaoticSeen && Adr > chaoticSeen + .02) found('window');   // order again above a drive that was chaotic
+  }
+  if (cls !== null && cls !== lastCls) {
+    lastCls = cls;
+    W.toast(cls === 0 ? 'chaotic · the strobe dots never repeat' : `period ${cls}${run ? ' · running over the top' : ''}`);
+  }
+  if (stranger && spts.length >= 28 && settle > 30) {
+    const c2 = classify(spts);
+    if (cls > 0 && c2 > 0) { const a = pts[pts.length - 1], b = spts.reduce((m, q) => Math.min(m, Math.abs(wrap(q[0] - a[0])) + Math.abs(q[1] - a[1])), 9); if (b > .1) found('coexist'); }
+  }
+  // challenge: tune the motor to a requested behaviour
+  const ok = { 'period 2': cls === 2, 'period 4': cls === 4, 'chaos': cls === 0, 'over the top': run, 'calm period 1': cls === 1 && !run }[CH[chI]];
+  if (ok && settle > 30) { win(CH_PTS[chI], CH[chI]); chI = (chI + 1 + Math.floor(Math.random() * (CH.length - 1))) % CH.length; settle = Math.min(settle, 20); }
+  goal(`make the swing go: ${CH[chI]}`);
+  tickEls.forEach((el, i) => el.classList.toggle('hot', Math.abs(MARKS[i][0] - Adr) < .012));
+  const sep = Math.hypot(wrap(twin[0] - y[0]), twin[1] - y[1]);
+  al.textContent = `A ${Adr.toFixed(3)} · ${cls === null ? 'settling…' : cls === 0 ? 'chaos' : 'period ' + cls} · twin ${sep < 1e-12 ? '<1e-12' : sep.toExponential(0)}`;
+  W.record({ t: W.t, th: wrap(y[0]), om: y[1], A: Adr });
+  // live linear comparison
+  let amp = 0; const rows = W.rows.slice(-Math.ceil(T / dt / P.sp * 1.1)); for (const r of rows) amp = Math.max(amp, Math.abs(r.th));
+  const lin = Adr / Math.sqrt((1 - P.W ** 2) ** 2 + (P.g * P.W) ** 2);
+  W.check(`reference run A = 0.05, steady state (${W.method}, dt ${W.dt}):\n  measured Θ = ${ref.mx.toExponential(4)}\n  analytic Θ = ${ref.th.toExponential(4)}\n  error ${(Math.abs(ref.mx - ref.th) / ref.th * 100).toFixed(3)} % (sin θ ≈ θ − θ³/6 accounts for ~${(ref.th ** 2 / 8 * 100).toFixed(3)} %)\nlive A = ${Adr.toFixed(3)}: max|θ| ${amp.toFixed(3)} vs linear ${lin.toFixed(3)} ${Adr > .3 ? '(nonlinear regime — expected to differ)' : ''}\nstrobes ${strobeN}, attractor ${cls === null ? '—' : cls === 0 ? 'no period ≤ 8' : 'period ' + cls}`);
+});
+</script></body></html>

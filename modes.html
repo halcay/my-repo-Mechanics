@@ -1,0 +1,126 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="ms" type="range" min="1" max="12" step="1" value="1"><span id="ml">mode 1</span></div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const N = 12;
+const W = world({
+  title: 'Normal Modes', line: 'slide to pick a pure mode · pull a bead · tap a bead to hold it still · drag an end post to shake the chain',
+  eq: '$$m\\ddot y_j = k\\,(y_{j+1}-2y_j+y_{j-1}),\\quad y_0=y_{N+1}=0$$$$y_j^{(n)}=\\sin\\frac{jn\\pi}{N+1},\\qquad \\omega_n=2\\sqrt{k/m}\\,\\sin\\frac{n\\pi}{2(N+1)}$$',
+  notes: 'Any motion is a sum of independent modes; each keeps its own energy forever (linear system), so the bars stay constant while the beads look chaotic. A held bead becomes a fixed point: the chain splits into shorter free segments, each with its own modes (same formula with its own length), which is what the bars, the sound and the check then use. Shaking an end post feeds energy in, so the check pauses while you hold it and restarts on release. The check reports the largest drift of any mode energy.',
+  params: { k: { v: 40, min: 5, max: 120, label: 'k/m', unit: 's⁻²' } },
+  plots: [{ label: 'beads 3 and 6', keys: ['y3', 'y6'] }],
+  cam: [0, 2.4, 9], target: [0, 1.8, 0], integrator: 'verlet', dt: .002,
+  onParam: () => rebase(), reset: () => reset(),
+});
+const { P } = W, Y0 = 1.8, X = j => -3.9 + j * 7.8 / (N + 1), cl = (v, a, b) => Math.max(a, Math.min(b, v));
+const posts = [0, N + 1].map(j => { const p = new THREE.Mesh(new THREE.BoxGeometry(.12, 1.6, .12), W.mat(0x3a3a50)); p.position.set(X(j), Y0, 0); W.scene.add(p); return p; });
+const postHits = posts.map(p => { const h = new THREE.Mesh(new THREE.BoxGeometry(.5, 1.8, .5), new THREE.MeshBasicMaterial({ visible: false })); p.add(h); return h; });
+const beads = Array.from({ length: N }, (_, j) => W.ball(.13, new THREE.Color().setHSL(.58 + j / N * .1, .55, .65)));
+const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+const beadHits = beads.map(b => { const h = new THREE.Mesh(new THREE.SphereGeometry(.26, 8, 6), hitMat); b.add(h); return h; });   // bigger touch target
+const fingers = beads.map(b => { const m = new THREE.Mesh(new THREE.CapsuleGeometry(.06, .3, 6, 12), W.mat(0xe8c4b0, { metalness: 0, roughness: .8 })); m.visible = false; W.scene.add(m); return m; });
+const links = Array.from({ length: N + 1 }, () => W.spring(0xb8b8d0, 5, .04));
+// mode energy bars
+const bars = Array.from({ length: N }, (_, n) => { const m = new THREE.Mesh(new THREE.BoxGeometry(.32, 1, .32), W.mat(0x8fb8ff, { emissive: 0x223355 })); m.position.set(-2.6 + n * .47, 0, -2.5); W.scene.add(m); return m; });
+const shape = (n, j) => Math.sin((j + 1) * n * Math.PI / (N + 1));
+const omega = n => 2 * Math.sqrt(P.k) * Math.sin(n * Math.PI / (2 * (N + 1)));
+
+let y = new Array(2 * N).fill(0), pin = new Array(N).fill(false), wall = [0, 0], E0 = [], maxDrift = 0, CM = [];
+// modes of the constrained chain: every run of free beads between fixed points is its own little chain
+function buildModes() {
+  CM = []; let s = 0;
+  while (s < N) {
+    if (pin[s]) { s++; continue; }
+    let e = s; while (e < N && !pin[e]) e++;
+    const m = e - s;
+    for (let n = 1; n <= m; n++) CM.push({ s, m, n, w: 2 * Math.sqrt(P.k) * Math.sin(n * Math.PI / (2 * (m + 1))), sh: Array.from({ length: m }, (_, i) => Math.sin((i + 1) * n * Math.PI / (m + 1)) * Math.sqrt(2 / (m + 1))) });
+    s = e;
+  }
+  CM.sort((a, b) => a.w - b.w || a.s - b.s);
+}
+function modeE() { return CM.map(c => { let q = 0, v = 0; for (let i = 0; i < c.m; i++) { q += c.sh[i] * y[c.s + i]; v += c.sh[i] * y[N + c.s + i]; } return .5 * v * v + .5 * c.w * c.w * q * q; }); }
+function rebase() { buildModes(); E0 = modeE(); maxDrift = 0; }
+function setMode(n, a = .5) { pin.fill(false); y = new Array(2 * N).fill(0); for (let j = 0; j < N; j++) y[j] = a * shape(n, j); W.t = 0; W.clear(); rebase(); drawPins(); }
+function reset() { setMode(1); ms.value = 1; label(); }
+function drawPins() { fingers.forEach((m, j) => { m.visible = pin[j]; m.position.set(X(j + 1), Y0 + .32, 0); }); }
+const f = (t, s) => { const d = new Array(2 * N); for (let j = 0; j < N; j++) { d[j] = pin[j] ? 0 : s[N + j]; d[N + j] = pin[j] ? 0 : P.k * ((j < N - 1 ? s[j + 1] : wall[1]) - 2 * s[j] + (j > 0 ? s[j - 1] : wall[0])); } return d; };
+
+// ---------- bottom slider: pure mode n ----------
+const ms = document.getElementById('ms'), ml = document.getElementById('ml'), ticks = document.getElementById('ticks');
+const tickEls = Array.from({ length: N }, (_, n) => { const i = document.createElement('i'); i.style.left = n / (N - 1) * 100 + '%'; ticks.appendChild(i); return i; });
+const label = () => { const n = +ms.value; ml.textContent = `mode ${n} · ω = ${omega(n).toFixed(2)} rad/s · ${n - 1} node${n === 2 ? '' : 's'}`; tickEls.forEach((t, i) => t.classList.toggle('hot', i === n - 1)); };
+ms.oninput = () => { setMode(+ms.value); label(); };
+reset();
+W.addBtn('lift', 'let go of all held beads', () => { pin.fill(false); drawPins(); rebase(); });
+
+// ---------- sound: every mode a partial, loudness from its energy ----------
+let actx = null, soundOn = false, voices = [];
+const snd = W.addBtn('♪', 'hear the modes', () => {
+  if (!actx) { actx = new AudioContext(); voices = Array.from({ length: N }, () => { const o = actx.createOscillator(), g = actx.createGain(); g.gain.value = 0; o.connect(g).connect(actx.destination); o.start(); return { o, g }; }); }
+  actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6;
+});
+
+// ---------- pointer: bead = pull or tap to hold, post = shake ----------
+let grab = null;
+W.drag(() => [...beadHits, ...postHits], {
+  start: (h, e) => { grab = { j: beadHits.indexOf(h.object), post: postHits.indexOf(h.object), sx: e.clientX, sy: e.clientY, moved: 0, pulling: false }; },
+  move: (p, h, e) => {
+    const g = grab; g.moved = Math.max(g.moved, Math.hypot(e.clientX - g.sx, e.clientY - g.sy)); if (g.moved < 6) return;
+    if (g.post >= 0) { wall[g.post] = cl(p.y - Y0, -.5, .5); g.pulling = true; return; }
+    const j = g.j; if (pin[j]) return; g.pulling = true;
+    // pluck: triangle between the nearest fixed points on either side
+    let l = j - 1; while (l >= 0 && !pin[l]) l--; let r = j + 1; while (r < N && !pin[r]) r++;
+    const a = cl(p.y - Y0, -1.2, 1.2);
+    for (let k = l + 1; k < r; k++) { y[k] = k <= j ? a * (k - l) / (j - l) : a * (r - k) / (r - j); y[N + k] = 0; }
+  },
+  end: () => {
+    const g = grab; grab = null; if (!g) return;
+    if (g.post >= 0) { wall = [0, 0]; rebase(); return; }
+    if (g.pulling) { W.t = 0; W.clear(); rebase(); return; }
+    if (g.moved < 8 && g.j >= 0) { pin[g.j] = !pin[g.j]; if (pin[g.j]) { y[g.j] = 0; y[N + g.j] = 0; } drawPins(); rebase(); }
+  },
+});
+
+let idleT = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 15) {
+    idleT = 0;
+    if (Math.random() < .35) { ms.value = 1 + Math.floor(Math.random() * 6); setMode(+ms.value); label(); }
+    else {
+      pin.fill(false); if (Math.random() < .4) pin[3 + Math.floor(Math.random() * 6)] = true;
+      y = new Array(2 * N).fill(0);
+      for (let n = 1; n <= 4; n++) { const a = (Math.random() - .5) * .5 / n; for (let j = 0; j < N; j++) if (!pin[j]) y[j] += a * shape(n, j); }
+      drawPins(); rebase();
+    }
+  }
+  const beadHeld = grab && grab.pulling && grab.j >= 0, driving = grab && grab.post >= 0 && grab.pulling;
+  if (!beadHeld) W.substeps(dt, h => { y = W.integrate(f, y, W.t, h); });
+  posts.forEach((p, i) => { p.position.y = Y0 + wall[i]; });
+  const pts = [new THREE.Vector3(X(0), Y0 + wall[0], 0)];
+  beads.forEach((b, j) => { b.position.set(X(j + 1), Y0 + y[j], 0); pts.push(b.position); });
+  pts.push(new THREE.Vector3(X(N + 1), Y0 + wall[1], 0));
+  links.forEach((l, i) => l.set(pts[i], pts[i + 1]));
+  const E = modeE(), tot = E.reduce((a, b) => a + b, 0) || 1;
+  bars.forEach((b, n) => { const s = Math.max(.01, (E[n] || 0) / tot * 1.4); b.scale.y = s; b.position.y = s / 2; b.visible = n < CM.length; });
+  if (beadHeld || driving) E0 = E.slice();
+  else if (E0.length === E.length) { const ref = E0.reduce((a, b) => a + b, 0) || 1; E.forEach((e, n) => { maxDrift = Math.max(maxDrift, Math.abs(e - E0[n]) / ref); }); }
+  if (soundOn) voices.forEach((v, n) => { const c = CM[n]; v.o.frequency.setTargetAtTime(c ? 40 * c.w : 100, actx.currentTime, .02); v.g.gain.setTargetAtTime(c ? .07 * Math.sqrt(E[n] / tot) * Math.min(1, tot / .02) : 0, actx.currentTime, .05); });
+  else if (voices.length) voices.forEach(v => v.g.gain.setTargetAtTime(0, actx.currentTime, .05));
+  W.record({ t: W.t, y3: y[2], y6: y[5] });
+  const held = pin.map((p, j) => p ? j + 1 : 0).filter(Boolean);
+  let top = 0; E.forEach((e, n) => { if (e > E[top]) top = n; });
+  W.check(`${held.length ? `held beads: ${held.join(', ')} → ${CM.length} modes` : `ω₁…ω₅ = ${[1, 2, 3, 4, 5].map(n => omega(n).toFixed(3)).join(', ')}`}\ndominant: ω = ${CM[top] ? CM[top].w.toFixed(3) : '—'} rad/s\n${driving ? 'shaking the end — check paused' : `max mode-energy drift = ${maxDrift.toExponential(2)} (of total)`}\nmethod ${W.method}, dt ${W.dt}`);
+});
+</script></body></html>

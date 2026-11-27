@@ -1,0 +1,190 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.found{position:fixed;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;pointer-events:none;z-index:4}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="ss" type="range" min="0" max="1000" value="1000"><span id="sl">—</span></div>
+<script type="module">
+import { world, THREE, rnd } from './mech-core.js';
+
+const NB = 500, S = 1.6, TY = .6;
+const W = world({
+  title: 'lyapunov', line: 'stretch the table from circle to stadium · drag on the felt to fire a new cloud · tap a ball to tag its neighbour',
+  eq: '$$|\\delta(t)|\\simeq|\\delta_0|\\,e^{\\lambda t}\\quad\\Rightarrow\\quad \\langle\\ln|\\delta|\\rangle=\\ln|\\delta_0|+\\lambda t$$$$\\mathbf v\\to\\mathbf v-2(\\mathbf v\\cdot\\hat n)\\hat n$$$$\\text{circle: } L=\\mathbf r\\times\\mathbf v\\text{ conserved}\\Rightarrow|\\delta|\\propto t,\\;\\lambda=0$$',
+  notes: 'Five hundred billiard balls (speed 1, radius of the caps R = 1) start within ε of one state — same spot, almost the same direction. Collisions are found exactly (ray–segment and ray–arc intersections), so there is no time-step error. The plotted quantity is the mean over neighbouring pairs of ln √(|Δr|² + |Δv|²); λ_fit is the least-squares slope while the cloud is still small (⟨ln δ⟩ < ln 0.1). Independently, a Benettin pair (offset 10⁻⁹, renormalised every unit of time) runs from a random start and estimates λ over a long time. Bunimovich: any straight segment a > 0 makes the stadium chaotic; the circle (a = 0) is integrable and only spreads linearly.',
+  params: { sp: { v: 1.5, min: .2, max: 6, step: .1, label: 'speed', unit: 'R/s' }, eps: { v: -5, min: -9, max: -2, step: .5, label: 'log₁₀ ε' } },
+  plots: [{ label: '⟨ln δ⟩ (blue) and fit (orange)', keys: ['lnsep', 'fit'] }],
+  cam: [0, 6.5, 5.2], target: [0, .4, 0],
+  reset: () => inject(lastSeed),
+});
+const { P } = W;
+
+// ---------- discoveries ----------
+const PAGE = 'lyapunov', KINDS = { filled: 'chaos fills the stadium', circle: 'the circle never spreads', bounce: 'bouncing-ball orbit', gallery: 'whispering gallery', needle: 'a sliver of flat is enough' };
+const fc = document.createElement('div'); fc.className = 'found'; document.body.appendChild(fc);
+const getF = () => { try { return JSON.parse(localStorage.getItem('mech-found')) || {}; } catch (_) { return {}; } };
+const showF = () => { const m = getF()[PAGE] || {}; fc.textContent = `found ${Object.keys(KINDS).filter(k => m[k]).length}/${Object.keys(KINDS).length}`; };
+function discover(id) { const a = getF(), m = a[PAGE] = a[PAGE] || {}; if (m[id]) return; m[id] = true; try { localStorage.setItem('mech-found', JSON.stringify(a)); } catch (_) {} W.toast('found · ' + KINDS[id]); showF(); }
+showF();
+
+// ---------- exact billiard ----------
+let A = 1;   // half-length of the straight segments (R = 1)
+function nextHit(x, y, vx, vy, out) {
+  let tb = Infinity, nx = 0, ny = 0;
+  if (A > 0) {
+    if (vy > 0) { const t = (1 - y) / vy, X = x + vx * t; if (t > 1e-12 && Math.abs(X) <= A) { tb = t; nx = 0; ny = -1; } }
+    else if (vy < 0) { const t = (-1 - y) / vy, X = x + vx * t; if (t > 1e-12 && Math.abs(X) <= A) { tb = t; nx = 0; ny = 1; } }
+  }
+  for (const c of A > 0 ? [A, -A] : [0]) {
+    const dx = x - c, B = dx * vx + y * vy, C = dx * dx + y * y - 1, D = B * B - C; if (D < 0) continue;
+    const t = -B + Math.sqrt(D); if (t <= 1e-12 || t >= tb) continue;
+    const X = x + vx * t; if (c > 0 ? X < A - 1e-12 : c < 0 ? X > -A + 1e-12 : false) continue;
+    tb = t; nx = -(X - c); ny = -(y + vy * t);
+  }
+  out[0] = tb; out[1] = nx; out[2] = ny;
+}
+const HB = [0, 0, 0];
+function move(p, i, tau) {   // p: Float64Array [x,y,vx,vy] * n ; returns number of wall hits
+  let k = 0, o = i * 4;
+  for (let g = 0; g < 50 && tau > 0; g++) {
+    nextHit(p[o], p[o + 1], p[o + 2], p[o + 3], HB);
+    if (HB[0] > tau) { p[o] += p[o + 2] * tau; p[o + 1] += p[o + 3] * tau; return k; }
+    const t = HB[0]; p[o] += p[o + 2] * t; p[o + 1] += p[o + 3] * t; tau -= t;
+    const d = p[o + 2] * HB[1] + p[o + 3] * HB[2]; p[o + 2] -= 2 * d * HB[1]; p[o + 3] -= 2 * d * HB[2];
+    const n = Math.hypot(p[o + 2], p[o + 3]); p[o + 2] /= n; p[o + 3] /= n; k++;
+  }
+  return k;
+}
+const inside = (x, y) => Math.abs(x) <= A ? Math.abs(y) < 1 : Math.hypot(Math.abs(x) - A, y) < 1;
+const wallDist = (x, y) => Math.abs(x) <= A ? 1 - Math.abs(y) : 1 - Math.hypot(Math.abs(x) - A, y);
+
+// ---------- scene ----------
+let felt = null, rim = null;
+function stadiumShape(r, a) { const s = new THREE.Shape(); s.moveTo(-a, -r); s.lineTo(a, -r); s.absarc(a, 0, r, -Math.PI / 2, Math.PI / 2, false); s.lineTo(-a, r); s.absarc(-a, 0, r, Math.PI / 2, 3 * Math.PI / 2, false); return s; }
+function buildTable() {
+  if (felt) { W.scene.remove(felt, rim); felt.geometry.dispose(); rim.geometry.dispose(); }
+  const a = Math.max(A, 1e-4) * S;
+  const fg = new THREE.ShapeGeometry(stadiumShape(S, a), 48); fg.rotateX(-Math.PI / 2);
+  felt = new THREE.Mesh(fg, new THREE.MeshStandardMaterial({ color: 0x14324a, roughness: .95 })); felt.position.y = TY; felt.receiveShadow = true;
+  const outer = stadiumShape(S + .12, a); outer.holes.push(stadiumShape(S, a));
+  const rg = new THREE.ExtrudeGeometry(outer, { depth: .14, bevelEnabled: false, curveSegments: 48 }); rg.rotateX(-Math.PI / 2);
+  rim = new THREE.Mesh(rg, W.mat(0x5a3a2a, { metalness: .1, roughness: .6 })); rim.position.y = TY - .02; rim.castShadow = true;
+  W.scene.add(felt, rim);
+}
+const base = new THREE.Mesh(new THREE.CylinderGeometry(.35, .5, TY, 24), W.mat(0x1c1c28)); base.position.y = TY / 2; W.scene.add(base);
+const im = new THREE.InstancedMesh(new THREE.SphereGeometry(.028, 10, 8), new THREE.MeshStandardMaterial({ roughness: .4, metalness: .2, emissive: 0x222222 }), NB);
+for (let i = 0; i < NB; i++) im.setColorAt(i, new THREE.Color().setHSL(i / NB * .85, .75, .62));
+im.frustumCulled = false; W.scene.add(im);
+const tagLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xffffff })); tagLine.visible = false; W.scene.add(tagLine);
+const aimLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xf5e6c0 })); aimLine.visible = false; W.scene.add(aimLine);
+const M4 = new THREE.Matrix4();
+
+// ---------- cloud ----------
+const p = new Float64Array(NB * 4);
+let age = 0, lnHist = [], fitL = 0, lastSeed = null, tag = -1, flags = {};
+function inject(seed) {
+  if (!seed) return; lastSeed = seed; const [x, y, th] = seed, e = 10 ** P.eps;
+  for (let i = 0; i < NB; i++) { const u = (i / (NB - 1) - .5) * e; p[i * 4] = x + u * .7; p[i * 4 + 1] = y + u * .3; const a = th + u; p[i * 4 + 2] = Math.cos(a); p[i * 4 + 3] = Math.sin(a); }
+  age = 0; lnHist = []; fitL = 0; flags = {}; W.clear();
+}
+function randomSeed() { for (;;) { const x = rnd(-A - 1, A + 1), y = rnd(-1, 1); if (inside(x, y) && wallDist(x, y) > .05) return [x, y, rnd(0, Math.PI * 2)]; } }
+function specialSeed() {
+  if (Math.random() < .5 && A > .3) return [rnd(-A * .8, A * .8), rnd(-.5, .5), Math.PI / 2 + rnd(-1e-4, 1e-4)];   // bouncing ball
+  const th = rnd(-1.2, 1.2); return [A + .97 * Math.cos(th), .97 * Math.sin(th), th + Math.PI / 2 + .05];   // grazing the cap
+}
+function lnSep() { let s = 0; for (let i = 0; i < NB - 1; i++) { const o = i * 4; s += .5 * Math.log((p[o + 4] - p[o]) ** 2 + (p[o + 5] - p[o + 1]) ** 2 + (p[o + 6] - p[o + 2]) ** 2 + (p[o + 7] - p[o + 3]) ** 2 + 1e-300); } return s / (NB - 1); }
+function fit() {
+  const pts = lnHist.filter(([t, l]) => l < Math.log(.1) && t > .5); if (pts.length < 8) return null;
+  let sx = 0, sy = 0, sxx = 0, sxy = 0; for (const [t, l] of pts) { sx += t; sy += l; sxx += t * t; sxy += t * l; }
+  const n = pts.length, k = (n * sxy - sx * sy) / (n * sxx - sx * sx); return { k, b: (sy - k * sx) / n, n };
+}
+
+// ---------- Benettin pair ----------
+const bp = new Float64Array(8); let bT = 0, bL = 0, bAcc = 0;
+function benReset() { const [x, y, th] = randomSeed(); bp.set([x, y, Math.cos(th), Math.sin(th), x + 1e-9, y, Math.cos(th), Math.sin(th)]); bT = bL = bAcc = 0; }
+function benStep(T) {
+  for (let k = 0; k < T; k++) {
+    move(bp, 0, 1); move(bp, 1, 1); bT += 1;
+    let d = 0; for (let j = 0; j < 4; j++) d += (bp[4 + j] - bp[j]) ** 2; d = Math.sqrt(d);
+    if (d > 1e-3 || !inside(bp[4], bp[5])) { benReset(); return; }   // pair split at a corner: restart (rare)
+    bL += Math.log(d / 1e-9); for (let j = 0; j < 4; j++) bp[4 + j] = bp[j] + (bp[4 + j] - bp[j]) * 1e-9 / d;
+    const n = Math.hypot(bp[6], bp[7]); bp[6] /= n; bp[7] /= n;
+  }
+}
+
+// ---------- shape slider ----------
+const ss = document.getElementById('ss'), sl = document.getElementById('sl'), ticks = document.getElementById('ticks');
+[0, 1000].forEach(v => { const i = document.createElement('i'); i.style.left = v / 10 + '%'; ticks.appendChild(i); });
+function setShape(a) { A = a; buildTable(); benReset(); sl.textContent = A === 0 ? 'circle' : `stadium · flat ${(2 * A).toFixed(3)} R`; }
+const onShape = () => { setShape(+ss.value / 1000); inject(lastSeed && inside(lastSeed[0], lastSeed[1]) ? lastSeed : randomSeed()); };
+ss.oninput = onShape;
+setShape(1); inject(randomSeed());
+
+// ---------- sound: two balls tick on every wall hit; they drift out of step ----------
+let ac = null, soundOn = false;
+const sb = W.addBtn('♪', 'hear two balls of the cloud', () => { ac = ac || new AudioContext(); ac.resume(); soundOn = !soundOn; sb.style.opacity = soundOn ? 1 : .6; });
+function tick(f) { if (!soundOn) return; const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime; o.type = 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(.08, t); g.gain.exponentialRampToValueAtTime(1e-4, t + .06); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .07); }
+W.addBtn('◯ ⇄ ⊂⊃', 'jump between circle and stadium', () => { ss.value = A > 0 ? 0 : 1000; onShape(); });
+
+// ---------- pointer: drag on felt = aim & fire, tap a ball = tag ----------
+const toLocal = q => [q.x / S, -q.z / S];
+let aim = null, pd = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { pd = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!pd || Math.hypot(e.clientX - pd[0], e.clientY - pd[1]) > 6) return; pd = null;
+  const h = W.pick(e, [im]); if (h && h.instanceId != null) { tag = Math.min(h.instanceId, NB - 2); tagLine.visible = true; W.toast(`ball ${tag} and its neighbour`); }
+});
+W.drag(() => [felt], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 1, 0), -TY),
+  start: hit => { aim = { a: toLocal(hit.point), b: toLocal(hit.point) }; },
+  move: q => { aim.b = toLocal(q); aimLine.visible = true; aimLine.geometry.setFromPoints([new THREE.Vector3(aim.a[0] * S, TY + .05, -aim.a[1] * S), new THREE.Vector3(aim.b[0] * S, TY + .05, -aim.b[1] * S)]); },
+  end: () => {
+    aimLine.visible = false; if (!aim) return; const [x, y] = aim.a, dx = aim.b[0] - x, dy = aim.b[1] - y; aim = null;
+    if (!inside(x, y)) return;
+    if (Math.hypot(dx, dy) < .04) { if (!h0) inject([x, y, rnd(0, Math.PI * 2)]); return; }
+    inject([x, y, Math.atan2(dy, dx)]);
+  },
+});
+let h0 = false;   // set when a tap hit a ball (handled above)
+W.renderer.domElement.addEventListener('pointerdown', e => { const h = W.pick(e, [im]); h0 = !!(h && h.instanceId != null); }, true);
+
+// ---------- loop ----------
+let idleT = 0, glide = null;
+const dummy = new THREE.Object3D();
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 20) { idleT = 0; if (Math.random() < .35) glide = Math.random() < .3 ? 0 : Math.random() < .2 ? rnd(.01, .05) : rnd(.2, 1); else inject(Math.random() < .2 ? specialSeed() : randomSeed()); }
+  if (glide !== null) { const v = +ss.value + (glide * 1000 - +ss.value) * Math.min(1, dt * 2); ss.value = Math.abs(v - glide * 1000) < 2 ? glide * 1000 : v; onShape(); if (+ss.value === glide * 1000) { glide = null; if (W.idle && Math.random() < .3) inject(specialSeed()); } }
+  const tau = dt * P.sp; age += tau; W.t = age;
+  for (let i = 0; i < NB; i++) { const k = move(p, i, tau); if (k && (i === 0 || i === NB - 1)) tick(i ? 520 : 390); }
+  benStep(Math.max(1, Math.round(60 * dt)));
+  for (let i = 0; i < NB; i++) { dummy.position.set(p[i * 4] * S, TY + .03, -p[i * 4 + 1] * S); dummy.updateMatrix(); im.setMatrixAt(i, dummy.matrix); }
+  im.instanceMatrix.needsUpdate = true;
+  if (tag >= 0) { const o = tag * 4; tagLine.geometry.setFromPoints([new THREE.Vector3(p[o] * S, TY + .06, -p[o + 1] * S), new THREE.Vector3(p[o + 4] * S, TY + .06, -p[o + 5] * S)]); }
+  const l = lnSep(); lnHist.push([age, l]); if (lnHist.length > 3000) lnHist.shift();
+  const f = fit(); if (f) fitL = f.k;
+  W.record({ t: age, lnsep: l, fit: f ? f.b + f.k * age : l });
+  // discoveries
+  let mvx = 0, mwd = 0; for (let i = 0; i < NB; i++) { mvx += Math.abs(p[i * 4 + 2]); mwd += wallDist(p[i * 4], p[i * 4 + 1]); } mvx /= NB; mwd /= NB;
+  if (A > 0 && l > Math.log(.5)) discover('filled');
+  if (A === 0 && age > 40 && l < Math.log(.05)) discover('circle');
+  if (A > .2 && mvx < .02 && age > 30 && l < Math.log(.05)) discover('bounce');
+  flags.g = mwd < .06 ? (flags.g || age) : 0; if (flags.g && age - flags.g > 20) discover('gallery');
+  if (A > 0 && A < .03 && f && f.n > 40 && f.k > .05) discover('needle');
+  const bl = bT ? bL / bT : 0;
+  W.check([
+    `table: ${A === 0 ? 'circle (integrable)' : `stadium, flat length 2a = ${(2 * A).toFixed(3)} R`}`,
+    `cloud: ε = 1e${P.eps}, age ${age.toFixed(1)} R/v, ⟨ln δ⟩ = ${l.toFixed(2)}`,
+    `λ_fit (cloud, while δ < 0.1)   = ${f ? f.k.toFixed(4) : '…'} v/R   (${f ? f.n : 0} samples)`,
+    `λ_Benettin (one long orbit)    = ${bl.toFixed(4)} v/R   over t = ${bT.toFixed(0)}`,
+    A === 0 ? 'expected: λ = 0 exactly; both estimates decay like ln t / t' : 'expected: λ > 0 for any a > 0 (Bunimovich). The cloud fit is a short-time, single-start estimate and here typically runs above the long-time Benettin value (seen ~0.55 vs ~0.35 at 2a = 2R); trust λ_Benettin for the asymptotic number.',
+  ].join('\n'));
+});
+</script></body></html>

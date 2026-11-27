@@ -1,0 +1,221 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.found{position:fixed;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;pointer-events:none;z-index:4}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="es" type="range" min="0" max="1000" value="560"><span id="el">—</span></div>
+<script type="module">
+import { world, THREE, rnd } from './mech-core.js';
+
+const EMIN = .01, EMAX = .2;
+const W = world({
+  title: 'poincaré section', line: 'slide the energy · tap the floating section to start an orbit there · tap the surface to roll a ball from that spot',
+  eq: '$$H=\\tfrac12(p_x^2+p_y^2)+\\tfrac12(x^2+y^2)+x^2y-\\tfrac13y^3$$$$\\dot p_x=-x-2xy,\\qquad \\dot p_y=-y-x^2+y^2$$$$\\Sigma:\\;x=0,\\;p_x>0\\;\\Rightarrow\\;(y,p_y),\\quad p_y^2+y^2-\\tfrac23y^3\\le 2E$$$$\\lambda=\\lim_{t\\to\\infty}\\frac1t\\ln\\frac{|\\delta(t)|}{|\\delta(0)|}$$',
+  notes: 'Hénon–Heiles (1964): a star in a galactic potential with three saddles at E = 1/6. The surface is V(x, y) (height ×7), the glass sheet is the energy level — the ball can only roll where the surface lies below it. Every time an orbit crosses x = 0 moving right, its (y, p_y) is dropped on the floating section (linear interpolation inside the step). Closed curves = invariant tori (regular), scattered dust = chaos. Each orbit carries a renormalised twin (|δ₀| = 10⁻⁸, renormalised every unit of time) giving a finite-time λ; chaotic if λ > 0.03 at t ≥ 600, regular if λ < 0.012. The lead ball also has a visible ghost started 10⁻⁷ away and never renormalised.',
+  params: { n: { v: 6, min: 0, max: 14, step: 1, label: 'background orbits' }, sp: { v: 3, min: .5, max: 10, step: .5, label: 'ball speed', unit: '×' } },
+  plots: [{ label: 'relative energy error (lead orbit)', keys: ['dE'] }, { label: 'finite-time λ (lead orbit)', keys: ['lam'] }],
+  integrator: 'rk4', dt: .01, cam: [1.2, 4.6, 7.2], target: [1.4, 1.1, 0],
+  reset: () => restart(),
+});
+const { P } = W;
+
+// ---------- discoveries ----------
+const PAGE = 'poincare', KINDS = { island: 'regular island', sea: 'chaotic sea', escape: 'escape', center: 'periodic orbit', sticky: 'sticky orbit' };
+const fc = document.createElement('div'); fc.className = 'found'; document.body.appendChild(fc);
+const getF = () => { try { return JSON.parse(localStorage.getItem('mech-found')) || {}; } catch (_) { return {}; } };
+const showF = () => { const m = getF()[PAGE] || {}; fc.textContent = `found ${Object.keys(KINDS).filter(k => m[k]).length}/${Object.keys(KINDS).length}`; };
+function discover(id) { const a = getF(), m = a[PAGE] = a[PAGE] || {}; if (m[id]) return; m[id] = true; try { localStorage.setItem('mech-found', JSON.stringify(a)); } catch (_) {} W.toast('found · ' + KINDS[id]); showF(); }
+showF();
+
+// ---------- dynamics (allocation-free) ----------
+const V = (x, y) => .5 * (x * x + y * y) + x * x * y - y * y * y / 3;
+const H = s => .5 * (s[2] * s[2] + s[3] * s[3]) + V(s[0], s[1]);
+const K = new Float64Array(16), TM = new Float64Array(4);
+function der(s, o, f) { const x = s[0], y = s[1]; o[f] = s[2]; o[f + 1] = s[3]; o[f + 2] = -x - 2 * x * y; o[f + 3] = -y - x * x + y * y; }
+function rk4(s, h) {
+  der(s, K, 0); for (let i = 0; i < 4; i++) TM[i] = s[i] + h / 2 * K[i];
+  der(TM, K, 4); for (let i = 0; i < 4; i++) TM[i] = s[i] + h / 2 * K[4 + i];
+  der(TM, K, 8); for (let i = 0; i < 4; i++) TM[i] = s[i] + h * K[8 + i];
+  der(TM, K, 12); for (let i = 0; i < 4; i++) s[i] += h / 6 * (K[i] + 2 * K[4 + i] + 2 * K[8 + i] + K[12 + i]);
+}
+function leap(s, h) {   // kick-drift-kick (symplectic)
+  let x = s[0], y = s[1];
+  s[2] += h / 2 * (-x - 2 * x * y); s[3] += h / 2 * (-y - x * x + y * y);
+  s[0] = x = x + h * s[2]; s[1] = y = y + h * s[3];
+  s[2] += h / 2 * (-x - 2 * x * y); s[3] += h / 2 * (-y - x * x + y * y);
+}
+function eul(s, h) { der(s, K, 0); for (let i = 0; i < 4; i++) s[i] += h * K[i]; }
+const STEP = { rk4, verlet: leap, euler: eul };
+
+// ---------- scene ----------
+const S = 2.2, HS = 7, Y0 = .3;
+const toW = (x, y) => new THREE.Vector3(S * x, HS * Math.min(Math.max(V(x, y), 0), .32) + Y0, -S * y);
+const sgeo = new THREE.PlaneGeometry(2.4, 2.4, 120, 120); sgeo.rotateX(-Math.PI / 2);
+{ const p = sgeo.attributes.position, col = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = -p.getZ(i), v = toW(x, y); p.setXYZ(i, v.x, v.y, v.z);
+    const c = new THREE.Color().setHSL(.68 - Math.min(V(x, y), .3) * 2.2, .55, .22 + Math.min(V(x, y), .3) * 1.1); col.set([c.r, c.g, c.b], i * 3); }
+  sgeo.setAttribute('color', new THREE.BufferAttribute(col, 3)); sgeo.computeVertexNormals(); }
+const surf = new THREE.Mesh(sgeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .6, metalness: .1, side: THREE.DoubleSide })); surf.receiveShadow = true; W.scene.add(surf);
+const lvl = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6), new THREE.MeshBasicMaterial({ color: 0x8fb8ff, transparent: true, opacity: .1, side: THREE.DoubleSide, depthWrite: false })); lvl.rotation.x = -Math.PI / 2; W.scene.add(lvl);
+const sheet = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 2.6), new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .05, side: THREE.DoubleSide, depthWrite: false })); sheet.rotation.y = Math.PI / 2; sheet.position.y = 1.3; W.scene.add(sheet);
+// floating section
+const PW = 3.2, PH = 2.7, YA = -.6, YB = 1.1, QA = -.7, QB = .7;
+const panel = new THREE.Group(); panel.position.set(4.6, 1.9, -.4); panel.rotation.y = -.55; W.scene.add(panel);
+const pHit = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), new THREE.MeshBasicMaterial({ color: 0x0c0c18, transparent: true, opacity: .55, side: THREE.DoubleSide, depthWrite: false })); panel.add(pHit);
+panel.add(new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(PW, PH)), new THREE.LineBasicMaterial({ color: 0x3a3a55 })));
+const toP = (y, q) => [(y - YA) / (YB - YA) * PW - PW / 2, (q - QA) / (QB - QA) * PH - PH / 2];
+const NB = 120, bpos = new Float32Array(NB * 2 * 3), bgeo = new THREE.BufferGeometry(); bgeo.setAttribute('position', new THREE.BufferAttribute(bpos, 3));
+const bound = new THREE.LineLoop(bgeo, new THREE.LineBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .45 })); panel.add(bound);
+const ND = 200000, dpos = new Float32Array(ND * 3), dcol = new Float32Array(ND * 3), dgeo = new THREE.BufferGeometry();
+dgeo.setAttribute('position', new THREE.BufferAttribute(dpos, 3)); dgeo.setAttribute('color', new THREE.BufferAttribute(dcol, 3));
+const dots = new THREE.Points(dgeo, new THREE.PointsMaterial({ size: .016, vertexColors: true, transparent: true, opacity: .95, depthWrite: false })); dots.frustumCulled = false; panel.add(dots);
+let dn = 0, dw = 0;
+function addDot(y, q, c) { const [u, v] = toP(y, q); dpos.set([u, v, .005], dw * 3); dcol.set([c.r, c.g, c.b], dw * 3); dw = (dw + 1) % ND; dn = Math.min(ND, dn + 1); }
+const flash = new THREE.Mesh(new THREE.RingGeometry(.03, .05, 20), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0 })); panel.add(flash);
+
+// ---------- orbits ----------
+let E = 0;
+const orbits = [];
+const ballMesh = W.ball(.09, 0xf5e6c0, { emissive: 0xf5e6c0, emissiveIntensity: .4 });
+const ghostMesh = W.ball(.09, 0x8fb8ff, { transparent: true, opacity: .3 });
+const trail = W.trail(0xf5e6c0, 500);
+let lead = null;
+function makeOrbit(s, isLead, col) {
+  const o = { s: Float64Array.from(s), tw: Float64Array.from(s), t: 0, sl: 0, nren: 0, n: 0, pts: [], E0: H(s), dEmax: 0, cls: '', lam: 0, col: col || new THREE.Color().setHSL(Math.random(), .65, .62), esc: false };
+  o.tw[1] += 1e-8;
+  if (isLead) { o.gh = Float64Array.from(s); o.gh[1] += 1e-7; o.col = new THREE.Color(0xfff2c8); lead = o; trail.reset(); o.wasReg = false; }
+  orbits.push(o); return o;
+}
+function secLaunch(y, q) { const a = 2 * E - q * q - y * y + 2 * y ** 3 / 3; if (a < 0) return null; return [0, y, Math.sqrt(a), q]; }
+function randomSec() { for (let k = 0; k < 400; k++) { const s = secLaunch(rnd(-.55, 1.05), rnd(-.65, .65)); if (s && (E < 1 / 6 || Math.abs(s[1]) < 1.2)) return s; } return [0, 0, Math.sqrt(2 * E), 0]; }
+function surfLaunch(x, y) { const k = E - V(x, y); if (k <= 0) return null; const a = rnd(0, Math.PI * 2), v = Math.sqrt(2 * k); return [x, y, v * Math.cos(a), v * Math.sin(a)]; }
+function advance(o, n, h) {
+  const st = STEP[W.method], s = o.s;
+  for (let i = 0; i < n && !o.esc; i++) {
+    const x0 = s[0], y0 = s[1], q0 = s[3];
+    st(s, h); st(o.tw, h); if (o.gh) st(o.gh, h);
+    o.t += h;
+    if (x0 < 0 && s[0] >= 0 && s[2] > 0) {
+      const f = -x0 / (s[0] - x0), y = y0 + f * (s[1] - y0), q = q0 + f * (s[3] - q0);
+      addDot(y, q, o.col); o.n++; if (o.pts.length < 40) o.pts.push([y, q]);
+      if (o === lead) { const [u, v] = toP(y, q); flash.position.set(u, v, .01); flash.material.opacity = 1; if (soundOn) ping(300 + 400 * (q - QA) / (QB - QA)); }
+    }
+    if ((o.sl += h) >= 1) {   // renormalise the twin
+      o.sl = 0; let d = 0; for (let j = 0; j < 4; j++) d += (o.tw[j] - s[j]) ** 2; d = Math.sqrt(d);
+      if (d > 0) { o.lam += Math.log(d / 1e-8); o.nren++; for (let j = 0; j < 4; j++) o.tw[j] = s[j] + (o.tw[j] - s[j]) * 1e-8 / d; }
+    }
+    if (s[0] * s[0] + s[1] * s[1] > 4) { o.esc = true; discover('escape'); if (o === lead) W.toast('escaped through a saddle'); }
+  }
+  o.dEmax = Math.max(o.dEmax, Math.abs(H(s) - o.E0) / o.E0);
+  const lam = o.nren ? o.lam / o.t : 0;
+  if (o.t >= 600 && !o.cls) { o.cls = lam > .03 ? 'chaotic' : lam < .012 ? 'regular' : 'unsure'; if (o.cls === 'chaotic') discover('sea'); if (o.cls === 'regular' && E >= .1) discover('island'); if (o.cls === 'regular') o.wasReg = true; }
+  if (o.wasReg && o.t > 1500 && lam > .03 && !o.stk) { o.stk = true; discover('sticky'); }
+  if (o.pts.length === 40 && !o.ctr) { o.ctr = true; const my = o.pts.reduce((a, p) => a + p[0], 0) / 40, mq = o.pts.reduce((a, p) => a + p[1], 0) / 40; if (o.pts.every(p => Math.hypot(p[0] - my, p[1] - mq) < .012)) discover('center'); }
+}
+function drawBound() {
+  for (let i = 0; i < NB; i++) { // boundary p_y = ±sqrt(2E - y^2 + 2y^3/3) on allowed y-range
+    const ys = rootsY(); const y = ys[0] + (ys[1] - ys[0]) * i / (NB - 1), q = Math.sqrt(Math.max(0, 2 * E - y * y + 2 * y ** 3 / 3));
+    const [u, v] = toP(y, q), [u2, v2] = toP(y, -q); bpos.set([u, v, .003], i * 3); bpos.set([u2, v2, .003], (2 * NB - 1 - i) * 3);
+  }
+  bgeo.attributes.position.needsUpdate = true;
+}
+function rootsY() { // allowed y on x=0: y^2 - 2y^3/3 <= 2E, between lower root and the lower of the upper roots
+  const f = y => y * y - 2 * y ** 3 / 3 - 2 * E; let lo = -1, hi = 0; for (let k = 0; k < 60; k++) { const m = (lo + hi) / 2; f(m) > 0 ? lo = m : hi = m; }
+  let a = 0, b = 1; if (E >= 1 / 6) return [hi, 1.05]; for (let k = 0; k < 60; k++) { const m = (a + b) / 2; f(m) < 0 ? a = m : b = m; }
+  return [hi, a];
+}
+function restart() {
+  orbits.length = 0; dn = dw = 0; lead = null; W.clear();
+  lvl.position.y = HS * E + Y0; drawBound();
+  makeOrbit(randomSec(), true);
+  for (let i = 0; i < P.n; i++) makeOrbit(randomSec(), false);
+}
+
+// ---------- energy slider ----------
+const es = document.getElementById('es'), el = document.getElementById('el'), ticks = document.getElementById('ticks');
+const toE = v => EMIN + (EMAX - EMIN) * v / 1000, toV = e => (e - EMIN) / (EMAX - EMIN) * 1000;
+const MARKS = [[1 / 12, '1/12'], [1 / 8, '1/8'], [1 / 6, '1/6 escape']];
+const tickEls = MARKS.map(([e]) => { const i = document.createElement('i'); i.style.left = toV(e) / 10 + '%'; ticks.appendChild(i); return i; });
+function setE(e) { E = e; es.value = toV(e); const m = MARKS.find(([x]) => Math.abs(x - e) < 1e-4); el.textContent = `E = ${e.toFixed(4)}${m ? ' · ' + m[1] : ''}`; tickEls.forEach((t, i) => t.classList.toggle('hot', Math.abs(MARKS[i][0] - e) < 1e-4)); restart(); }
+es.oninput = () => setE(toE(+es.value));
+es.onchange = () => { const m = MARKS.find(([x]) => Math.abs(x - E) < .005); if (m) setE(m[0]); };
+setE(1 / 8);
+
+// ---------- sound ----------
+let ac = null, soundOn = false;
+const sb = W.addBtn('♪', 'hear each crossing', () => { ac = ac || new AudioContext(); ac.resume(); soundOn = !soundOn; sb.style.opacity = soundOn ? 1 : .6; });
+function ping(f) { const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime; o.frequency.value = f; g.gain.setValueAtTime(.06, t); g.gain.exponentialRampToValueAtTime(1e-4, t + .3); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .32); }
+W.addBtn('sea', 'add twenty random orbits', () => { for (let i = 0; i < 20; i++) makeOrbit(randomSec(), false); });
+
+// ---------- pointer ----------
+let pd = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { pd = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!pd || Math.hypot(e.clientX - pd[0], e.clientY - pd[1]) > 6) return; pd = null;
+  const hit = W.pick(e, [pHit, surf]); if (!hit) return;
+  if (hit.object === pHit) {
+    const l = panel.worldToLocal(hit.point.clone()), y = YA + (l.x + PW / 2) / PW * (YB - YA), q = QA + (l.y + PH / 2) / PH * (QB - QA);
+    const s = secLaunch(y, q); if (!s) { W.toast('outside the energy curve'); return; }
+    orbits.splice(orbits.indexOf(lead), 1); makeOrbit(s, true); return;
+  }
+  const x = hit.point.x / S, y = -hit.point.z / S, s = surfLaunch(x, y);
+  if (!s) { W.toast('too high for this energy'); return; }
+  orbits.splice(orbits.indexOf(lead), 1); makeOrbit(s, true);
+});
+
+// ---------- background survey: fraction of chaotic orbits vs energy ----------
+const SURV = [1 / 12, 1 / 8, 1 / 6 * .995].map(e => ({ e, n: 0, c: 0 })), SN = 24;
+let sv = null, si = 0;
+function surveyStep(budget) {
+  while (budget > 0 && si < SURV.length) {
+    const R = SURV[si];
+    if (!sv) { const keep = E; E = R.e; const s = randomSec(); E = keep; sv = { s: Float64Array.from(s), tw: Float64Array.from(s), t: 0, l: 0 }; sv.tw[1] += 1e-8; }
+    for (let k = 0; k < 200; k++) {
+      for (let j = 0; j < 100; j++) { rk4(sv.s, .01); rk4(sv.tw, .01); }
+      sv.t += 1; let d = 0; for (let j = 0; j < 4; j++) d += (sv.tw[j] - sv.s[j]) ** 2; d = Math.sqrt(d);
+      sv.l += Math.log(d / 1e-8); for (let j = 0; j < 4; j++) sv.tw[j] = sv.s[j] + (sv.tw[j] - sv.s[j]) * 1e-8 / d;
+      if (sv.t >= 600) break;
+    }
+    budget -= 200 * 100;
+    if (sv.t >= 600) { R.n++; if (sv.l / sv.t > .03) R.c++; sv = null; if (R.n >= SN) si++; }
+  }
+}
+
+// ---------- loop ----------
+let idleT = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 25) { idleT = 0; setE(Math.random() < .12 ? rnd(.168, .19) : rnd(.05, .16)); }
+  while (orbits.length - 1 < P.n) makeOrbit(randomSec(), false);
+  for (const o of orbits) if (o !== lead) advance(o, 150, W.dt);
+  if (lead) {
+    const n = Math.max(1, Math.round(dt * P.sp / W.dt)); advance(lead, n, W.dt);
+    const s = lead.s, p = toW(s[0], s[1]); ballMesh.position.set(p.x, p.y + .09, p.z); trail.push(ballMesh.position);
+    const q = toW(lead.gh[0], lead.gh[1]); ghostMesh.position.set(q.x, q.y + .09, q.z);
+    ghostMesh.visible = ghostMesh.position.distanceTo(ballMesh.position) > .02 && !lead.esc;
+    W.record({ t: lead.t, dE: (H(s) - lead.E0) / lead.E0, lam: lead.nren ? lead.lam / lead.t : 0 });
+  }
+  flash.material.opacity *= .92;
+  for (let i = orbits.length - 1; i >= 0; i--) if (orbits[i] !== lead && (orbits[i].esc || orbits[i].n > 900)) orbits.splice(i, 1);
+  dgeo.setDrawRange(0, dn); dgeo.attributes.position.needsUpdate = true; dgeo.attributes.color.needsUpdate = true;
+  surveyStep(60000);
+  const done = orbits.filter(o => o.cls), ch = done.filter(o => o.cls === 'chaotic').length;
+  const ref = { '0.0833': '≈ 0 (almost all tori)', '0.1250': '≈ 0.5', '0.1658': '≈ 0.9 (sea dominates)' };
+  W.check([
+    `E = ${E.toFixed(4)}   method ${W.method}, dt ${W.dt}`,
+    lead ? `lead orbit: t = ${lead.t.toFixed(0)}, max |ΔH/H| = ${lead.dEmax.toExponential(2)}` : '',
+    lead ? `           λ ≈ ${(lead.nren ? lead.lam / lead.t : 0).toFixed(4)} ${lead.cls ? '→ ' + lead.cls : '(classify at t ≥ 600)'}` : '',
+    `orbits classified here: ${done.length}, chaotic ${ch}`, '',
+    'chaotic fraction (random starts on Σ, λ > 0.03 at t = 600, rk4 dt 0.01):',
+    ...SURV.map(R => `  E = ${R.e.toFixed(4)}: ${R.n ? (R.c / R.n).toFixed(2) : '…'} (${R.n}/${SN})   Hénon–Heiles area: ${ref[R.e.toFixed(4)]}`),
+    'Reference values are the rough chaotic-area fractions of Hénon & Heiles 1964; orbit fractions only approximate areas.',
+  ].join('\n'));
+});
+</script></body></html>

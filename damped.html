@@ -1,0 +1,139 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="zs" type="range" min="0" max="1000" value="300"><span id="zl">ζ</span></div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+// fluids: damping ratio when the weight is fully immersed (on top of a little air drag)
+const AIR = .01, FLUIDS = [{ n: 'water', z: .15, c: 0x4f9be0, o: .32 }, { n: 'oil', z: .8, c: 0xd8b840, o: .45 }, { n: 'honey', z: 2.5, c: 0xc87a20, o: .62 }];
+const W = world({
+  title: 'Damping', line: 'raise a beaker around a weight · tap a beaker to change the liquid · tap or flick a weight · slide ζ',
+  eq: '$$\\ddot x + 2\\zeta\\omega_0\\dot x + \\omega_0^2 x = 0$$$$\\zeta<1:\\; x=e^{-\\zeta\\omega_0 t}\\Big(x_0\\cos\\omega_d t+\\frac{v_0+\\zeta\\omega_0x_0}{\\omega_d}\\sin\\omega_d t\\Big)$$$$\\zeta=1:\\; x=\\big(x_0+(v_0+\\omega_0x_0)t\\big)e^{-\\omega_0 t}$$$$\\zeta>1:\\; x=c_1e^{s_1t}+c_2e^{s_2t},\\;s_{1,2}=-\\zeta\\omega_0\\pm\\omega_0\\sqrt{\\zeta^2-1}$$',
+  notes: 'Each weight hangs in its own beaker. ζ = 0.01 (air) + ζ_fluid × immersed fraction, where the fraction is taken at the rest position (so the model stays linear) and ζ_fluid is 0.15 water, 0.8 oil, 2.5 honey. The bottom slider sets ζ of the selected weight directly (the beaker follows). Every change of ζ, kick or release restarts that weight’s closed-form solution from its current x₀, v₀; the check compares all three weights with it.',
+  params: { z: { v: .08, min: 0, max: 3, step: .01, label: 'ζ (left)' }, w0: { v: 5, min: 1, max: 12, label: 'ω₀', unit: 'rad/s' } },
+  plots: [{ label: 'x(t)', keys: ['x_left', 'x_mid', 'x_right'] }, { label: 'energy, left', keys: ['E'] }],
+  cam: [0, 2.6, 9], target: [0, 2.3, 0], integrator: 'rk4', dt: .002,
+  onParam: k => { if (k === 'z') setZ(0, P.z); else rebaseAll(); }, reset: () => reset(),
+});
+const { P } = W, TOP = 4.8, Y0 = 2.6, XS = [-2.2, 0, 2.2], R = .3, BR = .48, BH = 1.9, FH = 1.4;
+const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+const beam = new THREE.Mesh(new THREE.BoxGeometry(6, .08, .4), W.mat(0x3a3a50)); beam.position.y = TOP; W.scene.add(beam);
+const cols = [0x8fb8ff, 0xffb38f, 0xa8f0b0];
+const sp = XS.map(() => W.spring(0xc8c8e0, 14, .15)), bobs = XS.map((x, i) => W.ball(R, cols[i]));
+// beakers: glass shell + liquid; whole group slides vertically
+const beakers = XS.map(x => {
+  const g = new THREE.Group(); g.position.x = x;
+  const glass = new THREE.Mesh(new THREE.CylinderGeometry(BR, BR, BH, 32, 1, true), new THREE.MeshStandardMaterial({ color: 0xcfd8ff, transparent: true, opacity: .13, roughness: .1, metalness: .1, side: THREE.DoubleSide, depthWrite: false }));
+  glass.position.y = BH / 2; g.add(glass);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(BR, BR, .05, 32), W.mat(0x8890b0, { transparent: true, opacity: .4 })); g.add(base);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(BR, .015, 8, 40), W.mat(0xcfd8ff)); rim.rotation.x = Math.PI / 2; rim.position.y = BH; g.add(rim);
+  const liq = new THREE.Mesh(new THREE.CylinderGeometry(BR - .02, BR - .02, FH, 32), new THREE.MeshStandardMaterial({ transparent: true, roughness: .2, depthWrite: false })); liq.position.y = FH / 2 + .03; g.add(liq);
+  W.scene.add(g); g.userData = { glass, liq }; return g;
+});
+const hits = beakers.map(b => b.userData.glass);
+let fluid = [0, 1, 2], frac = [0, 0, 0], Z = [0, 0, 0], sel = 0;
+// immersed fraction (at rest) <-> liquid surface height
+const surfOf = f => Y0 - R + 2 * R * f, fracOf = s => cl((s - (Y0 - R)) / (2 * R), 0, 1);
+function paint(i) { const F = FLUIDS[fluid[i]], m = beakers[i].userData.liq.material; m.color.setHex(F.c); m.opacity = F.o; beakers[i].position.y = surfOf(frac[i]) - FH - .03; }
+// state: S[i] = [x, v]; analytic restarts at T0 with X0, V0
+let S = [[0, 0], [0, 0], [0, 0]], T0 = [0, 0, 0], X0 = [0, 0, 0], V0 = [0, 0, 0], maxErr = 0, drag = -1;
+function rebase(i) { T0[i] = W.t; X0[i] = S[i][0]; V0[i] = S[i][1]; }
+function rebaseAll() { for (let i = 0; i < 3; i++) rebase(i); }
+function applyZ(i) { Z[i] = AIR + FLUIDS[fluid[i]].z * frac[i]; rebase(i); if (i === 0 && Math.abs(P.z - Z[0]) > 1e-9) W.setParam('z', +Z[0].toFixed(4)); paint(i); }
+// set ζ directly: choose the thinnest liquid that can reach it
+function setZ(i, z, sync = true) {
+  z = cl(z, AIR, AIR + FLUIDS[2].z); let k = FLUIDS.findIndex(F => AIR + F.z >= z - 1e-9); if (k < 0) k = 2;
+  fluid[i] = k; frac[i] = (z - AIR) / FLUIDS[k].z; applyZ(i); Z[i] = z; if (sync) syncBar();
+}
+function reset(a = 1.3) { S = XS.map(() => [a, 0]); W.clear(); T0 = [0, 0, 0]; X0 = [a, a, a]; V0 = [0, 0, 0]; maxErr = 0; }
+fluid = [0, 2, 2]; frac = [(.08 - AIR) / .15, (1 - AIR) / 2.5, 1]; [0, 1, 2].forEach(applyZ); Z[0] = .08; Z[1] = 1;
+reset();
+const F = z => (t, s) => [s[1], -2 * z * P.w0 * s[1] - P.w0 ** 2 * s[0]];
+function exact(i, t) {
+  const z = Z[i], w = P.w0, x0 = X0[i], v0 = V0[i];
+  if (Math.abs(z - 1) < 1e-6) return (x0 + (v0 + w * x0) * t) * Math.exp(-w * t);
+  if (z < 1) { const wd = w * Math.sqrt(1 - z * z); return Math.exp(-z * w * t) * (x0 * Math.cos(wd * t) + (v0 + z * w * x0) / wd * Math.sin(wd * t)); }
+  const r = w * Math.sqrt(z * z - 1), s1 = -z * w + r, s2 = -z * w - r, c1 = (v0 - s2 * x0) / (s1 - s2), c2 = x0 - c1;
+  return c1 * Math.exp(s1 * t) + c2 * Math.exp(s2 * t);
+}
+
+// ---------- bottom ζ slider (log scale, snaps to critical) ----------
+const zs = document.getElementById('zs'), zl = document.getElementById('zl'), ticks = document.getElementById('ticks');
+const ZMIN = AIR, ZMAX = 2.51, toZ = v => ZMIN * (ZMAX / ZMIN) ** (v / 1000), toV = z => 1000 * Math.log(z / ZMIN) / Math.log(ZMAX / ZMIN);
+const tickEls = [[.15, 'water'], [.8, 'oil'], [1, 'critical']].map(([z]) => { const i = document.createElement('i'); i.style.left = toV(z + (z === 1 ? 0 : AIR)) / 10 + '%'; ticks.appendChild(i); return [z, i]; });
+const regime = z => Math.abs(z - 1) < 1e-6 ? 'critical' : z < 1 ? 'underdamped' : 'overdamped';
+function syncBar() { zs.value = toV(Z[sel]); zl.textContent = `${['left', 'middle', 'right'][sel]} · ζ = ${Z[sel].toFixed(2)} · ${regime(Z[sel])}`; tickEls[2][1].classList.toggle('hot', Math.abs(Z[sel] - 1) < 1e-6); }
+zs.oninput = () => setZ(sel, toZ(+zs.value));
+zs.onchange = () => { if (Math.abs(Math.log(toZ(+zs.value))) < .12) { setZ(sel, 1); W.toast('critical damping'); } };
+function select(i) { sel = i; bobs.forEach((b, j) => b.material.emissive.setHex(j === i ? 0x333344 : 0)); syncBar(); }
+select(0);
+
+// ---------- sound: each weight hums while it moves ----------
+let actx = null, soundOn = false, voices = [];
+const snd = W.addBtn('♪', 'hear each weight die away', () => {
+  if (!actx) { actx = new AudioContext(); voices = [220, 277, 330].map(fq => { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = fq; g.gain.value = 0; o.connect(g).connect(actx.destination); o.start(); return g; }); }
+  actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6;
+});
+
+// ---------- pointer ----------
+let grab = null; const samples = [];
+W.drag(() => [...bobs, ...hits], {
+  start: (h, e) => {
+    const hb = W.pick(e, bobs);   // weights inside beakers win over the glass
+    const obj = hb ? hb.object : h.object, bi = bobs.indexOf(obj), ki = hits.indexOf(obj);
+    grab = { bi, ki, sx: e.clientX, sy: e.clientY, moved: 0, s0: surfOf(frac[Math.max(bi, ki)]), py: h.point.y, pulling: false };
+    samples.length = 0; select(Math.max(bi, ki));
+  },
+  move: (p, h, e) => {
+    const g = grab; g.moved = Math.max(g.moved, Math.hypot(e.clientX - g.sx, e.clientY - g.sy)); if (g.moved < 6) return;
+    if (g.bi >= 0) { g.pulling = true; drag = g.bi; S[g.bi] = [cl(Y0 - p.y, -1.1, 1.1), 0]; samples.push([performance.now(), S[g.bi][0]]); }
+    else { const i = g.ki; frac[i] = fracOf(cl(g.s0 + p.y - g.py, Y0 - 1.1, Y0 + .6)); applyZ(i); syncBar(); }
+  },
+  end: () => {
+    const g = grab; grab = null; if (!g) return;
+    if (g.pulling) {
+      const i = g.bi, now = performance.now(), s = samples.filter(q => now - q[0] < 110); let v = 0;
+      if (s.length >= 2 && now - s[s.length - 1][0] < 60) v = (s[s.length - 1][1] - s[0][1]) / Math.max(.016, (s[s.length - 1][0] - s[0][0]) / 1000);
+      S[i][1] = cl(v, -12, 12); drag = -1; rebase(i); return;
+    }
+    if (g.moved > 8) return;
+    if (g.bi >= 0) { S[g.bi][1] += 4; rebase(g.bi); }   // tap = kick downwards
+    else if (g.ki >= 0) { const i = g.ki; fluid[i] = (fluid[i] + 1) % 3; applyZ(i); syncBar(); W.toast(`${FLUIDS[fluid[i]].n} · ζ = ${Z[i].toFixed(2)}`); }
+  },
+});
+
+let idleT = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 9) {
+    idleT = 0; const i = Math.floor(Math.random() * 3); select(i);
+    fluid[i] = Math.floor(Math.random() * 3); frac[i] = Math.random() ** .7; applyZ(i); syncBar();
+    S.forEach((s, j) => { s[0] = .6 + Math.random() * .6; s[1] = 0; rebase(j); });
+  }
+  W.substeps(dt, h => {
+    for (let i = 0; i < 3; i++) if (i !== drag) {
+      S[i] = W.integrate(F(Z[i]), S[i], W.t, h);
+      maxErr = Math.max(maxErr, Math.abs(S[i][0] - exact(i, W.t + h - T0[i])));
+    }
+  });
+  if (drag >= 0) rebase(drag);
+  S.forEach((s, i) => {
+    const yb = Y0 - s[0]; bobs[i].position.set(XS[i], yb, 0);
+    sp[i].set(new THREE.Vector3(XS[i], TOP, 0), new THREE.Vector3(XS[i], yb + R - .02, 0));
+    if (soundOn) voices[i].gain.setTargetAtTime(Math.min(.06, .05 * Math.hypot(s[0], s[1] / P.w0)), actx.currentTime, .03);
+  });
+  if (!soundOn && voices.length) voices.forEach(g => g.gain.setTargetAtTime(0, actx.currentTime, .05));
+  const E = .5 * S[0][1] ** 2 + .5 * P.w0 ** 2 * S[0][0] ** 2;
+  W.record({ t: W.t, x_left: S[0][0], x_mid: S[1][0], x_right: S[2][0], E });
+  W.check(Z.map((z, i) => `${['left  ', 'middle', 'right '][i]} ζ = ${z.toFixed(3)} ${regime(z)}${z < 1 ? `, Q = ${(1 / (2 * z)).toFixed(1)}` : ''}  (${FLUIDS[fluid[i]].n} ${(frac[i] * 100).toFixed(0)} %)`).join('\n') + `\nmax |x − x_exact| (all) = ${maxErr.toExponential(2)}\nmethod ${W.method}, dt ${W.dt}`);
+});
+</script></body></html>

@@ -1,0 +1,127 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script></head><body>
+<script type="module">
+import { world, THREE, Drift } from './mech-core.js';
+
+const PLANETS = [{ n: 'moon', g: 1.62, c: 0xc9c9cf, r: .2 }, { n: 'earth', g: 9.81, c: 0x4a86d8, r: .26 }, { n: 'jupiter', g: 24.8, c: 0xd9a477, r: .36 }];
+const MASSES = [.5, 1, 2, 4], STIFF = [10, 20, 40, 80];
+const W = world({
+  title: 'Simple Harmonic Motion', line: 'pull or flick the weight · tap it to change the mass · tap the spring to stiffen it · tap the planet to change gravity',
+  eq: '$$m\\ddot x = -kx$$$$x(t)=x_0\\cos\\omega t+\\frac{v_0}{\\omega}\\sin\\omega t,\\quad \\omega=\\sqrt{k/m}$$$$E=\\tfrac12 m v^2+\\tfrac12 k x^2$$',
+  notes: 'Vertical mass–spring. Gravity only shifts the equilibrium by mg/k (the sag you see when the planet changes; drawn capped at 1.5 m), so x is measured from equilibrium and the period depends on neither g nor amplitude. A flick releases the weight with the pointer speed; the check uses x₀, v₀ at release. Changing m or k mid-swing restarts the analytic solution from the current state. The grey twin (compare) is a fixed 1 kg / 20 N/m reference released together with the weight.',
+  params: { m: { v: 1, min: .2, max: 5, label: 'mass', unit: 'kg' }, k: { v: 20, min: 2, max: 80, label: 'stiffness', unit: 'N/m' } },
+  plots: [{ label: 'x(t), v(t)', keys: ['x', 'v'] }, { label: 'phase portrait', keys: ['x', 'v'], xy: true }, { label: 'energy', keys: ['K', 'U', 'E'] }],
+  cam: [0, 2.6, 7.4], target: [.3, 2.2, 0], integrator: 'verlet', dt: .002,
+  onParam: () => rebase(), reset: () => reset(1, 0),
+});
+const { P } = W;
+const cl = (v, a, b) => Math.max(a, Math.min(b, v));
+const TOP = 4.6, LN = 1.6, XT = 1.7, WR = Math.sqrt(20);
+const beam = new THREE.Mesh(new THREE.BoxGeometry(4.2, .08, .4), W.mat(0x3a3a50)); beam.position.set(.5, TOP, 0); W.scene.add(beam);
+const post = W.rod(0x3a3a50, .05); W.setRod(post, new THREE.Vector3(-1.1, 0, 0), new THREE.Vector3(-1.1, TOP, 0));
+const spring = W.spring(0xc8c8e0, 16, .16);
+const springHit = new THREE.Mesh(new THREE.CylinderGeometry(.26, .26, 1, 8), new THREE.MeshBasicMaterial({ visible: false })); W.scene.add(springHit);
+const bob = W.ball(.32, 0x8fb8ff);
+const ghost = W.ball(.33, 0xffffff, { transparent: true, opacity: .08 });   // analytic solution, faint
+const ruler = new THREE.Mesh(new THREE.BoxGeometry(.02, 3, .02), W.mat(0x55556a)); ruler.position.set(.9, 2.2, 0); W.scene.add(ruler);
+const eqMark = new THREE.Mesh(new THREE.BoxGeometry(.18, .015, .015), W.mat(0x8fb8ff)); W.scene.add(eqMark);
+const trace = W.trail(0x8fb8ff, 500);
+// grey reference twin
+const tSpring = W.spring(0x6a6a80, 16, .16), tBob = W.ball(.32, 0x77778a);
+let twinOn = false; tSpring.visible = tBob.visible = false;
+// planet on the floor: sets g
+const planet = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), W.mat(PLANETS[1].c, { roughness: .8, metalness: 0 })); planet.castShadow = true; W.scene.add(planet);
+let pl = 1;
+function setPlanet(i) { pl = i; const p = PLANETS[i]; planet.material.color.setHex(p.c); planet.scale.setScalar(p.r); planet.position.set(-2.1, p.r, .7); }
+setPlanet(1);
+const sag = (m, k) => Math.min(1.5, m * PLANETS[pl].g / k);
+const Yeq = () => TOP - LN - sag(P.m, P.k);
+let Y0 = Yeq(), Y0t = TOP - LN - sag(1, 20);
+// travel limits so the weight stays between beam and floor
+const lims = () => { const y0 = Yeq(); return [Math.max(-1.6, -(TOP - .7 - y0)), Math.min(1.6, y0 - .5)]; };
+const ampLim = () => { const [lo, hi] = lims(); return Math.min(-lo, hi); };
+
+let y = [1, 0], x0 = 1, v0 = 0, maxErr = 0, E0 = 0, maxDE = 0, tw = [1, 0], twT = 0;
+const energy = () => .5 * P.m * y[1] ** 2 + .5 * P.k * y[0] ** 2;
+function capV(x, v) { const w = Math.sqrt(P.k / P.m), L = ampLim(); if (Math.hypot(x, v / w) > L) v = Math.sign(v) * w * Math.sqrt(Math.max(0, L * L - x * x)); return v; }
+function reset(a, v) { const [lo, hi] = lims(); a = cl(a, lo, hi); v = capV(a, v); x0 = a; v0 = v; y = [a, v]; W.clear(); maxErr = 0; maxDE = 0; E0 = energy(); trace.reset(); tw = [a, v]; twT = 0; }
+// parameters changed mid-swing: continue from the current state
+function rebase() { const [lo, hi] = lims(); y = [cl(y[0], lo, hi), capV(cl(y[0], lo, hi), y[1])]; x0 = y[0]; v0 = y[1]; W.clear(); maxErr = 0; maxDE = 0; E0 = energy(); }
+reset(1, 0);
+const f = (t, s) => [s[1], -P.k / P.m * s[0]];
+
+// ---------- sound: a tick each time the weight passes equilibrium ----------
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'tick at each pass through equilibrium', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(freq, vol = .05, dur = .07) {
+  if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+  o.frequency.value = freq; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(1e-4, t + dur); o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur + .02);
+}
+const cmp = W.addBtn('compare', 'grey 1 kg / 20 N/m twin, released together', () => { twinOn = !twinOn; tSpring.visible = tBob.visible = twinOn; cmp.style.opacity = twinOn ? 1 : .6; tw = [y[0], y[1]]; twT = 0; });
+
+// ---------- pointer: pull / flick the weight, tap things ----------
+let grab = null; const samples = [];
+const next = (list, v) => list.find(a => a > v + 1e-6) ?? list[0];
+W.drag(() => [bob, springHit, planet], {
+  start: (h, e) => { grab = { obj: h.object, sx: e.clientX, sy: e.clientY, moved: 0, pulling: false }; samples.length = 0; },
+  move: (p, h, e) => {
+    grab.moved = Math.max(grab.moved, Math.hypot(e.clientX - grab.sx, e.clientY - grab.sy));
+    if (grab.obj !== bob || grab.moved < 6) return;
+    const [lo, hi] = lims(); grab.pulling = true; y = [cl(Y0 - p.y, lo, hi), 0]; samples.push([performance.now(), y[0]]);
+  },
+  end: () => {
+    const g = grab; grab = null; if (!g) return;
+    if (g.pulling) {
+      const now = performance.now(), s = samples.filter(q => now - q[0] < 110); let v = 0;
+      if (s.length >= 2 && now - s[s.length - 1][0] < 60) v = (s[s.length - 1][1] - s[0][1]) / Math.max(.016, (s[s.length - 1][0] - s[0][0]) / 1000);
+      reset(y[0], cl(v, -10, 10)); if (Math.abs(v0) > .3) W.toast(`flick · v₀ = ${v0.toFixed(2)} m/s`);
+      return;
+    }
+    if (g.moved > 8) return;
+    const T = () => (2 * Math.PI * Math.sqrt(P.m / P.k)).toFixed(2);
+    if (g.obj === bob) { W.setParam('m', next(MASSES, P.m)); rebase(); W.toast(`m = ${P.m} kg · T = ${T()} s`); }
+    else if (g.obj === springHit) { W.setParam('k', next(STIFF, P.k)); rebase(); W.toast(`k = ${P.k} N/m · T = ${T()} s`); }
+    else if (g.obj === planet) { setPlanet((pl + 1) % 3); rebase(); W.toast(`${PLANETS[pl].n} · g = ${PLANETS[pl].g} m/s² · T still ${T()} s`); }
+  },
+});
+
+const idleAmp = new Drift(.4, 1.5, 8, 20);
+let idleT = 0, lastX = y[0], lastT = 0;
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 12) {
+    idleT = 0; const r = Math.random();
+    if (r < .4) W.setParam('m', MASSES[Math.floor(Math.random() * 4)]); else if (r < .8) W.setParam('k', STIFF[Math.floor(Math.random() * 4)]); else setPlanet(Math.floor(Math.random() * 3));
+    if (!twinOn) cmp.onclick();
+    reset(idleAmp.update(12) * (Math.random() < .5 ? 1 : -1), 0);
+  }
+  const pulling = grab?.pulling, w = Math.sqrt(P.k / P.m);
+  if (!pulling) {
+    W.substeps(dt, h => {
+      y = W.integrate(f, y, W.t, h);
+      const t = W.t + h, xe = x0 * Math.cos(w * t) + v0 / w * Math.sin(w * t);
+      maxErr = Math.max(maxErr, Math.abs(y[0] - xe));
+      maxDE = Math.max(maxDE, Math.abs(energy() - E0) / (E0 || 1));
+    });
+    twT += dt;
+  }
+  if (Math.sign(y[0]) !== Math.sign(lastX) && !pulling) blip(80 * w);
+  const twX = tw[0] * Math.cos(WR * twT) + tw[1] / WR * Math.sin(WR * twT);
+  if (twinOn && Math.sign(twX) !== Math.sign(lastT) && !pulling) blip(80 * WR, .025);
+  lastX = y[0]; lastT = twX;
+  Y0 += (Yeq() - Y0) * Math.min(1, dt * 5); Y0t += (TOP - LN - sag(1, 20) - Y0t) * Math.min(1, dt * 5);
+  const sc = Math.cbrt(P.m), yb = Y0 - y[0];
+  bob.position.set(0, yb, 0); bob.scale.setScalar(sc);
+  ghost.position.set(0, Y0 - (x0 * Math.cos(w * W.t) + v0 / w * Math.sin(w * W.t)), 0); ghost.visible = !pulling; ghost.scale.setScalar(sc);
+  const a = new THREE.Vector3(0, TOP, 0), b = new THREE.Vector3(0, yb + .3 * sc, 0);
+  spring.set(a, b); W.setRod(springHit, a, b);
+  spring.material.color.setHSL(.66, .2 + .5 * (STIFF.indexOf(P.k) + 1) / 4, .82 - .1 * Math.log2(P.k / 10) / 3);
+  ruler.position.y = Y0; eqMark.position.set(.9, Y0, 0);
+  if (twinOn) { const yt = Y0t - cl(twX, -(TOP - .7 - Y0t), Y0t - .5); tBob.position.set(XT, yt, 0); tSpring.set(new THREE.Vector3(XT, TOP, 0), new THREE.Vector3(XT, yt + .3, 0)); }
+  planet.rotation.y += dt * .3;
+  trace.position.x += dt * .5; trace.push(new THREE.Vector3(.6 - trace.position.x, yb, 0));   // strip-chart: points drift right
+  if (trace.position.x > 30) trace.position.x = 0, trace.reset();
+  const K = .5 * P.m * y[1] ** 2, U = .5 * P.k * y[0] ** 2;
+  W.record({ t: W.t, x: y[0], v: y[1], K, U, E: K + U });
+  W.check(`T = 2π/ω = ${(2 * Math.PI / w).toFixed(4)} s  (m ${P.m} kg, k ${P.k} N/m)\nx₀ = ${x0.toFixed(3)} m, v₀ = ${v0.toFixed(3)} m/s\nmax |x − x_exact| = ${maxErr.toExponential(2)} m\nmax |ΔE|/E₀ = ${maxDE.toExponential(2)}\ng = ${PLANETS[pl].g} (${PLANETS[pl].n}): sag mg/k = ${(P.m * PLANETS[pl].g / P.k).toFixed(3)} m, T unchanged\nmethod ${W.method}, dt ${W.dt}`);
+});
+</script></body></html>

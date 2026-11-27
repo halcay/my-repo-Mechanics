@@ -1,0 +1,142 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.fbar .row{display:grid;grid-template-columns:1fr;width:100%;gap:4px;justify-items:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0;height:8px}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar">
+  <div class="row"><div class="ticks" id="tg"></div><input id="gr" type="range" min="0" max="5" step="0.05" value="0.5"><span id="gl">gap</span></div>
+  <div class="row"><div class="ticks" id="tc"></div><input id="cr" type="range" min="0" max="0.5" step="0.001" value="0.008"><span id="cl">damping</span></div>
+</div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const G = 9.81, N = 5, R = .1, L = 1.2, TOP = 2.2;
+const BT = [
+  { n: 'steel', M: .2, c: 0xd0d0e0, o: { metalness: 1, roughness: .12 } },
+  { n: 'tungsten', M: .5, c: 0xc8a040, o: { metalness: 1, roughness: .2 } },
+  { n: 'aluminium', M: .07, c: 0x9ab8d8, o: { metalness: .6, roughness: .35 } },
+  { n: 'rubber', M: .03, c: 0xc83c3c, o: { metalness: 0, roughness: .9 }, soft: true },
+];
+const W = world({
+  title: 'Newton’s Cradle', line: 'drag a ball to lift it · two fingers (or shift-release) for both sides · tap a ball to swap its material',
+  eq: '$$\\ddot\\theta_i=-\\frac gL\\sin\\theta_i+\\frac{Q_i}{m_iL^2}$$$$F_{\\text{contact}}=k\\,\\delta^{3/2}(1+\\alpha\\dot\\delta)\\quad(\\text{Hertz, Hunt–Crossley})$$$$\\textstyle\\sum p\\ \\text{and}\\ \\sum E\\ \\text{conserved in each elastic impact}$$$$\\text{two balls: } v_2\'=\\frac{2m_1}{m_1+m_2}u_1,\\quad v_1\'=\\frac{m_1-m_2}{m_1+m_2}u_1$$',
+  notes: 'Each ball is a pendulum; neighbours interact through a stiff Hertzian contact, integrated with a 10 µs step. Momentum and energy together force “n in, n out” only when all masses are equal. Tap a ball to swap it (same size): tungsten (0.5 kg), aluminium (0.07 kg), rubber (0.03 kg, soft and lossy: k/500, α = 0.4), back to steel (0.2 kg). A heavy ball striking a light one keeps moving; a light one bounces back; rubber swallows the pulse. The gap is the clearance between hanging balls: with zero gap the chain is touching and the pulse smears. Drag to lift; balls on that side come along.',
+  params: { c: { v: .008, min: 0, max: .5, step: .001, label: 'damping α', unit: 's/m' }, k: { v: 5e7, min: 1e6, max: 2e8, step: 1e6, label: 'Hertz k', unit: 'N/m^1.5' }, gap: { v: .5, min: 0, max: 5, step: .05, label: 'gap', unit: 'mm' } },
+  plots: [{ label: 'angles (left, middle, right)', keys: ['th1', 'th3', 'th5'] }, { label: 'energy', keys: ['E'] }],
+  cam: [0, 1.6, 4], target: [0, 1.2, 0], dt: 1e-5, reset: () => { bt.fill(0); styleAll(); lift(1); },
+  onParam: k => { syncBars(); if (k === 'gap') lift(1); },
+});
+const { P } = W;
+
+// ---------- sound (off by default) ----------
+let AC = null, snd = false;
+const sb = W.addBtn('♪', 'sound', () => { snd = !snd; if (snd && !AC) AC = new AudioContext(); AC?.resume(); sb.style.opacity = snd ? 1 : .6; }); sb.style.opacity = .6;
+function click(v, soft) {
+  if (!snd || !AC || v < .05) return; const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+  o.frequency.value = soft ? 180 + Math.random() * 40 : 2400 + Math.random() * 300; if (soft) o.type = 'triangle';
+  g.gain.setValueAtTime(Math.min(.15, v * .1), t); g.gain.exponentialRampToValueAtTime(1e-4, t + (soft ? .09 : .05)); o.connect(g).connect(AC.destination); o.start(); o.stop(t + .1);
+}
+
+// ---------- scene ----------
+const frame = new THREE.Group(); W.scene.add(frame);
+for (const z of [-.4, .4]) { const b = W.rod(0x55556a, .025); W.setRod(b, new THREE.Vector3(-.8, TOP, z), new THREE.Vector3(.8, TOP, z)); for (const x of [-.8, .8]) { const p = W.rod(0x55556a, .025); W.setRod(p, new THREE.Vector3(x, 0, z), new THREE.Vector3(x, TOP, z)); } }
+const PX = i => (i - (N - 1) / 2) * (2 * R + P.gap / 1000);
+const bt = new Array(N).fill(0);
+const balls = Array.from({ length: N }, () => W.ball(R, 0xd0d0e0, { metalness: 1, roughness: .12 }));
+function styleAll() { balls.forEach((b, i) => { const t = BT[bt[i]]; b.material.dispose(); b.material = W.mat(t.c, t.o); }); }
+const M = i => BT[bt[i]].M;
+const wg = new THREE.BufferGeometry(), wp = new Float32Array(N * 12); wg.setAttribute('position', new THREE.BufferAttribute(wp, 3));
+const wires = new THREE.LineSegments(wg, new THREE.LineBasicMaterial({ color: 0x9a9ab8 })); wires.frustumCulled = false; W.scene.add(wires);
+let th = new Float64Array(N), om = new Float64Array(N), held = false, pinned = false, E0 = 0, peakV = new Float64Array(N);
+const energy = () => { let E = 0; for (let i = 0; i < N; i++) E += .5 * M(i) * (L * om[i]) ** 2 + M(i) * G * L * (1 - Math.cos(th[i])); return E; };
+function release() { pinned = false; W.t = 0; W.clear(); E0 = energy(); peakV.fill(0); }
+function lift(n, m = 0) { th.fill(0); om.fill(0); for (let i = 0; i < n; i++) th[i] = -.6; for (let i = N - m; i < N; i++) th[i] = .6; release(); }
+lift(1);
+const pos = i => [PX(i) + L * Math.sin(th[i]), TOP - L * Math.cos(th[i])];
+
+// ---------- sliders ----------
+const gr = document.getElementById('gr'), gl = document.getElementById('gl'), cr = document.getElementById('cr'), cl = document.getElementById('cl');
+const mk = (id, vals, lo, hi) => vals.forEach(v => { const i = document.createElement('i'); i.style.left = ((v - lo) / (hi - lo) * 100) + '%'; document.getElementById(id).appendChild(i); });
+mk('tg', [0, .5, 1, 2], 0, 5); mk('tc', [0, .008, .05, .2], 0, .5);
+function syncBars() { gr.value = P.gap; cr.value = P.c; gl.textContent = P.gap < .01 ? 'gap 0 · balls touching' : `gap ${P.gap.toFixed(2)} mm`; cl.textContent = P.c < .001 ? 'damping off · perfectly elastic' : `damping α ${P.c.toFixed(3)} s/m`; }
+gr.oninput = () => { W.setParam('gap', +gr.value); syncBars(); };
+gr.onchange = () => { let v = +gr.value; for (const t of [0, .5, 1, 2]) if (Math.abs(v - t) < .12) v = t; W.setParam('gap', v); syncBars(); lift(1); };
+cr.oninput = () => { W.setParam('c', +cr.value); syncBars(); };
+cr.onchange = () => { let v = +cr.value; for (const t of [0, .008, .05, .2]) if (Math.abs(v - t) < .004) v = t; W.setParam('c', v); syncBars(); };
+syncBars();
+
+// ---------- pointer: multi-touch lift, tap to swap ----------
+const el = W.renderer.domElement, holds = new Map(), zplane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+function setLift(i, p) {
+  const a = Math.max(-1.2, Math.min(1.2, Math.atan2(p.x - PX(i), TOP - p.y)));
+  if (i < N / 2) { for (let j = 0; j < N; j++) if (j <= i) th[j] = Math.min(0, a); else if (th[j] < 0) th[j] = 0; }
+  else { for (let j = 0; j < N; j++) if (j >= i) th[j] = Math.max(0, a); else if (th[j] > 0) th[j] = 0; }
+  om.fill(0);
+}
+el.addEventListener('pointerdown', e => {
+  const h = W.pick(e, balls); if (!h) return;
+  holds.set(e.pointerId, { i: balls.indexOf(h.object), moved: false, x: e.clientX, y: e.clientY });
+  W.controls.enabled = false; el.setPointerCapture(e.pointerId);
+});
+el.addEventListener('pointermove', e => {
+  const H = holds.get(e.pointerId); if (!H) return;
+  if (!H.moved && Math.hypot(e.clientX - H.x, e.clientY - H.y) < 6) return;
+  if (!H.moved) { H.moved = true; if (!pinned) om.fill(0); }
+  held = true; const p = W.rayPlane(e, zplane); if (p) setLift(H.i, p);
+});
+const up = e => {
+  const H = holds.get(e.pointerId); if (!H) return; holds.delete(e.pointerId);
+  if (!H.moved) { const i = H.i; bt[i] = (bt[i] + 1) % BT.length; styleAll(); W.toast(`ball ${i + 1}: ${BT[bt[i]].n} · ${(BT[bt[i]].M * 1000).toFixed(0)} g`); }
+  if (holds.size) return;
+  W.controls.enabled = true;
+  if (H.moved) { held = false; if (e.shiftKey) { pinned = true; W.toast('held — now lift the other side'); } else release(); }
+};
+el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+
+// ---------- buttons ----------
+for (let n = 1; n <= 3; n++) W.addBtn(String(n), `lift ${n}`, () => lift(n));
+W.addBtn('1+1', 'lift one on each side', () => lift(1, 1));
+W.addBtn('2+1', 'two from the left, one from the right', () => lift(2, 1));
+W.addBtn('steel', 'all balls back to steel', () => { bt.fill(0); styleAll(); lift(1); });
+
+// ---------- loop ----------
+let idleT = 0, wasContact = new Array(N - 1).fill(false);
+W.run(dt => {
+  if (W.idle && (idleT += dt) > 14) { idleT = 0;
+    if (Math.random() < .3) { bt.fill(0); bt[Math.floor(Math.random() * N)] = 1 + Math.floor(Math.random() * 3); } else bt.fill(0); styleAll();
+    const r = Math.random(); r < .25 ? lift(1, 1) : r < .4 ? lift(2, 1) : lift(1 + Math.floor(Math.random() * 3)); }
+  if (!held && !pinned) {
+    const f = new Float64Array(N - 1), Q = new Float64Array(N);
+    const step = h => {
+      Q.fill(0);
+      for (let i = 0; i < N - 1; i++) {
+        const xa = PX(i) + L * Math.sin(th[i]), xb = PX(i + 1) + L * Math.sin(th[i + 1]), d = 2 * R - (xb - xa);
+        if (d > 0) { const dd = -(L * Math.cos(th[i + 1]) * om[i + 1] - L * Math.cos(th[i]) * om[i]);
+          const soft = BT[bt[i]].soft || BT[bt[i + 1]].soft, k = soft ? P.k / 500 : P.k, al = soft ? .4 : P.c;
+          const F = Math.max(0, k * d ** 1.5 * (1 + al * dd));   // Hunt–Crossley damping
+          Q[i] -= F * L * Math.cos(th[i]); Q[i + 1] += F * L * Math.cos(th[i + 1]); f[i] = Math.max(f[i], F); }
+      }
+      for (let i = 0; i < N; i++) { om[i] += (-G / L * Math.sin(th[i]) + Q[i] / (M(i) * L * L)) * h; th[i] += om[i] * h; }
+    };
+    W.substeps(Math.min(dt, 1 / 60), step);
+    for (let i = 0; i < N - 1; i++) { const c = f[i] > 0; if (c && !wasContact[i]) click(Math.abs(om[i] - om[i + 1]) * L, BT[bt[i]].soft || BT[bt[i + 1]].soft); wasContact[i] = c; }
+    for (let i = 0; i < N; i++) peakV[i] = Math.max(peakV[i], Math.abs(L * om[i]));
+  }
+  for (let i = 0; i < N; i++) { const [x, y] = pos(i); balls[i].position.set(x, y, 0);
+    wp.set([PX(i), TOP, -.4, x, y, 0, PX(i), TOP, .4, x, y, 0], i * 12); }
+  wg.attributes.position.needsUpdate = true;
+  const E = energy(); let p = 0; for (let i = 0; i < N; i++) p += M(i) * L * om[i] * Math.cos(th[i]);
+  const moving = [...th].map((t, i) => Math.abs(t) > .05 || Math.abs(om[i]) > .3).reduce((a, b) => a + b, 0);
+  W.record({ t: W.t, th1: th[0], th3: th[2], th5: th[4], E });
+  const uniform = bt.every(b => b === bt[0]);
+  W.check(`balls ${bt.map(b => BT[b].n).join(' · ')}${uniform ? '' : '\n(unequal masses: “n in, n out” no longer holds)'}\ngap ${P.gap.toFixed(2)} mm, α ${P.c.toFixed(3)} s/m${held || pinned ? '\nheld — release to start' : ''}\ntotal energy ${E.toFixed(4)} J (at release ${E0.toFixed(4)} J, ${E0 > 0 ? ((1 - E / E0) * 100).toFixed(2) : '0'} % lost)\nhorizontal momentum ${p.toFixed(4)} kg·m/s\npeak speeds ${[...peakV].map(v => v.toFixed(2)).join(' ')} m/s\nballs in motion ${moving}`);
+});
+</script></body></html>

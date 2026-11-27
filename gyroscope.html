@@ -1,0 +1,269 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="vr" type="range" min="0" max="900" step="1" value="300"><span id="vl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const G = 9.81, RW = .33, DC = .18, DW = .31, WTS = [0, .5, 1, 2], PIV = new THREE.Vector3(0, 2.05, 0);
+const W = world({
+  title: 'Gyroscope', line: 'flick the tyre to spin it · drag the handle to tilt the axle · tap the hook to hang a weight · try the swivel stool',
+  eq: '$$I_1\\dot\\omega_1=(I_1-I_3)\\,\\omega_2\\omega_3+\\tau_1,\\quad I_1\\dot\\omega_2=(I_3-I_1)\\,\\omega_3\\omega_1+\\tau_2,\\quad I_3\\dot\\omega_3=\\tau_3$$$$\\boldsymbol\\tau=\\ell\\,\\hat e_3\\times(-mg\\,\\hat{\\mathbf y}),\\qquad \\dot q=\\tfrac12\\,q\\otimes(0,\\boldsymbol\\omega)$$$$\\Omega_p\\approx\\frac{mg\\ell}{I_3\\omega_3},\\qquad mg\\ell=\\Omega I_3\\omega_3-\\Omega^2I_1\\cos\\theta\\ \\text{(exact steady)},\\qquad \\omega_{nut}\\approx\\frac{I_3\\omega_3}{I_1}$$$$\\text{stool: } I_s\\dot\\Psi+I_3\\omega_3\\cos\\alpha=L_z$$',
+  notes: 'Bicycle wheel (rim-heavy, I₃ = 0.85 M R², R = 0.33 m) on an axle whose end is tied to a string; the knot is treated as a fixed frictionless point (a real string can only pull, and lets the knot wander a little). Body frame at the knot, ê₃ along the axle; full rigid-body equations in the body frame, orientation as a unit quaternion renormalised every step. Verlet does not apply to this first-order state, so it falls back to rk4. A weight on the far end raises mℓ and I₁. Bearing friction c₃ slows the spin, a small knot friction c_p damps nutation; the check adds the energy they dissipated back in, so E + W_diss should stay constant. Release from rest gives the cusped (pseudo-regular) motion; tilted releases give loops. Stool: the wheel spin relative to the hands is kept fixed and the stool turns so that the vertical angular momentum is conserved (minus its bearing loss).',
+  params: { M: { v: 2, min: .8, max: 4, step: .1, label: 'wheel mass', unit: 'kg' }, c3: { v: .0004, min: 0, max: .005, step: .0001, label: 'bearing c₃', unit: 'N·m·s' }, cp: { v: .004, min: 0, max: .05, step: .001, label: 'knot c_p', unit: 'N·m·s' }, Is: { v: 3, min: 1.5, max: 6, step: .1, label: 'stool I_s', unit: 'kg·m²' } },
+  plots: [{ label: 'axle elevation (deg)', keys: ['el'] }, { label: 'precession Ω measured vs mgℓ/I₃ω₃ (rad/s)', keys: ['Om', 'Oth'] }],
+  cam: [1.6, 2.6, 4.2], target: [0, 1.7, 0], integrator: 'rk4', dt: .001,
+  reset: () => { stoolMode(false); launch(30, 0, true); },
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'gyroscope', DISC = { reverse: 'spin it the other way: it turns the other way', nutation: 'nodding loops (nutation)', heavy: 'two kilos on the end and it still floats', rise: 'the axle climbs above level', fall: 'too slow: it just hangs', stool: 'flip the wheel, the stool turns' };
+const loadJ = k => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (e) { return {}; } };
+const saveJ = (k, o) => { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+function found(id) { const a = loadJ('mech-found'); a[PAGE] = { ...(a[PAGE] || {}) }; if (a[PAGE][id]) return; a[PAGE][id] = true; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = () => { const s = loadJ('mech-score')[PAGE]; return typeof s === 'number' ? s : (s && s.best) || 0; };
+let score = 0, bestV = bestOf(), goalTxt = '';
+function goal(t) { const h = `${t}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalTxt) { goalTxt = h; goalEl.innerHTML = h; } }
+function win(pts, msg) { score += pts; bestV = Math.max(bestV, score); const s = loadJ('mech-score'), o = s[PAGE] && typeof s[PAGE] === 'object' ? s[PAGE] : {}; s[PAGE] = { ...o, best: bestV, last: score }; saveJ('mech-score', s); goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+let actx = null, soundOn = false, hum = null;
+const snd = W.addBtn('♪', 'sound', () => { if (!actx) { actx = new AudioContext(); const o = actx.createOscillator(), g = actx.createGain(); o.type = 'sawtooth'; g.gain.value = 0; o.connect(g).connect(actx.destination); o.start(); hum = { o, g }; } actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05) { if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, actx.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- wheel model ----------
+function wheel() {
+  const g = new THREE.Group(), add = (geo, mat) => { const m = new THREE.Mesh(geo, mat); m.castShadow = true; g.add(m); return m; };
+  add(new THREE.TorusGeometry(RW, .022, 12, 64), W.mat(0x1c1c20, { metalness: 0, roughness: .9 })).userData.tag = 'tyre';
+  add(new THREE.TorusGeometry(RW - .028, .011, 8, 64), W.mat(0xd8dae0, { metalness: .9, roughness: .25 })).userData.tag = 'tyre';
+  const N = 32, pos = [];
+  for (let i = 0; i < N; i++) { const a = i / N * Math.PI * 2, b = a + (i % 2 ? .25 : -.25), z = i % 2 ? .025 : -.025; pos.push(Math.cos(b) * .03, Math.sin(b) * .03, z, Math.cos(a) * (RW - .035), Math.sin(a) * (RW - .035), 0); }
+  const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.add(new THREE.LineSegments(sg, new THREE.LineBasicMaterial({ color: 0xaab0bb })));
+  add(new THREE.CylinderGeometry(.03, .03, .07, 16).rotateX(Math.PI / 2), W.mat(0x8a8d96, { metalness: .9 }));
+  add(new THREE.BoxGeometry(.03, .05, .012), W.mat(0xff7a1a, { emissive: 0x401800 })).position.set(0, RW * .62, 0);
+  add(new THREE.CylinderGeometry(.005, .005, .03, 6), W.mat(0x999999)).position.set(RW - .05, 0, 0);
+  const hit = new THREE.Mesh(new THREE.TorusGeometry(RW - .01, .07, 6, 24), new THREE.MeshBasicMaterial({ visible: false })); hit.userData.tag = 'tyre'; g.add(hit);
+  return g;
+}
+// hanging rig: the body group sits at the knot, local z = axle
+const body = new THREE.Group(); body.position.copy(PIV); W.scene.add(body);
+const wh = wheel(); wh.position.z = DC; body.add(wh);
+const axle = new THREE.Mesh(new THREE.CylinderGeometry(.008, .008, DW + .02, 10).rotateX(Math.PI / 2), W.mat(0xcfd2da, { metalness: .9 })); axle.position.z = (DW + .02) / 2 - .01; body.add(axle);
+const grip = new THREE.Mesh(new THREE.CylinderGeometry(.02, .02, .09, 16).rotateX(Math.PI / 2), W.mat(0x2a2a30, { metalness: 0, roughness: .9 })); grip.position.z = DW - .04; grip.userData.tag = 'grip'; body.add(grip);
+const gripHit = new THREE.Mesh(new THREE.SphereGeometry(.09, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); gripHit.position.z = DW - .04; gripHit.userData.tag = 'grip'; body.add(gripHit);
+const eye = new THREE.Mesh(new THREE.TorusGeometry(.015, .004, 6, 16), W.mat(0xcccccc, { metalness: .9 })); body.add(eye);
+const hook = new THREE.Group(); W.scene.add(hook);
+const hookWire = W.rod(0xaaaaaa, .003); W.scene.remove(hookWire); hook.add(hookWire);
+const weight = new THREE.Mesh(new THREE.CylinderGeometry(.04, .04, 1, 20), W.mat(0x55555f, { metalness: .7, roughness: .4 })); weight.castShadow = true; hook.add(weight);
+const hookHit = new THREE.Mesh(new THREE.SphereGeometry(.08, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); hookHit.userData.tag = 'hook'; hook.add(hookHit);
+// stand, beam and string
+const wood = W.mat(0x8a6a48, { metalness: 0, roughness: .8 });
+const pole = new THREE.Mesh(new THREE.BoxGeometry(.08, 3.2, .08), wood); pole.position.set(-1.3, 1.6, 0); pole.castShadow = true; W.scene.add(pole);
+const beam = new THREE.Mesh(new THREE.BoxGeometry(1.55, .08, .08), wood); beam.position.set(-.55, 3.2, 0); beam.castShadow = true; W.scene.add(beam);
+const foot = new THREE.Mesh(new THREE.BoxGeometry(.8, .05, .6), wood); foot.position.set(-1.3, .025, 0); W.scene.add(foot);
+const string = W.rod(0xf5e6c0, .003); W.setRod(string, new THREE.Vector3(0, 3.16, 0), PIV);
+const trail = W.trail(0xf5e6c0, 700);
+
+// ---------- physics: heavy symmetric top about the knot ----------
+let y = [Math.SQRT1_2, 0, Math.SQRT1_2, 0, 0, 0, 30], wi = 0, held = false, Ediss = 0, Lyf = 0, E0 = 0, Ly0 = 0;
+const IN = { mt: 2, l: DC, I1: .1, I3: .2 };
+function inertia() { const mw = WTS[wi], M = P.M, mt = M + mw, I3 = .85 * M * RW * RW; Object.assign(IN, { mt, l: (M * DC + mw * DW) / mt, I3, I1: I3 / 2 + M * DC * DC + mw * DW * DW + .003 }); }
+inertia();
+const gam = s => [2 * (s[1] * s[2] + s[0] * s[3]), 1 - 2 * (s[1] * s[1] + s[3] * s[3]), 2 * (s[2] * s[3] - s[0] * s[1])];
+function f(t, s) {
+  const [qw, qx, qy, qz, w1, w2, w3] = s, [gx, gy, gz] = gam(s), { mt, l, I1, I3 } = IN, k = mt * G * l;
+  return [-.5 * (qx * w1 + qy * w2 + qz * w3), .5 * (qw * w1 + qy * w3 - qz * w2), .5 * (qw * w2 + qz * w1 - qx * w3), .5 * (qw * w3 + qx * w2 - qy * w1),
+    ((I1 - I3) * w2 * w3 + k * gy - P.cp * w1) / I1, ((I3 - I1) * w3 * w1 - k * gx - P.cp * w2) / I1, -P.c3 * w3 / I3];
+}
+const energy = s => { const g = gam(s); return .5 * (IN.I1 * (s[4] * s[4] + s[5] * s[5]) + IN.I3 * s[6] * s[6]) + IN.mt * G * IN.l * g[2]; };
+const Lvert = s => { const g = gam(s); return IN.I1 * (s[4] * g[0] + s[5] * g[1]) + IN.I3 * s[6] * g[2]; };
+const losses = s => { const g = gam(s); return [P.cp * (s[4] * s[4] + s[5] * s[5]) + P.c3 * s[6] * s[6], -P.cp * (s[4] * g[0] + s[5] * g[1]) - P.c3 * s[6] * g[2]]; };
+function norm(s) { const n = Math.hypot(s[0], s[1], s[2], s[3]); for (let i = 0; i < 4; i++) s[i] /= n; return s; }
+function baseline() { E0 = energy(y); Ly0 = Lvert(y); Ediss = 0; Lyf = 0; }
+const e3w = s => { const [qw, qx, qy, qz] = s; return new THREE.Vector3(2 * (qx * qz + qw * qy), 2 * (qy * qz - qw * qx), 1 - 2 * (qx * qx + qy * qy)); };
+// steady slow precession for the current tilt
+function steadyOmega(s) { const c = gam(s)[2], h = IN.I3 * s[6], k = IN.mt * G * IN.l; if (Math.abs(h) < 1e-6) return 0; if (Math.abs(c) < 1e-4) return k / h; const disc = h * h - 4 * IN.I1 * c * k; if (disc < 0) return NaN; return (h - Math.sign(h) * Math.sqrt(disc)) / (2 * IN.I1 * c); }
+function launch(w3, elevDeg = 0, steady = true, az = Math.random() * 6.28) {
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(Math.cos(az) * Math.cos(elevDeg * Math.PI / 180), Math.sin(elevDeg * Math.PI / 180), -Math.sin(az) * Math.cos(elevDeg * Math.PI / 180)));
+  y = [q.w, q.x, q.y, q.z, 0, 0, w3];
+  if (steady) { const O = steadyOmega(y), g = gam(y); if (isFinite(O)) { y[4] = O * g[0]; y[5] = O * g[1]; y[6] = w3 + O * g[2]; } }
+  arm(); baseline(); trail.reset();
+}
+
+// ---------- measurement buffers ----------
+let phiU = 0, phiPrev = null, hist = [], maxT = [], ePrev = [0, 0], turns = 0, armed = true, lastSign = 0, nutAmp = 0;
+function arm() { turns = 0; armed = true; hist = []; maxT = []; phiPrev = null; }
+const elevOf = s => Math.asin(Math.max(-1, Math.min(1, gam(s)[2])));
+function physStep(h) {
+  const L0 = losses(y), y1 = norm(W.integrate(f, y, W.t, h)), L1 = losses(y1);
+  Ediss += (L0[0] + L1[0]) / 2 * h; Lyf += (L0[1] + L1[1]) / 2 * h; y = y1;
+  const e = elevOf(y); if (ePrev[1] < ePrev[0] && ePrev[0] > e) { maxT.push(W.t); if (maxT.length > 8) maxT.shift(); } ePrev = [e, ePrev[0]];
+}
+if (W.method === 'verlet') W.method = 'rk4';
+const _int = W.integrate; W.integrate = (fn, s, t, h) => (W.method === 'verlet' ? INT_RK4 : _int)(fn, s, t, h);
+const INT_RK4 = (fn, s, t, h) => { const m = W.method; W.method = 'rk4'; const r = _int(fn, s, t, h); W.method = m; return r; };
+
+// ---------- swivel stool ----------
+const st = { on: false, psi: 0, wp: 0, al: 0, alT: 0, w3: 25, phase: 0, L0: 0, Lf: 0, hand: false };
+const stoolG = new THREE.Group(); stoolG.position.set(1.9, 0, -1.2); stoolG.visible = false; W.scene.add(stoolG);
+const rotG = new THREE.Group(); stoolG.add(rotG);
+{ const skin = W.mat(0xe8c4b0, { metalness: 0, roughness: .8 }), cloth = W.mat(0x5a8a5a, { metalness: 0, roughness: .8 }), dark = W.mat(0x2a2a33, { metalness: 0, roughness: .7 });
+  const mk = (geo, mat, x, yy, z, p = rotG) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, yy, z); m.castShadow = true; p.add(m); return m; };
+  mk(new THREE.CylinderGeometry(.32, .36, .05, 32), W.mat(0x333344), 0, .025, 0, stoolG);
+  mk(new THREE.CylinderGeometry(.04, .04, .5, 12), W.mat(0x999aa8, { metalness: .8 }), 0, .3, 0);
+  mk(new THREE.CylinderGeometry(.26, .24, .07, 32), W.mat(0x8a2e2e, { metalness: 0 }), 0, .58, 0);
+  mk(new THREE.CapsuleGeometry(.17, .38, 6, 16), cloth, 0, .98, 0); mk(new THREE.SphereGeometry(.13, 24, 16), skin, 0, 1.42, 0);
+  [-.1, .1].forEach(x => { mk(new THREE.BoxGeometry(.13, .12, .42), dark, x, .66, .2); mk(new THREE.BoxGeometry(.11, .45, .12), dark, x, .45, .4); });
+  const hit = new THREE.Mesh(new THREE.CylinderGeometry(.35, .35, 1.2, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.position.y = .8; hit.userData.tag = 'stool'; rotG.add(hit); }
+const hw = new THREE.Group(); hw.position.set(0, 1.25, .45); rotG.add(hw);
+const wh2 = wheel(); wh2.traverse(o => { if (o.userData.tag === 'tyre') o.userData.tag = 'flip'; }); hw.add(wh2);
+const ax2 = new THREE.Mesh(new THREE.CylinderGeometry(.01, .01, .5, 8).rotateX(Math.PI / 2), W.mat(0xcfd2da, { metalness: .9 })); hw.add(ax2);
+const arms2 = [0, 1].map(() => { const a = W.rod(0xe8c4b0, .045); W.scene.remove(a); rotG.add(a); return a; });
+function stoolMode(on) {
+  st.on = on; stoolG.visible = on; body.visible = hook.visible = string.visible = trail.visible = !on;
+  W.controls.target.set(on ? 1.9 : 0, on ? 1.1 : 1.7, on ? -1.2 : 0);
+  if (on) { st.psi = 0; st.wp = 0; st.al = st.alT = 0; st.w3 = Math.max(20, Math.abs(y[6])) * Math.sign(y[6] || 1); st.L0 = P.Is * st.wp + IN.I3 * st.w3 * Math.cos(st.al); st.Lf = 0; }
+}
+function stoolStep(h) {
+  const ad = Math.max(-3.5, Math.min(3.5, (st.alT - st.al) * 5)), a0 = st.al, t0 = W.t, I3 = .85 * P.M * RW * RW;
+  const fs = (t, s) => { const a = a0 + ad * (t - t0); return [s[1], (I3 * st.w3 * Math.sin(a) * ad - P.c3 * 20 * s[1]) / P.Is]; };
+  const w0 = st.wp, r = _int(fs, [st.psi, st.wp], t0, h); st.psi = r[0]; st.wp = r[1]; st.al = a0 + ad * h; st.phase += st.w3 * h;
+  st.Lf += -P.c3 * 20 * (w0 + st.wp) / 2 * h;
+}
+function flip() { if (!st.on) return; st.alT = st.alT > 1 ? 0 : Math.PI; blip(500, .2); }
+
+// ---------- pointer ----------
+let ptr = null;
+const tagOf = o => { while (o && !o.userData.tag) o = o.parent; return o ? o.userData.tag : null; };
+const wc = new THREE.Vector3(), nAx = new THREE.Vector3(), uu = new THREE.Vector3(), vv = new THREE.Vector3();
+function wheelBasis() { wh.getWorldPosition(wc); nAx.copy(e3w(y)); uu.set(0, 1, 0); if (Math.abs(nAx.y) > .9) uu.set(1, 0, 0); uu.cross(nAx).normalize(); vv.crossVectors(nAx, uu); }
+W.drag(() => st.on ? [stoolG] : [wh, gripHit, grip, hookHit], {
+  plane: h => { const t = tagOf(h.object); if (t === 'tyre') { wheelBasis(); return new THREE.Plane().setFromNormalAndCoplanarPoint(nAx, wc); } if (t === 'stool') return new THREE.Plane(new THREE.Vector3(0, 1, 0), -.9); return new THREE.Plane().setFromNormalAndCoplanarPoint(W.camera.getWorldDirection(new THREE.Vector3()), h.point); },
+  start: (h, e) => { ptr = { tag: tagOf(h.object), sx: e.clientX, sy: e.clientY, moved: 0, a: null, t: performance.now(), rate: 0 }; if (ptr.tag === 'stool') st.hand = true; },
+  move: (p, h, e) => {
+    const q = ptr; if (!q) return; q.moved = Math.max(q.moved, Math.hypot(e.clientX - q.sx, e.clientY - q.sy)); if (q.moved < 6) return;
+    const now = performance.now(), dt = Math.max(.008, (now - q.t) / 1000);
+    if (q.tag === 'tyre') { const d = p.clone().sub(wc), a = Math.atan2(d.dot(vv), d.dot(uu)); if (q.a !== null) { let da = a - q.a; da = Math.atan2(Math.sin(da), Math.cos(da)); q.rate = q.rate * .5 + da / dt * .5; } q.a = a; q.t = now; }
+    else if (q.tag === 'grip') { held = true; const dir = p.clone().sub(PIV); if (dir.length() < .05) return; dir.normalize(); const dq = new THREE.Quaternion().setFromUnitVectors(e3w(y), dir), cur = new THREE.Quaternion(y[1], y[2], y[3], y[0]); cur.premultiply(dq); y = [cur.w, cur.x, cur.y, cur.z, 0, 0, y[6]]; }
+    else if (q.tag === 'stool') { const a = Math.atan2(-(p.z - stoolG.position.z), p.x - stoolG.position.x); if (q.a !== null) { let da = a - q.a; da = Math.atan2(Math.sin(da), Math.cos(da)); st.wp += (Math.max(-15, Math.min(15, da / dt)) - st.wp) * .5; } q.a = a; q.t = now; }
+  },
+  end: () => {
+    const q = ptr; ptr = null; if (!q) return;
+    if (q.tag === 'tyre' && q.moved >= 6) { const add = Math.max(-60, Math.min(60, q.rate * 1.2)); y[6] = Math.max(-110, Math.min(110, y[6] + add)); baseline(); arm(); blip(300 + Math.abs(y[6]) * 6, .2); }
+    else if (q.tag === 'grip') { held = false; baseline(); arm(); }
+    else if (q.tag === 'hook' && q.moved < 6) cycleWeight();
+    else if (q.tag === 'stool') { st.hand = false; st.L0 = P.Is * st.wp + .85 * P.M * RW * RW * st.w3 * Math.cos(st.al); st.Lf = 0; }
+    else if (q.tag === 'flip' && q.moved < 6) flip();
+    else if (q.tag === 'tyre' || q.tag === 'grip') {}
+  },
+});
+function cycleWeight() { wi = (wi + 1) % WTS.length; inertia(); baseline(); arm(); W.toast(WTS[wi] ? `${WTS[wi]} kg on the end` : 'weight off'); blip(260, .15); }
+function tilt(d) { if (st.on) return; const e = e3w(y), ax = new THREE.Vector3(0, 1, 0).cross(e).normalize(); if (ax.lengthSq() < 1e-6) return; const dq = new THREE.Quaternion().setFromAxisAngle(ax, -d * Math.PI / 36), cur = new THREE.Quaternion(y[1], y[2], y[3], y[0]).premultiply(dq); y[0] = cur.w; y[1] = cur.x; y[2] = cur.y; y[3] = cur.z; baseline(); arm(); }
+
+// ---------- slider: spin ----------
+const sl = document.getElementById('vr'), vl = document.getElementById('vl'), ticksEl = document.getElementById('ticks');
+const TK = [100, 200, 300, 400, 500, 600, 700, 800].map(v => { const i = document.createElement('i'); i.style.left = v / 9 + '%'; ticksEl.appendChild(i); return [v, i]; });
+let sliding = false;
+const rpm = () => Math.abs((st.on ? st.w3 : y[6]) * 60 / (2 * Math.PI));
+function setSpin(r) { const w = r * 2 * Math.PI / 60; if (st.on) { st.w3 = w * Math.sign(st.w3 || 1); st.L0 = P.Is * st.wp + .85 * P.M * RW * RW * st.w3 * Math.cos(st.al); st.Lf = 0; } else { y[6] = w * Math.sign(y[6] || 1); baseline(); arm(); } }
+sl.addEventListener('pointerdown', () => sliding = true); addEventListener('pointerup', () => sliding = false);
+sl.oninput = () => setSpin(+sl.value);
+sl.onchange = () => { const n = Math.round(+sl.value / 100) * 100; if (Math.abs(n - +sl.value) < 15) { sl.value = n; setSpin(n); } sliding = false; };
+
+// ---------- keys ----------
+let drill = false;
+W.key('Space', 'spin the tyre up (hold)', on => { drill = on; if (!on) { baseline(); arm(); } }, true);
+W.key('x', 'brake the tyre', () => { if (st.on) st.w3 *= .5; else { y[6] *= .5; baseline(); arm(); } });
+W.key('ArrowUp', 'tilt the axle up', () => tilt(1));
+W.key('ArrowDown', 'tilt the axle down', () => tilt(-1));
+W.key('w', 'hang / change the weight', cycleWeight);
+W.key('m', 'swivel stool on / off', () => stoolMode(!st.on));
+W.key('f', 'flip the wheel (stool)', flip);
+W.key('1', 'fast and steady', () => { stoolMode(false); launch(70, 0, true); });
+W.key('2', 'slow, dropped from rest (nodding)', () => { stoolMode(false); launch(14, 10, false); });
+W.key('3', 'spin the other way', () => { stoolMode(false); launch(-40, 0, true); });
+W.addBtn('stool', 'swivel stool (M)', () => stoolMode(!st.on));
+W.addBtn('flip', 'flip the wheel (F)', flip);
+
+// ---------- challenges ----------
+let chI = 0, tgtT = 8, stoolWin = false;
+const CH = () => [`keep it going 3 turns · ${(turns / (2 * Math.PI)).toFixed(1)}/3`, `precession period ${tgtT} s (±5%)`, st.on ? 'flip the wheel: stool at 1 turn/s ±10%' : 'stool: 1 turn/s after a flip (press M)'][chI];
+function next() { chI = (chI + 1) % 3; tgtT = [6, 8, 10, 12][Math.floor(Math.random() * 4)]; arm(); stoolWin = false; }
+
+// ---------- idle ----------
+const spinDrift = new Drift(25, 80, 8, 20);
+let idleT = 0;
+
+// ---------- loop ----------
+launch(30, 0, true, .4);
+let chkT = 0, plotT = 0, Om = 0;
+W.run(dt => {
+  if (W.idle && !st.on) {
+    spinDrift.update(dt);
+    if ((idleT += dt) > rnd(14, 30) || Math.abs(y[6]) < 8) { idleT = 0; const r = Math.random(); if (r < .2) cycleWeight(); if (r < .5) launch(spinDrift.v * (Math.random() < .2 ? -1 : 1), rnd(-15, 25), Math.random() < .6); else tilt(rnd(-3, 3)); }
+  }
+  if (st.on) {
+    if (drill) st.w3 += 40 * dt * Math.sign(st.w3 || 1);
+    if (st.hand) { st.psi += st.wp * dt; st.phase += st.w3 * dt; } else W.substeps(dt, stoolStep);
+    rotG.rotation.y = st.psi;
+    const qa = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2 + st.al), qs = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), st.phase);
+    hw.quaternion.copy(qa); wh2.quaternion.copy(qs);
+    const axd = new THREE.Vector3(0, 0, 1).applyQuaternion(qa);
+    [-1, 1].forEach((s, j) => W.setRod(arms2[j], new THREE.Vector3(s * .2, 1.24, 0), hw.position.clone().addScaledVector(axd, s * .22)));
+    const turnS = Math.abs(st.wp) / (2 * Math.PI);
+    if (turnS > .2 && Math.abs(st.al - Math.PI) < .3) found('stool');
+    if (chI === 2 && !stoolWin && Math.abs(st.al - st.alT) < .02 && Math.abs(turnS - 1) < .1) { stoolWin = true; win(15, 'stool at one turn a second'); setTimeout(next, 1500); }
+  } else {
+    if (drill) { y[6] += 40 * dt * Math.sign(y[6] || 1); baseline(); }
+    if (!held) W.substeps(dt, physStep); else W.t += dt;
+    body.quaternion.set(y[1], y[2], y[3], y[0]);
+    const e = e3w(y), end = PIV.clone().addScaledVector(e, DW);
+    trail.push(end);
+    W.setRod(hookWire, end, end.clone().add(new THREE.Vector3(0, -.09, 0)));
+    const mw = WTS[wi]; weight.visible = mw > 0; weight.scale.y = .03 + mw * .05; weight.position.copy(end).add(new THREE.Vector3(0, -.09 - weight.scale.y / 2, 0));
+    hookHit.position.copy(end).add(new THREE.Vector3(0, -.08, 0));
+    // precession tracking
+    const phi = Math.atan2(-e.z, e.x); if (phiPrev !== null) { let d = phi - phiPrev; d = Math.atan2(Math.sin(d), Math.cos(d)); phiU += d; if (armed && !held) turns += Math.abs(d); } phiPrev = phi;
+    hist.push([W.t, phiU, elevOf(y)]); while (hist.length && hist[0][0] < W.t - 3) hist.shift();
+    if (hist.length > 10) { const a = hist[0], b = hist[hist.length - 1]; Om = (b[1] - a[1]) / Math.max(1e-3, b[0] - a[0]); let lo = 9, hi = -9; for (const r of hist) if (r[0] > W.t - 1.5) { lo = Math.min(lo, r[2]); hi = Math.max(hi, r[2]); } nutAmp = (hi - lo) * 90 / Math.PI; }
+    const el = elevOf(y) * 180 / Math.PI;
+    if (armed && el < -45 && !held) { armed = false; if (chI === 0) { W.toast('dropped · spin it faster'); blip(160, .4); } }
+    if (el < -80) found('fall');
+    if (Math.abs(Om) > .1 && Math.abs(y[6]) > 10) { const s = Math.sign(Om); if (lastSign && s !== lastSign && hist.length > 60) found('reverse'); if (hist.length > 60) lastSign = s; }
+    if (nutAmp > 4 && Math.abs(y[6]) > 8 && el > -40 && hist.length > 60) found('nutation');
+    if (WTS[wi] >= 2 && Math.abs(el) < 25 && turns > Math.PI && armed) found('heavy');
+    if (el > 20 && Math.abs(Om) > .1 && armed && hist.length > 60) found('rise');
+    if (chI === 0 && armed && turns >= 6 * Math.PI) { win(15, 'three turns, still afloat'); next(); }
+    if (chI === 1 && hist.length > 150 && Math.abs(Om) > .05 && nutAmp < 3 && Math.abs(2 * Math.PI / Math.abs(Om) / tgtT - 1) < .05) { win(20, `period ${(2 * Math.PI / Math.abs(Om)).toFixed(2)} s`); next(); }
+  }
+  if (!sliding) sl.value = Math.min(900, rpm());
+  TK.forEach(([v, i]) => i.classList.toggle('hot', Math.abs(rpm() - v) < 3));
+  const T = Math.abs(Om) > 1e-3 ? 2 * Math.PI / Math.abs(Om) : Infinity;
+  vl.textContent = st.on ? `spin ${rpm().toFixed(0)} rpm · stool ${(st.wp / (2 * Math.PI)).toFixed(2)} turn/s` : `spin ${rpm().toFixed(0)} rpm · precession ${isFinite(T) && T < 600 ? T.toFixed(1) + ' s' : '—'} · weight ${WTS[wi]} kg`;
+  goal(CH());
+  if (soundOn && hum) { hum.o.frequency.setTargetAtTime(30 + rpm() * .25, actx.currentTime, .05); hum.g.gain.setTargetAtTime(Math.min(.03, rpm() / 20000), actx.currentTime, .1); }
+  const OthS = IN.mt * G * IN.l / (IN.I3 * y[6]);
+  if ((plotT += dt) > .05) { plotT = 0; W.record({ t: W.t, el: elevOf(y) * 180 / Math.PI, Om, Oth: OthS, w3: y[6], E: energy(y) }); }
+  if ((chkT += dt) > .25) { chkT = 0;
+    if (st.on) { const I3 = .85 * P.M * RW * RW, Lz = P.Is * st.wp + I3 * st.w3 * Math.cos(st.al), Le = st.L0 + st.Lf, er = (Lz - Le) / (Math.abs(Le) || 1);
+      W.check(`stool mode, ${W.method}, dt = ${W.dt}\nI₃ω₃ = ${(I3 * st.w3).toFixed(3)} kg·m²/s, axle angle α = ${(st.al * 180 / Math.PI).toFixed(1)}°\nstool Ψ̇ = ${st.wp.toFixed(3)} rad/s\nL_z = I_sΨ̇ + I₃ω₃cosα = ${Lz.toFixed(4)}\nL₀ − ∫ loss = ${Le.toFixed(4)}  rel. ${st.hand ? '(hand on stool)' : er.toExponential(2) + (Math.abs(er) < 1e-5 ? ' ✓' : ' ✗')}\nafter a full flip: Ψ̇ = 2I₃ω₃/I_s = ${(2 * I3 * st.w3 / P.Is).toFixed(3)} (from rest)`); }
+    else { const E = energy(y), eE = (E + Ediss - E0) / (Math.abs(E0) || 1), Ly = Lvert(y), eL = (Ly - Lyf - Ly0) / (Math.abs(Ly0) + 1e-3), Oex = steadyOmega(y), nut = maxT.length > 3 ? 2 * Math.PI * (maxT.length - 1) / (maxT[maxT.length - 1] - maxT[0]) : NaN;
+      W.check(`${W.method}, dt = ${W.dt}${held ? '  (held by hand)' : ''}\nm = ${IN.mt.toFixed(2)} kg, ℓ = ${IN.l.toFixed(3)} m, I₁ = ${IN.I1.toFixed(4)}, I₃ = ${IN.I3.toFixed(4)} kg·m²\nω₃ = ${y[6].toFixed(2)} rad/s, elevation ${(elevOf(y) * 180 / Math.PI).toFixed(1)}°\nΩ measured (3 s) = ${Om.toFixed(4)} rad/s\nΩ ≈ mgℓ/I₃ω₃   = ${OthS.toFixed(4)}  (${((Om / OthS - 1) * 100).toFixed(1)} %)\nΩ exact steady = ${isFinite(Oex) ? Oex.toFixed(4) : 'none (too slow)'}${nutAmp > 3 ? '\n(nutating: measured Ω is an average)' : ''}\nnutation ±${(nutAmp / 2).toFixed(2)}°, ω_nut measured ${isFinite(nut) && nutAmp > .2 ? nut.toFixed(1) : '—'} vs I₃ω₃/I₁ = ${(IN.I3 * Math.abs(y[6]) / IN.I1).toFixed(1)} rad/s\nE + W_diss − E₀ = ${eE.toExponential(2)} ${Math.abs(eE) < 1e-6 ? '✓' : Math.abs(eE) < 1e-3 ? '(ok)' : '✗'}\nL_y − ∫τ_y − L_y0 = ${eL.toExponential(2)} ${Math.abs(eL) < 1e-6 ? '✓' : Math.abs(eL) < 1e-3 ? '(ok)' : '✗'}\n|q| − 1 = ${(Math.hypot(y[0], y[1], y[2], y[3]) - 1).toExponential(1)}`); }
+  }
+});
+</script></body></html>

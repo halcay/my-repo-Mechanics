@@ -1,0 +1,285 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.found{position:fixed;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;pointer-events:none;z-index:4}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="gs" type="range" min="0" max="1000" value="150"><span id="gl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, F0 = 1.5, w = 2 * Math.PI * F0, T = 1 / F0, TAU = 2 * Math.PI, GMIN = .8, GMAX = 4.2;
+const W = world({
+  title: 'period doubling', line: 'raise the shaking · tap the table to drop a ball · tap a ball to toss it · tap the diagram to jump there',
+  eq: '$$z_t=A\\sin\\omega t,\\qquad \\Gamma=\\frac{A\\omega^2}{g}$$$$u_{n+1}-V_{n+1}=-e\\,(w_{n+1}-V_{n+1})$$$$\\Gamma_1=\\frac{\\pi(1-e)}{1+e},\\qquad \\Gamma_2=\\sqrt{\\Gamma_1^{2}+\\Big(\\frac{2(1+e^2)}{(1+e)^2}\\Big)^{2}}$$$$\\delta=\\lim_{k\\to\\infty}\\frac{\\Gamma_{2^{k}}-\\Gamma_{2^{k-1}}}{\\Gamma_{2^{k+1}}-\\Gamma_{2^{k}}}=4.6692\\ldots$$',
+  notes: 'A ball bouncing on a table that moves as A sin ωt (f = 1.5 Hz). Exact model: free flight between impacts, each impact found by root-bracketing + bisection of ball height − table height (no high-bounce approximation). Restitution e acts on the relative velocity. If the relative take-off speed drops below 10⁻³ g/ω the ball is treated as stuck and rides the table until the table acceleration falls below −g (sin ωt > 1/Γ). Γ₁ is where the orbit "one bounce per cycle" is born; Γ₂ is where it loses stability through a flip (eigenvalue −1) — derived by linearising the exact impact map, det J = e². Diagram: x = Γ, height = impact phase ωt mod 2π, depth = take-off speed. The background scan locates Γ₂, Γ₄, Γ₈, Γ₁₆ by marching + bisection on the period of the impact sequence.',
+  params: { e: { v: .5, min: .2, max: .85, step: .01, label: 'restitution e' }, sp: { v: 1, min: .1, max: 1.5, step: .05, label: 'time scale' } },
+  plots: [{ label: 'impact phase / 2π (first ball)', keys: ['phase'], range: [0, 1] }, { label: 'take-off speed / (gT/2)', keys: ['u'] }],
+  cam: [0, 2.6, 8], target: [0, 1.8, -.6],
+  onParam: k => { if (k === 'e') { scanReset(); clearDiagram(); retick(); } },
+  reset: () => { balls.forEach(b => W.scene.remove(b.mesh)); balls.length = 0; clearDiagram(); addPair(-1.2); },
+});
+const { P } = W;
+
+// ---------- discoveries ----------
+const PAGE = 'bifurcation', KINDS = { p2: 'period two', p4: 'period four', chaos: 'chaos', p3: 'period-3 window', stick: 'sticking', twins: 'twins parted', coexist: 'two patterns at one Γ' };
+const fc = document.createElement('div'); fc.className = 'found'; document.body.appendChild(fc);
+const getF = () => { try { return JSON.parse(localStorage.getItem('mech-found')) || {}; } catch (_) { return {}; } };
+const showF = () => { const m = getF()[PAGE] || {}; fc.textContent = `found ${Object.keys(KINDS).filter(k => m[k]).length}/${Object.keys(KINDS).length}`; };
+function discover(id) { const a = getF(), m = a[PAGE] = a[PAGE] || {}; if (m[id]) return; m[id] = true; try { localStorage.setItem('mech-found', JSON.stringify(a)); } catch (_) {} W.toast('found · ' + KINDS[id]); showF(); }
+showF();
+
+// ---------- exact bouncing-ball dynamics ----------
+const amp = gam => gam * g / (w * w);
+const zt = (a, t) => a * Math.sin(w * t), vt = (a, t) => a * w * Math.cos(w * t);
+const STK = 1e-3 * g / w;
+const G1 = () => Math.PI * (1 - P.e) / (1 + P.e);
+const G2a = () => Math.hypot(G1(), 2 * (1 + P.e ** 2) / (1 + P.e) ** 2);
+function nextImpact(a, t0, x0, u0) {
+  const h = t => { const s = t - t0; return x0 + u0 * s - .5 * g * s * s - a * Math.sin(w * t); };
+  const st = T / 40; let lo = t0 + st * 1e-4, hi = lo;
+  if (h(lo) <= 0) return t0;
+  for (let k = 0; ; k++) { hi = lo + st; if (h(hi) <= 0) break; lo = hi; if (k > 400) return Infinity; }
+  for (let k = 0; k < 52; k++) { const m = (lo + hi) / 2; if (h(m) > 0) lo = m; else hi = m; }
+  return hi;
+}
+function release(t, gam) {
+  if (gam <= 1) return Infinity;
+  const p1 = Math.asin(1 / gam), ph = ((w * t) % TAU + TAU) % TAU;
+  let d = 0; if (!(ph >= p1 && ph <= Math.PI - p1)) { d = p1 - ph; if (d < 0) d += TAU; }
+  return t + d / w + T * 1e-3;
+}
+// one event (impact or take-off from sticking). returns true for an impact
+function event(b, a, gam, e) {
+  const t = b.tn;
+  if (b.stick) {
+    b.stick = false; b.t0 = t; b.x0 = zt(a, t); b.u0 = vt(a, t); b.tn = nextImpact(a, t, b.x0, b.u0);
+    if (b.tn === t) { b.stick = true; b.tn = release(t + T * .002, gam); }
+    return false;
+  }
+  const V = vt(a, t), X = zt(a, t), win = b.u0 - g * (t - b.t0), u = (1 + e) * V - e * win;
+  b.t0 = t; b.x0 = X; b.ph = ((w * t) % TAU + TAU) % TAU; b.u = u; b.vin = V - win;
+  if (u - V < STK) { b.stick = true; b.u0 = V; b.tn = release(t, gam); b.nst++; }
+  else { b.u0 = u; b.tn = nextImpact(a, t, X, u); if (b.tn === t) { b.stick = true; b.tn = release(t, gam); b.nst++; } }
+  return true;
+}
+function iter(s, gam, n, cb) {
+  const a = amp(gam); let k = 0, guard = 0;
+  while (k < n && guard++ < n * 60) { if (!isFinite(s.tn)) return false; if (event(s, a, gam, P.e)) { k++; cb && cb(s); } }
+  return true;
+}
+function period(ph, uu, tol) {
+  const n = ph.length; if (n < 40) return 0;
+  for (let p = 1; p <= 32 && 2 * p < n; p++) {
+    let ok = true;
+    for (let i = n - 1; i >= n - 2 * p && ok; i--) { let d = Math.abs(ph[i] - ph[i - p]); d = Math.min(d, TAU - d); if (d > tol || Math.abs(uu[i] - uu[i - p]) > tol * g * T) ok = false; }
+    if (ok) return p;
+  }
+  return 99;
+}
+function classify(gam, s, trans, keep, tol = 1e-6) {
+  iter(s, gam, trans); const ph = [], uu = [], st0 = s.nst;
+  const alive = iter(s, gam, keep, q => { ph.push(q.ph); uu.push(q.u); });
+  return { p: alive ? period(ph, uu, tol) : 0, stuck: s.nst > st0, ph, uu };
+}
+function p1State(gam) {   // start exactly on the stable one-bounce-per-cycle orbit
+  const a = amp(gam), c = G1() / gam; if (c > 1) return null;
+  const t = Math.acos(c) / w, s = { t0: t, x0: zt(a, t), u0: g * T / 2, stick: false, nst: 0, ph: 0, u: 0 };
+  s.tn = nextImpact(a, t, s.x0, s.u0); return s;
+}
+const dropState = (t, h) => { const s = { t0: t, x0: h, u0: 0, stick: false, nst: 0, ph: 0, u: 0 }; s.tn = nextImpact(amp(G), t, h, 0); return s; };
+
+// ---------- background scan for Γ2, Γ4, Γ8, Γ16 ----------
+const SC = {};
+function scanReset() {
+  Object.assign(SC, { k: 0, mode: 'march', th: [], step: .004, it: 0 });
+  const g0 = G1() * 1.03, s = p1State(g0); classify(g0, s, 800, 64); SC.prev = { g: g0, s };
+}
+function scanStep() {
+  if (SC.mode === 'done') return;
+  const lim = 2 ** SC.k;
+  if (SC.mode === 'march') {
+    const gg = SC.prev.g + SC.step; if (gg > GMAX) { SC.mode = 'done'; return; }
+    const s = { ...SC.prev.s }, r = classify(gg, s, 1500, 96);
+    if (r.p > lim || r.p === 0) { Object.assign(SC, { mode: 'bisect', lo: SC.prev.g, loS: SC.prev.s, hi: gg, it: 0 }); }
+    else SC.prev = { g: gg, s };
+  } else {
+    const mid = (SC.lo + SC.hi) / 2, s = { ...SC.loS }, r = classify(mid, s, 4000, 96);
+    if (r.p > lim || r.p === 0) SC.hi = mid; else { SC.lo = mid; SC.loS = s; }
+    if (++SC.it >= 22) {
+      SC.th.push((SC.lo + SC.hi) / 2); SC.k++;
+      if (SC.k >= 4) { SC.mode = 'done'; return; }
+      SC.mode = 'march'; SC.prev = { g: SC.lo, s: SC.loS };
+      SC.step = SC.k < 2 ? .004 : (SC.th[SC.k - 1] - SC.th[SC.k - 2]) / 4.669 / 10;
+    }
+  }
+}
+scanReset();
+
+// ---------- scene ----------
+const BASE = 1.0, R = .08;
+const table = new THREE.Mesh(new THREE.BoxGeometry(5, .12, 1.6), W.mat(0x2c2c3c, { metalness: .6, roughness: .4 })); table.receiveShadow = true; table.castShadow = true; W.scene.add(table);
+const shaft = W.rod(0x55556a, .07);
+const motor = new THREE.Mesh(new THREE.CylinderGeometry(.35, .4, .25, 24), W.mat(0x1c1c28)); motor.position.y = .12; W.scene.add(motor);
+// diagram
+const DX0 = -3, DX1 = 3, DY0 = .7, DY1 = 3.7, DZ = -2.6;
+const gx = gam => DX0 + (DX1 - DX0) * (gam - GMIN) / (GMAX - GMIN);
+const frame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(DX1 - DX0, DY1 - DY0)), new THREE.LineBasicMaterial({ color: 0x3a3a55 }));
+frame.position.set(0, (DY0 + DY1) / 2, DZ); W.scene.add(frame);
+const dHit = new THREE.Mesh(new THREE.PlaneGeometry(DX1 - DX0, DY1 - DY0), new THREE.MeshBasicMaterial({ color: 0x0c0c18, transparent: true, opacity: .35, depthWrite: false })); dHit.position.copy(frame.position); W.scene.add(dHit);
+const NP = 160000, dpos = new Float32Array(NP * 3), dcol = new Float32Array(NP * 3), dg = new THREE.BufferGeometry();
+dg.setAttribute('position', new THREE.BufferAttribute(dpos, 3)); dg.setAttribute('color', new THREE.BufferAttribute(dcol, 3)); dg.setDrawRange(0, 0);
+const dots = new THREE.Points(dg, new THREE.PointsMaterial({ size: .022, vertexColors: true, transparent: true, opacity: .9, depthWrite: false })); dots.frustumCulled = false; W.scene.add(dots);
+let dn = 0, dw = 0;
+function addDot(gam, ph, u, c) {
+  dpos[dw * 3] = gx(gam) + rnd(-.004, .004); dpos[dw * 3 + 1] = DY0 + (DY1 - DY0) * ph / TAU; dpos[dw * 3 + 2] = DZ + .35 * Math.tanh(u / (g * T));
+  dcol[dw * 3] = c.r; dcol[dw * 3 + 1] = c.g; dcol[dw * 3 + 2] = c.b;
+  dw = (dw + 1) % NP; dn = Math.min(NP, dn + 1);
+}
+function clearDiagram() { dn = dw = 0; dg.setDrawRange(0, 0); colDone.clear(); }
+const cursor = new THREE.Mesh(new THREE.BoxGeometry(.008, DY1 - DY0, .008), new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .5 })); W.scene.add(cursor);
+const markG2 = new THREE.Mesh(new THREE.BoxGeometry(.006, .12, .006), new THREE.MeshBasicMaterial({ color: 0x8fb8ff })); W.scene.add(markG2);
+
+// ---------- balls (each with a ghost twin 1 µm higher) ----------
+let G = 1.3, A = amp(G);
+const balls = [];
+const HUES = [.08, .55, .9, .33, .15, .7, .02, .45];
+function addBall(x, h, color, ghost) {
+  const mesh = W.ball(R, color, ghost ? { transparent: true, opacity: .28, emissive: color, emissiveIntensity: .2 } : { emissive: color, emissiveIntensity: 0 });
+  const b = dropState(W.t, h); Object.assign(b, { mesh, ghost, X: x, hist: [], uh: [], flash: 0, hue: 0 });
+  mesh.position.set(x, BASE + h + R, ghost ? .02 : 0); balls.push(b); return b;
+}
+let pairN = 0;
+function addPair(x) {
+  const c = new THREE.Color().setHSL(HUES[pairN++ % HUES.length], .7, .62), h = rnd(.4, 1.0);
+  const a = addBall(x, h, c, false), b = addBall(x, h + 1e-6, c, true); a.twin = b; b.twin = a;
+  while (balls.length > 20) { const o = balls.shift(); W.scene.remove(o.mesh); }
+  return a;
+}
+addPair(-1.2);
+const posOf = (b, t) => b.stick ? zt(A, t) : b.x0 + b.u0 * (t - b.t0) - .5 * g * (t - b.t0) ** 2;
+const velOf = (b, t) => b.stick ? vt(A, t) : b.u0 - g * (t - b.t0);
+function setG(ng) {
+  if (ng === G) return;
+  const t = W.t, st = balls.map(b => [posOf(b, t), velOf(b, t)]);
+  G = ng; A = amp(G);
+  balls.forEach((b, i) => {
+    let [x, v] = st[i]; const z = zt(A, t); if (x < z) { x = z; v = Math.max(v, vt(A, t)); }
+    Object.assign(b, { stick: false, t0: t, x0: x, u0: v, hist: [], uh: [] }); b.tn = nextImpact(A, t, x, v);
+    if (b.tn === t) { b.stick = true; b.tn = release(t, G); }
+  });
+  slider.value = (G - GMIN) / (GMAX - GMIN) * 1000;
+}
+function toss(b, kick) { const t = W.t, x = posOf(b, t), v = velOf(b, t) + kick; Object.assign(b, { stick: false, t0: t, x0: x, u0: v, hist: [], uh: [] }); b.tn = nextImpact(A, t, x, v); if (b.tn === t) { b.stick = true; b.tn = release(t, G); } }
+
+// ---------- bottom slider ----------
+const slider = document.getElementById('gs'), gl = document.getElementById('gl'), ticks = document.getElementById('ticks');
+const tick = gam => { const i = document.createElement('i'); i.style.left = (gam - GMIN) / (GMAX - GMIN) * 100 + '%'; ticks.appendChild(i); return i; };
+let tickEls = [];
+function retick() { tickEls.forEach(i => i.remove()); tickEls = [tick(1), tick(G1()), tick(G2a())]; }
+retick();
+let glide = null, idleTarget = new Drift(1.0, 3.9, 10, 24);
+slider.oninput = () => { glide = null; setG(GMIN + (GMAX - GMIN) * slider.value / 1000); };
+slider.onchange = () => { for (const t of [G1(), G2a()]) if (Math.abs(t - G) < .03) glide = t + .002; };
+setG(1.3); slider.value = (G - GMIN) / (GMAX - GMIN) * 1000;
+
+// ---------- sound ----------
+let ac = null, soundOn = false, ticksThisFrame = 0;
+const sb = W.addBtn('♪', 'hear the impacts', () => { ac = ac || new AudioContext(); ac.resume(); soundOn = !soundOn; sb.style.opacity = soundOn ? 1 : .6; });
+function click(f, v) {
+  if (!soundOn || !ac || ticksThisFrame++ > 5) return;
+  const o = ac.createOscillator(), gn = ac.createGain(), t = ac.currentTime; o.type = 'triangle'; o.frequency.value = f;
+  gn.gain.setValueAtTime(Math.min(.12, .01 + v * .04), t); gn.gain.exponentialRampToValueAtTime(1e-4, t + .07); o.connect(gn).connect(ac.destination); o.start(t); o.stop(t + .08);
+}
+W.addBtn('drop', 'drop another ball', () => addPair(rnd(-2.2, 2.2)));
+
+// ---------- pointer: tap table = drop, tap ball = toss, tap diagram = jump ----------
+let pd = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { pd = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!pd || Math.hypot(e.clientX - pd[0], e.clientY - pd[1]) > 6) return; pd = null;
+  const hit = W.pick(e, [...balls.map(b => b.mesh), table, dHit]); if (!hit) return;
+  if (hit.object === dHit) { glide = null; setG(Math.max(GMIN, Math.min(GMAX, GMIN + (hit.point.x - DX0) / (DX1 - DX0) * (GMAX - GMIN)))); W.toast(`Γ = ${G.toFixed(3)}`); return; }
+  if (hit.object === table) { addPair(Math.max(-2.3, Math.min(2.3, hit.point.x))); return; }
+  const b = balls.find(q => q.mesh === hit.object); if (b) { const k = rnd(1.5, 4); toss(b, k); if (b.twin) toss(b.twin, k); }
+});
+
+// ---------- diagram columns ----------
+const colDone = new Set();
+let colS = null, colG = -1;
+const cPer = new THREE.Color(0xf5c080), cChaos = new THREE.Color(0x8fb8ff), cStick = new THREE.Color(0xff7a8a), cWin = new THREE.Color(0xa8f0b0);
+let lastP = 0;
+function column(gam) {
+  const key = Math.round(gam * 250);
+  if (!colS || !isFinite(colS.tn) || Math.abs(gam - colG) > .15) colS = (gam > G1() * 1.01 ? p1State(gam) : null) || dropState(0, .5);
+  colG = gam;
+  const r = classify(gam, colS, colDone.has(key) ? 60 : 300, 96, 1e-5);
+  if (!isFinite(colS.tn)) colS = null;
+  lastP = r.stuck && r.p === 99 ? -1 : r.p;
+  const c = r.stuck ? cStick : r.p === 99 ? cChaos : r.p % 2 ? cWin : cPer;
+  for (let i = colDone.has(key) ? 80 : 0; i < r.ph.length; i++) addDot(gam, r.ph[i], r.uu[i], c);
+  colDone.add(key); dg.setDrawRange(0, dn); dg.attributes.position.needsUpdate = true; dg.attributes.color.needsUpdate = true;
+  if (r.p === 2) discover('p2'); if (r.p === 4) discover('p4'); if (r.p === 3 && gam > G2a()) discover('p3');
+  if (r.p === 99 && !r.stuck) discover('chaos'); if (r.stuck && gam > 1) discover('stick');
+}
+
+// ---------- loop ----------
+let idleDrop = 0, colT = 0;
+const lbl = p => p === 99 ? 'chaos' : p === -1 ? 'chaos with sticking' : p === 0 ? 'resting' : `period ${p}`;
+W.run(dt => {
+  ticksThisFrame = 0;
+  if (W.idle) {
+    setG(+idleTarget.update(dt).toFixed(4));
+    if ((idleDrop += dt) > 14) { idleDrop = 0; if (balls.length < 14) addPair(rnd(-2.2, 2.2)); else toss(balls[Math.floor(rnd(0, balls.length))], rnd(1, 3)); }
+  }
+  if (glide) { const ng = G + (glide - G) * Math.min(1, dt * 3); setG(Math.abs(glide - ng) < 1e-4 ? glide : ng); if (G === glide) glide = null; }
+  W.t += dt * P.sp;
+  const t = W.t;
+  for (const b of balls) {
+    let c = 0;
+    while (b.tn <= t && c++ < 300) {
+      if (event(b, A, G, P.e)) {
+        b.hist.push(b.ph); b.uh.push(b.u); if (b.hist.length > 96) { b.hist.shift(); b.uh.shift(); }
+        if (b.vin > .05) b.flash = 1;
+        if (!b.ghost) { click(300 + 500 * b.ph / TAU, b.vin); if (b === balls.find(q => !q.ghost)) W.record({ t: b.t0, phase: b.ph / TAU, u: b.u / (g * T / 2), G }); addDot(G, b.ph, b.u, new THREE.Color(0xffffff)); }
+      }
+    }
+    if (c >= 300) { b.stick = true; b.tn = release(t, G); }
+    const y = posOf(b, t);
+    b.mesh.position.y = BASE + .06 + Math.max(y, zt(A, t)) + R;
+    b.flash *= .9; if (!b.ghost) b.mesh.material.emissiveIntensity = b.flash * .8;
+  }
+  dg.setDrawRange(0, dn); dg.attributes.position.needsUpdate = true; dg.attributes.color.needsUpdate = true;
+  // twins and coexistence
+  const pers = [];
+  for (const b of balls) {
+    if (b.ghost) continue;
+    if (b.twin && Math.abs(b.mesh.position.y - b.twin.mesh.position.y) > .15 && !b.parted) { b.parted = true; discover('twins'); b.twin.mesh.material.opacity = .45; }
+    if (b.hist.length >= 96) { const p = period(b.hist, b.uh, 1e-4); if (p > 0 && p < 99) pers.push(p); }
+  }
+  if (new Set(pers).size > 1) discover('coexist');
+  const z = zt(A, t); table.position.y = BASE + z; W.setRod(shaft, new THREE.Vector3(0, .2, 0), new THREE.Vector3(0, BASE + z, 0));
+  // diagram: fill the column under the cursor
+  if ((colT += dt) > .12) { colT = 0; column(G); }
+  cursor.position.set(gx(G), (DY0 + DY1) / 2, DZ + .01); markG2.position.set(gx(G2a()), DY0 - .08, DZ);
+  scanStep();
+  gl.textContent = `Γ ${G.toFixed(3)} · ${lbl(lastP)}`;
+  const th = SC.th, d = (i, j) => th[i] - th[j];
+  const L = [`e = ${P.e.toFixed(2)}, f = ${F0} Hz, A = ${(A * 1000).toFixed(1)} mm (Γ = ${G.toFixed(3)})`, `pattern now: ${lbl(lastP)}`, '',
+    `Γ1  birth of 1-bounce orbit  ${G1().toFixed(4)}  (analytic)`,
+    `Γ2  first doubling  analytic ${G2a().toFixed(4)}`, `                    measured ${th[0] ? th[0].toFixed(4) + `  (Δ ${((th[0] / G2a() - 1) * 100).toFixed(3)} %)` : '…'}`,
+    `Γ4  ${th[1] ? th[1].toFixed(5) : '…'}`, `Γ8  ${th[2] ? th[2].toFixed(5) : '…'}`, `Γ16 ${th[3] ? th[3].toFixed(5) : '…'}`];
+  if (th.length >= 3) L.push('', `δ1 = (Γ4−Γ2)/(Γ8−Γ4)   = ${(d(1, 0) / d(2, 1)).toFixed(3)}`);
+  if (th.length >= 4) L.push(`δ2 = (Γ8−Γ4)/(Γ16−Γ8)  = ${(d(2, 1) / d(3, 2)).toFixed(3)}`);
+  if (th.length >= 3) L.push(`Feigenbaum δ = 4.669 — only the first few doublings are resolved, so expect δk to approach it from a distance (and bisection near a flip converges slowly).`);
+  else L.push('', SC.mode === 'done' ? 'scan ended (no further doubling found)' : `scanning for Γ${2 ** (SC.k + 1)} … (${SC.mode})`);
+  W.check(L.join('\n'));
+});
+</script></body></html>

@@ -1,0 +1,306 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="vr" type="range" min="2" max="45" step="0.1" value="14"><span id="vl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const G = 9.81, LR = 1.5, S = 3, DS = 6, BX = 2.2, ZL = [-.45, .45], RS = .2, MA = 3;
+const W = world({
+  title: 'Moment of Inertia', line: 'tap the shelf to load two lanes · tap a flag to guess the winner · tap the ruler to race · drag the dumbbells in or out · flick the stool',
+  eq: '$$m\\ddot s=mg\\sin\\theta-f,\\qquad I\\dot\\omega=f\\,r,\\qquad \\dot s=\\omega r$$$$a=\\frac{g\\sin\\theta}{1+I/mr^2}=\\frac{g\\sin\\theta}{1+k}$$$$\\text{rolls if}\\ \\tan\\theta\\le\\mu\\,\\frac{1+k}{k},\\ \\text{else}\\ a=g(\\sin\\theta-\\mu\\cos\\theta),\\ \\dot\\omega=\\frac{\\mu g\\cos\\theta}{k r}$$$$\\frac{d}{dt}\\big(I(r)\\,\\omega\\big)=-c\\,\\omega,\\qquad I(r)=I_0+2m_dr^2+\\tfrac{2m_a}{3}\\,(r^2+r r_s+r_s^2)$$',
+  notes: 'k = I/(m r²): can of soup 0.12 (the broth barely turns, only the tin does), empty can 0.93 (tin wall plus lid), bangle 1, coin ½, billiard ball ⅖, ping-pong ball ⅔, jar of honey 0.62 (honey turns with the glass), jar of water 0.28 (water stays put). The liquids are the two idealised limits; real honey on a short ramp is in between. Mass and radius cancel — only k matters. Ramp 1.5 m. Objects are drawn ~2× larger than life so they can be seen. Stool: body I₀, two arms (rods of m_a = 3 kg from shoulder r_s = 0.2 m to the hand r), two dumbbells m_d at r. The ODE ω̇ = (−cω − İω)/I is integrated with the chosen method while the hands move, and L = Iω is checked against L₀ − ∫cω dt. Letting go of a dumbbell takes its angular momentum away but leaves ω unchanged.',
+  params: { mu: { v: .35, min: .05, max: 1, step: .01, label: 'ramp μ' }, md: { v: 2, min: 0, max: 5, step: .1, label: 'dumbbell', unit: 'kg' }, I0: { v: 1.6, min: .8, max: 3, step: .05, label: 'body I₀', unit: 'kg·m²' }, c: { v: .02, min: 0, max: .3, step: .005, label: 'bearing c', unit: 'N·m·s' } },
+  plots: [{ label: 'race speeds v (m/s) · far, near', keys: ['v1', 'v2'] }, { label: 'stool ω (rad/s), I (kg·m²)', keys: ['w', 'I'] }],
+  cam: [-.3, 3.6, 10.5], target: [-.6, 1.1, 0], integrator: 'rk4', dt: .002,
+  reset: () => { newRace(); stool.w = 0; stool.drop = [false, false]; dbFly.forEach(d => d.on = false); baseL(); },
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'inertia', DISC = { soup: 'a can of soup beats a billiard ball', water: 'water jar beats honey jar', slip: 'too steep: it slid instead of rolling', tie: 'a dead heat', drop: 'let go of a weight: no speed-up', dizzy: 'more than 3 turns a second', streak: 'five right guesses in a row' };
+const loadJ = k => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (e) { return {}; } };
+const saveJ = (k, o) => { try { localStorage.setItem(k, JSON.stringify(o)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+function found(id) { const a = loadJ('mech-found'); a[PAGE] = { ...(a[PAGE] || {}) }; if (a[PAGE][id]) return; a[PAGE][id] = true; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = () => { const s = loadJ('mech-score')[PAGE]; return typeof s === 'number' ? s : (s && s.best) || 0; };
+let score = 0, bestV = bestOf(), goalTxt = '';
+function goal(t) { const h = `${t}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalTxt) { goalTxt = h; goalEl.innerHTML = h; } }
+function win(pts, msg) { score += pts; bestV = Math.max(bestV, score); const s = loadJ('mech-score'), o = s[PAGE] && typeof s[PAGE] === 'object' ? s[PAGE] : {}; s[PAGE] = { ...o, best: bestV, last: score }; saveJ('mech-score', s); goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sound', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05) { if (!soundOn || !actx) return; const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.setValueAtTime(v, actx.currentTime); g.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- objects ----------
+const KINDS = {
+  soup: { name: 'can of soup', k: .12, r: .034 }, empty: { name: 'empty can', k: .93, r: .034 }, ring: { name: 'bangle', k: 1, r: .035 }, coin: { name: 'big coin', k: .5, r: .02 },
+  ball: { name: 'billiard ball', k: .4, r: .028 }, pong: { name: 'ping-pong ball', k: 2 / 3, r: .02 }, honey: { name: 'jar of honey', k: .62, r: .04 }, water: { name: 'jar of water', k: .28, r: .04 },
+};
+const KL = Object.keys(KINDS);
+const tex = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
+const TX = {
+  soup: tex(256, 64, (c, w, h) => { c.fillStyle = '#c8202a'; c.fillRect(0, 0, w, h * .55); c.fillStyle = '#f4efe4'; c.fillRect(0, h * .55, w, h); c.fillStyle = '#d4a017'; c.fillRect(0, h * .52, w, 4); c.fillStyle = '#f4efe4'; c.font = 'bold 22px serif'; c.fillText('SOUP', 14, 27); c.fillText('SOUP', 142, 27); }),
+  tin: tex(128, 64, (c, w, h) => { c.fillStyle = '#b9bcc4'; c.fillRect(0, 0, w, h); c.strokeStyle = '#80838c'; for (let y = 5; y < h; y += 7) { c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); } }),
+  coin: tex(128, 128, (c, w, h) => { c.fillStyle = '#d9b44a'; c.fillRect(0, 0, w, h); c.strokeStyle = '#8a6a1a'; c.lineWidth = 5; c.beginPath(); c.arc(64, 64, 52, 0, 7); c.stroke(); c.fillStyle = '#8a6a1a'; c.font = 'bold 60px serif'; c.textAlign = 'center'; c.fillText('1', 64, 84); }),
+  eight: tex(256, 128, (c, w, h) => { c.fillStyle = '#111'; c.fillRect(0, 0, w, h); for (const x of [64, 192]) { c.fillStyle = '#fff'; c.beginPath(); c.arc(x, 64, 20, 0, 7); c.fill(); c.fillStyle = '#111'; c.font = 'bold 26px sans-serif'; c.textAlign = 'center'; c.fillText('8', x, 73); } }),
+  pong: tex(256, 128, (c, w, h) => { c.fillStyle = '#ff8a1e'; c.fillRect(0, 0, w, h); c.strokeStyle = '#ffb36b'; c.lineWidth = 2; c.beginPath(); c.moveTo(0, 64); c.lineTo(w, 64); c.stroke(); c.fillStyle = '#7a3b00'; c.font = 'bold 14px sans-serif'; c.fillText('★★★', 50, 45); }),
+  honey: tex(64, 64, (c, w, h) => { c.fillStyle = '#d99a1e'; c.fillRect(0, 0, w, h); c.fillStyle = '#f5c454'; for (let i = 0; i < 9; i++) { c.beginPath(); c.arc(Math.random() * w, Math.random() * h, 2 + Math.random() * 3, 0, 7); c.fill(); } }),
+};
+function make(kind) {
+  const K = KINDS[kind], R = K.r * DS, g = new THREE.Group(), spin = new THREE.Group(); g.add(spin); g.userData.spin = spin;
+  const add = (geo, mat, parent = spin) => { const m = new THREE.Mesh(geo, mat); m.castShadow = true; parent.add(m); return m; };
+  const cyl = (r, l, open) => { const q = new THREE.CylinderGeometry(r, r, l, 32, 1, open); q.rotateX(Math.PI / 2); return q; };
+  const metal = W.mat(0xc9ccd4, { metalness: .8, roughness: .3 });
+  if (kind === 'soup') add(cyl(R, R * 2.2), [W.mat(0xffffff, { map: TX.soup, metalness: .1, roughness: .5 }), metal, metal]);
+  else if (kind === 'empty') add(cyl(R, R * 2.2, true), W.mat(0xffffff, { map: TX.tin, metalness: .7, roughness: .3, side: THREE.DoubleSide }));
+  else if (kind === 'ring') add(new THREE.TorusGeometry(R * .93, R * .13, 12, 48), W.mat(0xe2b84c, { metalness: .9, roughness: .25 }));
+  else if (kind === 'coin') { const e = W.mat(0xc9a33e, { metalness: .9, roughness: .3 }), f = W.mat(0xffffff, { map: TX.coin, metalness: .7, roughness: .35 }); add(cyl(R, R * .18), [e, f, f]); }
+  else if (kind === 'ball') add(new THREE.SphereGeometry(R, 32, 20), W.mat(0xffffff, { map: TX.eight, metalness: .05, roughness: .15 }));
+  else if (kind === 'pong') add(new THREE.SphereGeometry(R, 32, 20), W.mat(0xffffff, { map: TX.pong, metalness: 0, roughness: .6 }));
+  else {
+    const L = R * 2;
+    add(cyl(R * 1.04, L * .16), W.mat(0xd0a030, { metalness: .8, roughness: .35 })).position.z = L / 2;
+    if (kind === 'honey') add(cyl(R * .92, L * .9), W.mat(0xffffff, { map: TX.honey, transparent: true, opacity: .9, roughness: .2, metalness: 0 }));
+    else add(cyl(R * .92, L * .75), W.mat(0x8fc8ff, { transparent: true, opacity: .45, roughness: .1, metalness: 0 }), g).position.z = -L * .05;  // water does not turn
+    add(cyl(R, L), W.mat(0xe0f0ff, { transparent: true, opacity: .22, roughness: .05, metalness: .1, depthWrite: false }));
+  }
+  g.userData.R = R; return g;
+}
+const tagOf = o => { while (o && !o.userData.tag) o = o.parent; return o ? o.userData.tag : null; };
+
+// ---------- ramp, books, gate, flags, shelf ----------
+const plank = new THREE.Mesh(new THREE.BoxGeometry(LR * S + .25, .06, 1.3), W.mat(0xb08050, { metalness: 0, roughness: .7 })); plank.receiveShadow = true; plank.castShadow = true; W.scene.add(plank);
+const divider = new THREE.Mesh(new THREE.BoxGeometry(LR * S + .25, .02, .02), W.mat(0xf5e6c0, { metalness: 0 })); plank.add(divider); divider.position.y = .035;
+plank.userData.tag = { t: 'ramp' };
+const books = [], BOOKC = [0x7a2e2e, 0x2e4a7a, 0x3d6b3d, 0x8a6d2a, 0x5a3a6e, 0x2e6b6b, 0x9a4a2a];
+for (let i = 0; i < 18; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(.7 + (i % 3) * .06, 1, 1.0 - (i % 4) * .05), W.mat(BOOKC[i % 7], { metalness: 0, roughness: .8 })); b.castShadow = b.receiveShadow = true; b.rotation.y = rnd(-.08, .08); b.userData.tag = { t: 'ramp' }; W.scene.add(b); books.push(b); }
+const ruler = new THREE.Mesh(new THREE.BoxGeometry(.05, .22, 1.35), W.mat(0xf2d16b, { metalness: 0, roughness: .6 })); ruler.castShadow = true; ruler.userData.tag = { t: 'gate' }; W.scene.add(ruler);
+const finish = new THREE.Mesh(new THREE.PlaneGeometry(.25, 1.3), new THREE.MeshBasicMaterial({ map: tex(16, 64, (c) => { for (let y = 0; y < 64; y += 8) for (let x = 0; x < 16; x += 8) { c.fillStyle = ((x + y) / 8) % 2 ? '#eee' : '#222'; c.fillRect(x, y, 8, 8); } }) }));
+finish.rotation.x = -Math.PI / 2; finish.position.set(BX + .12, .004, 0); W.scene.add(finish);
+const flags = ZL.map((z, i) => {
+  const g = new THREE.Group(); g.position.set(BX + 3.3, 0, z * 1.8);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(.015, .015, 1, 8), W.mat(0xcccccc)); pole.position.y = .5; g.add(pole);
+  const sh = new THREE.Shape(); sh.moveTo(0, 0); sh.lineTo(.4, -.12); sh.lineTo(0, -.24);
+  const fl = new THREE.Mesh(new THREE.ShapeGeometry(sh), new THREE.MeshStandardMaterial({ color: 0x555566, side: THREE.DoubleSide, emissive: 0 })); fl.position.set(0, .98, 0); g.add(fl); g.userData.fl = fl;
+  const hit = new THREE.Mesh(new THREE.BoxGeometry(.5, 1.1, .3), new THREE.MeshBasicMaterial({ visible: false })); hit.position.set(.2, .55, 0); g.add(hit);
+  g.userData.tag = { t: 'flag', i }; W.scene.add(g); return g;
+});
+const shelf = new THREE.Mesh(new THREE.BoxGeometry(7.6, .08, .7), W.mat(0x6b4a30, { metalness: 0, roughness: .7 })); shelf.position.set(-.2, .45, 2.1); shelf.receiveShadow = true; W.scene.add(shelf);
+[-3.8, 3.4].forEach(x => { const l = new THREE.Mesh(new THREE.BoxGeometry(.08, .45, .6), shelf.material); l.position.set(x, .22, 2.1); W.scene.add(l); });
+const shelfItems = KL.map((k, i) => { const m = make(k); m.scale.setScalar(.85); m.position.set(-3.4 + i * .95, .49 + m.userData.R * .85, 2.1); m.userData.tag = { t: 'shelf', kind: k }; W.scene.add(m); return m; });
+function sprite() { const c = document.createElement('canvas'); c.width = 256; c.height = 48; const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false })); s.scale.set(1.6, .3, 1); s.set = (txt, col = '#e9e7f5') => { const g = c.getContext('2d'); g.clearRect(0, 0, 256, 48); g.fillStyle = col; g.font = '22px Segoe UI, sans-serif'; g.textAlign = 'center'; g.fillText(txt, 128, 32); t.needsUpdate = true; }; W.scene.add(s); return s; }
+
+// ---------- race state ----------
+let theta = 14, lanes = [], nextLane = 0, guess = null, racing = false, raceT = 0, gateUp = 0, streak = 0, settled = false, lastPair = ['soup', 'ball'];
+const labels = ZL.map(() => sprite());
+function setLane(i, kind) {
+  if (lanes[i]?.mesh) W.scene.remove(lanes[i].mesh);
+  const mesh = make(kind); W.scene.add(mesh);
+  lanes[i] = { kind, mesh, y: [0, 0, 0, 0], done: false, tf: null, slip: false, floor: false, x: 0 };
+  labels[i].set(KINDS[kind].name);
+}
+function newRace(pair = [lanes[0]?.kind || lastPair[0], lanes[1]?.kind || lastPair[1]]) {
+  pair.forEach((k, i) => setLane(i, k)); racing = false; raceT = 0; gateUp = 0; settled = false; guess = null; paintFlags();
+}
+function paintFlags() { flags.forEach((f, i) => { const on = guess === i || guess === 'tie'; f.userData.fl.material.color.set(on ? 0xf5e6c0 : 0x555566); f.userData.fl.material.emissive.set(on ? 0x332a10 : 0); }); }
+function go() {
+  if (racing && !settled) return;
+  if (settled) { const g = guess; newRace(); guess = g; paintFlags(); }
+  const th = theta * Math.PI / 180;
+  lanes.forEach(L => { const k = KINDS[L.kind].k; L.slip = Math.tan(th) > P.mu * (1 + k) / k; });
+  racing = true; raceT = 0; blip(520, .1);
+}
+function laneF(L) {
+  const K = KINDS[L.kind], th = theta * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th);
+  return (t, y) => {
+    if (!L.slip) { const a = G * sn / (1 + K.k); return [y[2], y[3], a, a / K.r]; }
+    const f = P.mu * G * cs; return [y[2], y[3], G * sn - f, f / (K.k * K.r)];
+  };
+}
+const aTheory = L => { const K = KINDS[L.kind], th = theta * Math.PI / 180; return L.slip ? G * (Math.sin(th) - P.mu * Math.cos(th)) : G * Math.sin(th) / (1 + K.k); };
+const tmpV = new THREE.Vector3();
+function placeLane(L, i) {
+  const R = L.mesh.userData.R, th = theta * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th);
+  if (!L.floor) { const d = (LR - L.y[0]) * S; L.mesh.position.set(BX - d * cs + R * sn, d * sn + R * cs, ZL[i]); }
+  else L.mesh.position.set(BX + L.x, R, ZL[i]);
+  L.mesh.userData.spin.rotation.z = -L.y[1] * KINDS[L.kind].r / (L.mesh.userData.R / DS) / 1;
+}
+function placeRamp() {
+  const th = theta * Math.PI / 180, sn = Math.sin(th), cs = Math.cos(th), D = LR * S;
+  plank.rotation.z = -th; plank.position.set(BX - D / 2 * cs + .03 * sn, D / 2 * sn - .03 * cs, 0);
+  const tx = BX - D * cs, h = D * sn - .06, n = Math.max(1, Math.min(18, Math.ceil(h / .2)));
+  books.forEach((b, i) => { b.visible = i < n && h > .05; if (b.visible) { b.scale.y = h / n; b.position.set(tx + .32, h / n * (i + .5), 0); } });
+  const dg = D - .42; ruler.position.set(BX - dg * cs + .11 * sn, dg * sn + .11 * cs + gateUp * .8, 0); ruler.rotation.z = -th;
+  labels.forEach((s, i) => s.position.set(tx - .2, D * sn + .75, ZL[i] * 1.6));
+}
+
+// ---------- stool & skater ----------
+const SX = -4.9, SZ = -.9;
+const stool = { psi: 0, w: 0, r: .7, rT: .7, drop: [false, false], hand: false, L0: 0, Lint: 0 };
+const sk = new THREE.Group(); sk.position.set(SX, 0, SZ); W.scene.add(sk);
+const base = new THREE.Mesh(new THREE.CylinderGeometry(.32, .36, .05, 32), W.mat(0x333344)); base.position.y = .025; sk.add(base);
+const rot = new THREE.Group(); sk.add(rot);
+const skin = W.mat(0xe8c4b0, { metalness: 0, roughness: .8 }), cloth = W.mat(0x3f6fb0, { metalness: 0, roughness: .8 }), dark = W.mat(0x2a2a33, { metalness: 0, roughness: .7 });
+const mk = (geo, mat, x, y, z, p = rot) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; p.add(m); return m; };
+mk(new THREE.CylinderGeometry(.04, .04, .5, 12), W.mat(0x999aa8, { metalness: .8 }), 0, .3, 0);
+mk(new THREE.CylinderGeometry(.26, .24, .07, 32), W.mat(0x8a2e2e, { metalness: 0, roughness: .6 }), 0, .58, 0);
+mk(new THREE.CapsuleGeometry(.17, .38, 6, 16), cloth, 0, .98, 0);
+mk(new THREE.SphereGeometry(.13, 24, 16), skin, 0, 1.42, 0);
+mk(new THREE.SphereGeometry(.135, 24, 16, 0, Math.PI * 2, 0, 1.3), dark, 0, 1.45, -.01);
+[-.1, .1].forEach(x => { mk(new THREE.BoxGeometry(.13, .12, .42), dark, x, .66, .2); mk(new THREE.BoxGeometry(.11, .45, .12), dark, x, .45, .4); });
+const arms = [-1, 1].map(sg => { const a = W.rod(0xe8c4b0, .045); W.scene.remove(a); rot.add(a); return a; });
+const dbs = [-1, 1].map(sg => { const g = new THREE.Group(); mk(new THREE.CylinderGeometry(.018, .018, .32, 8).rotateX(Math.PI / 2), W.mat(0x888899, { metalness: .9 }), 0, 0, 0, g); [-.12, .12].forEach(z => mk(new THREE.CylinderGeometry(.07, .07, .05, 20).rotateX(Math.PI / 2), W.mat(0x222228, { metalness: .4 }), 0, 0, z, g)); g.userData.tag = { t: 'db', side: sg }; rot.add(g); return g; });
+const torsoHit = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, 1.1, 12), new THREE.MeshBasicMaterial({ visible: false })); torsoHit.position.y = .9; torsoHit.userData.tag = { t: 'stool' }; rot.add(torsoHit);
+const dbFly = [0, 1].map(() => { const g = new THREE.Group(); mk(new THREE.CylinderGeometry(.018, .018, .32, 8).rotateX(Math.PI / 2), W.mat(0x888899, { metalness: .9 }), 0, 0, 0, g); [-.12, .12].forEach(z => mk(new THREE.CylinderGeometry(.07, .07, .05, 20).rotateX(Math.PI / 2), W.mat(0x222228, { metalness: .4 }), 0, 0, z, g)); g.visible = false; W.scene.add(g); return { g, on: false, p: new THREE.Vector3(), v: new THREE.Vector3() }; });
+const nDb = () => stool.drop.filter(d => !d).length;
+const Iof = r => P.I0 + nDb() * P.md * r * r + 2 * MA / 3 * (r * r + r * RS + RS * RS);
+const dIof = r => nDb() * P.md * 2 * r + 2 * MA / 3 * (2 * r + RS);
+function baseL() { stool.L0 = Iof(stool.r) * stool.w; stool.Lint = 0; }
+function stepStool(h) {
+  const rd = Math.max(-1.5, Math.min(1.5, (stool.rT - stool.r) * 6)), r0 = stool.r, t0 = W.t;
+  const f = (t, y) => { const r = r0 + rd * (t - t0), I = Iof(r); return [y[1], (-P.c * y[1] - dIof(r) * rd * y[1]) / I]; };
+  const w0 = stool.w, y = W.integrate(f, [stool.psi, stool.w], t0, h);
+  stool.psi = y[0]; stool.w = y[1]; stool.r = r0 + rd * h;
+  stool.Lint += -P.c * (w0 + stool.w) / 2 * h;
+}
+function poseSkater() {
+  rot.rotation.y = stool.psi;
+  [-1, 1].forEach((sg, j) => {
+    const hand = new THREE.Vector3(sg * stool.r, 1.14 - (.8 - stool.r) * .15, .06 + (.8 - stool.r) * .25);
+    W.setRod(arms[j], new THREE.Vector3(sg * .2, 1.24, 0), hand); dbs[j].position.copy(hand); dbs[j].visible = !stool.drop[j];
+  });
+}
+function dropDb(j) {
+  if (stool.drop[j]) return; const sg = j ? 1 : -1;
+  const w = dbs[j].getWorldPosition(new THREE.Vector3()), rel = w.clone().sub(sk.position);
+  const v = new THREE.Vector3(0, stool.w, 0).cross(rel); v.y = 0;
+  stool.drop[j] = true; const d = dbFly[j]; d.on = true; d.p.copy(w); d.v.copy(v); d.g.visible = true; d.g.quaternion.copy(dbs[j].getWorldQuaternion(new THREE.Quaternion()));
+  baseL(); if (Math.abs(stool.w) > 1) found('drop'); blip(200, .3);
+  W.toast(`let go · ω stays ${stool.w.toFixed(2)} rad/s, L drops to ${stool.L0.toFixed(2)}`);
+}
+function rearm() { stool.drop = [false, false]; dbFly.forEach(d => { d.on = false; d.g.visible = false; }); baseL(); }
+
+// ---------- pointer ----------
+let ptr = null;
+const picks = () => [...shelfItems, ...flags, ruler, plank, ...books, ...dbs, torsoHit];
+W.drag(picks, {
+  plane: h => { const t = tagOf(h.object); return t?.t === 'db' ? new THREE.Plane(new THREE.Vector3(0, 1, 0), -1.12) : t?.t === 'stool' ? new THREE.Plane(new THREE.Vector3(0, 1, 0), -.9) : new THREE.Plane(new THREE.Vector3(0, 0, 1), 0); },
+  start: (h, e) => { ptr = { tag: tagOf(h.object), sx: e.clientX, sy: e.clientY, moved: 0, a: null, t: performance.now() }; if (ptr.tag?.t === 'stool') stool.hand = true; },
+  move: (p, h, e) => {
+    const q = ptr; if (!q) return; q.moved = Math.max(q.moved, Math.hypot(e.clientX - q.sx, e.clientY - q.sy)); if (q.moved < 6) return;
+    if (q.tag.t === 'db') stool.rT = Math.max(.22, Math.min(.8, Math.hypot(p.x - SX, p.z - SZ)));
+    else if (q.tag.t === 'stool') { const a = Math.atan2(-(p.z - SZ), p.x - SX), now = performance.now(); if (q.a !== null) { let da = a - q.a; da = Math.atan2(Math.sin(da), Math.cos(da)); const dt = Math.max(.008, (now - q.t) / 1000); stool.w += (Math.max(-25, Math.min(25, da / dt)) - stool.w) * .5; } q.a = a; q.t = now; }
+    else if (q.tag.t === 'ramp' && !racing) setTheta(Math.atan2(Math.max(.05, p.y), BX - p.x) * 180 / Math.PI);
+  },
+  end: () => {
+    const q = ptr; ptr = null; if (!q) return;
+    if (q.tag.t === 'stool') { stool.hand = false; baseL(); if (q.moved < 6) { stool.w += 2; baseL(); } return; }
+    if (q.tag.t === 'ramp') { sl.onchange(); return; }
+    if (q.moved >= 6) return;
+    if (q.tag.t === 'shelf') load(q.tag.kind);
+    else if (q.tag.t === 'flag') pickGuess(q.tag.i);
+    else if (q.tag.t === 'gate') go();
+    else if (q.tag.t === 'db') dropDb(q.tag.side > 0 ? 1 : 0);
+  },
+});
+function load(kind) { if (racing && !settled) return; if (settled) newRace(); setLane(nextLane, kind); lastPair[nextLane] = kind; nextLane = 1 - nextLane; guess = null; paintFlags(); blip(700, .06); }
+function pickGuess(g) { if (racing) return; guess = guess === g ? null : g; paintFlags(); blip(880, .06); }
+
+// ---------- slider: ramp angle ----------
+const sl = document.getElementById('vr'), vl = document.getElementById('vl'), ticksEl = document.getElementById('ticks');
+const TK = [5, 10, 15, 20, 25, 30, 35, 40, 45].map(a => { const i = document.createElement('i'); i.style.left = (a - 2) / 43 * 100 + '%'; ticksEl.appendChild(i); return [a, i]; });
+function setTheta(a) { theta = Math.max(2, Math.min(45, a)); sl.value = theta; placeRamp(); }
+sl.oninput = () => { if (!racing || settled) setTheta(+sl.value); else sl.value = theta; };
+sl.onchange = () => { const n = Math.round(theta / 5) * 5; if (Math.abs(n - theta) < .8 && n >= 5) setTheta(n); };
+
+// ---------- keys & buttons ----------
+W.key('Space', 'race (release the ruler)', go);
+W.key('ArrowUp', 'guess: far lane wins', () => pickGuess(0));
+W.key('ArrowDown', 'guess: near lane wins', () => pickGuess(1));
+W.key('t', 'guess: dead heat', () => pickGuess('tie'));
+KL.forEach((k, i) => W.key(String(i + 1), 'load ' + KINDS[k].name, () => load(k)));
+W.key('i', 'pull the dumbbells in', on => { stool.rT = on ? .22 : .75; }, true);
+W.key('s', 'push the stool round', () => { stool.w += 2; baseL(); });
+W.key('d', 'let go of the dumbbells', () => { dropDb(0); dropDb(1); });
+W.key('a', 'pick up new dumbbells', rearm);
+W.addBtn('tie', 'guess a dead heat (T)', () => pickGuess('tie'));
+W.addBtn('weights', 'new dumbbells (A)', rearm);
+
+// ---------- idle ----------
+const armDrift = new Drift(.22, .8, 3, 9);
+let idleWait = 3;
+
+// ---------- loop ----------
+newRace(['soup', 'ball']); setTheta(14); baseL();
+let chkT = 0;
+W.run(dt => {
+  if (W.idle) {
+    if (!racing || settled) { if ((idleWait -= dt) < 0) { const a = KL[Math.floor(Math.random() * 8)], b = KL[Math.floor(Math.random() * 8)]; newRace([a, b]); setTheta(Math.round(rnd(5, 40))); guess = Math.random() < .5 ? 0 : 1; paintFlags(); go(); idleWait = rnd(4, 9); } }
+    stool.rT = armDrift.update(dt); if (Math.abs(stool.w) < .6 && Math.random() < dt * .3) { stool.w += rnd(2, 5) * (Math.random() < .5 ? -1 : 1); baseL(); }
+  }
+  // race
+  if (racing) {
+    gateUp = Math.min(1, gateUp + dt * 3);
+    W.substeps(dt, h => {
+      raceT += h;
+      lanes.forEach(L => {
+        if (L.floor) { L.y[2] = Math.max(0, L.y[2] - 1.2 * h); L.x += L.y[2] * S * h; L.y[1] += (L.slip ? L.y[3] : L.y[2] / KINDS[L.kind].r) * h; return; }
+        const s0 = L.y[0], y = W.integrate(laneF(L), L.y, raceT - h, h);
+        if (y[0] >= LR) { L.done = true; L.tf = raceT - h + (LR - s0) / (y[0] - s0) * h; L.floor = true; L.x = (y[0] - LR) * S; blip(L === lanes[0] ? 600 : 750, .15); }
+        L.y = y;
+      });
+    });
+    if (!settled && lanes.every(L => L.done)) settle();
+  } else gateUp = Math.max(0, gateUp - dt * 3);
+  placeRamp(); lanes.forEach(placeLane);
+  // stool
+  if (stool.hand) { const r0 = stool.r; stool.r += Math.max(-1.5, Math.min(1.5, (stool.rT - stool.r) * 6)) * dt; stool.psi += stool.w * dt; }
+  else W.substeps(dt, stepStool);
+  if (stool.hand) baseL();
+  poseSkater();
+  dbFly.forEach(d => { if (!d.on) return; d.v.y -= G * dt; d.p.addScaledVector(d.v, dt); if (d.p.y < .07) { d.p.y = .07; d.v.multiplyScalar(.5); d.v.y = Math.abs(d.v.y) * .3; } d.g.position.copy(d.p); });
+  const I = Iof(stool.r), L = I * stool.w, rps = Math.abs(stool.w) / (2 * Math.PI);
+  if (rps > 3) found('dizzy');
+  if (spinGoal && rps > 2) { spinGoal = false; win(5, 'two turns a second on the stool'); }
+  if (rps < .3) spinGoal = true;
+  // HUD
+  TK.forEach(([a, i]) => i.classList.toggle('hot', Math.abs(theta - a) < .05));
+  const gtxt = guess === null ? 'no guess' : guess === 'tie' ? 'guess: tie' : `guess: ${guess ? 'near' : 'far'}`;
+  vl.textContent = `ramp ${theta.toFixed(1)}° · ${gtxt} · stool ${rps.toFixed(2)} turn/s`;
+  goal(racing && !settled ? 'racing…' : `guess the winner (tap a flag · ↑ ↓ t), then race · streak ${streak}`);
+  W.record({ t: W.t, v1: lanes[0].y[2], v2: lanes[1].y[2], w: stool.w, I });
+  if ((chkT += dt) > .2) { chkT = 0;
+    const Lexp = stool.L0 + stool.Lint, eL = (L - Lexp) / (Math.abs(Lexp) || 1);
+    const lane = (Ln, i) => { const a = aTheory(Ln), am = Ln.tf ? 2 * LR / (Ln.tf * Ln.tf) : null; return `${i ? 'near' : 'far '} ${KINDS[Ln.kind].name}, k = ${KINDS[Ln.kind].k.toFixed(2)}, ${Ln.slip ? 'SLIDING' : 'rolling'}\n  a theory ${a.toFixed(4)} m/s²${am ? `, measured 2L/t² ${am.toFixed(4)} (t = ${Ln.tf.toFixed(4)} s, err ${((am - a) / a).toExponential(1)}) ${Math.abs(am / a - 1) < 1e-4 ? '✓' : '✗'}` : ''}`; };
+    W.check(`ramp θ = ${theta.toFixed(1)}°, μ = ${P.mu}, L = ${LR} m, ${W.method} dt = ${W.dt}\n${lanes.map(lane).join('\n')}\n\nstool: r = ${stool.r.toFixed(3)} m, I = ${I.toFixed(3)} kg·m², ω = ${stool.w.toFixed(3)} rad/s\nL = Iω = ${L.toFixed(4)},  L₀ − ∫cω dt = ${Lexp.toFixed(4)}\nrel. error ${stool.hand ? '(hand on stool — paused)' : eL.toExponential(2) + (Math.abs(eL) < 1e-5 ? ' ✓' : ' ✗')}\nKE = L²/2I = ${(L * L / 2 / I).toFixed(3)} J  (rises when the arms come in: the arms do work)`);
+  }
+});
+let spinGoal = true;
+function settle() {
+  settled = true; const [a, b] = lanes, d = a.tf - b.tf, res = Math.abs(d) < 1e-3 ? 'tie' : d < 0 ? 0 : 1;
+  const name = res === 'tie' ? 'dead heat' : `${KINDS[lanes[res].kind].name} wins by ${Math.abs(d).toFixed(3)} s`;
+  if (lanes.some(L => L.slip)) found('slip');
+  if (res === 'tie') found('tie');
+  const ks = lanes.map(L => L.kind);
+  if (res !== 'tie' && ks.includes('soup') && ks.includes('ball') && lanes[res].kind === 'soup') found('soup');
+  if (res !== 'tie' && ks.includes('water') && ks.includes('honey') && lanes[res].kind === 'water') found('water');
+  if (guess !== null && !W.idle) {
+    if (guess === res) { streak++; win(10 * streak, `right · ${name}`); if (streak >= 5) found('streak'); }
+    else { streak = 0; W.toast(`not this time · ${name}`); blip(220, .3); }
+  } else W.toast(name);
+}
+</script></body></html>

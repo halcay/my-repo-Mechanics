@@ -1,0 +1,142 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#f5e6c0;height:8px}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="fr" type="range" min="0" max="1000" value="300"><span id="fl">— Hz</span></div>
+<script type="module">
+import { world, THREE } from './mech-core.js';
+
+const R = 90, NS = 7000, SZ = 4, Q = 18;
+const W = world({
+  title: 'Plate Modes', line: 'slide the tone · tap to hold a finger on the plate · drag to pour sand · tap an edge to move the bow',
+  eq: '$$D\\nabla^4 w+\\rho h\\,\\ddot w=F(\\mathbf x)\\,e^{i\\omega t}$$$$w=\\sum_i \\frac{\\phi_i(\\mathbf x_b)\\,\\phi_i(\\mathbf x)}{\\omega_i^2-\\omega^2+i\\,\\omega\\omega_i/Q}\\;g_i$$$$\\phi_{nm}^{\\pm}=\\cos n\\pi x\\cos m\\pi y\\pm\\cos m\\pi x\\cos n\\pi y$$',
+  notes: 'Driven free square plate, modal superposition. Mode shapes use the classic Ritz/Chladni cosine approximation; frequencies follow f ∝ n² + m², with the ± pair split slightly as on real plates. The bow point x_b sets how strongly each mode is excited (a mode with a node at the bow is not excited). A finger at x_f damps every mode that moves there: g_i = exp(−φ_i(x_f)²/0.03). Sand hops with a step proportional to local amplitude, so it drains from antinodes onto nodal lines. Between resonances the plate barely moves.',
+  params: { amp: { v: .14, min: 0, max: .3, step: .005, label: 'drive level' }, Q: { v: Q, min: 5, max: 200, step: 1, label: 'quality Q' } },
+  plots: [{ label: 'response at the drive tone', keys: ['resp'] }, { label: 'sand on nodal lines', keys: ['onNode'], range: [0, 1] }],
+  cam: [0, 5.5, 5.5], target: [0, .4, 0], reset: () => { scatter(); fingers.length = 0; drawFingers(); },
+});
+const { P } = W;
+// ---------- modes ----------
+const MODES = [];
+for (let n = 0; n <= 7; n++) for (let m = n; m <= 7; m++) {
+  if (n + m < 2) continue;
+  const base = 38 * (n * n + m * m);
+  MODES.push({ n, m, s: 1, f: base });
+  if (n !== m) MODES.push({ n, m, s: -1, f: base * .93 });
+}
+MODES.sort((a, b) => a.f - b.f);
+const FMIN = 60, FMAX = 3600;
+const sl = document.getElementById('fr'), fl = document.getElementById('fl'), ticks = document.getElementById('ticks');
+const toF = v => FMIN * (FMAX / FMIN) ** (v / 1000), toV = f => 1000 * Math.log(f / FMIN) / Math.log(FMAX / FMIN);
+MODES.forEach(md => { const i = document.createElement('i'); i.style.left = (toV(md.f) / 10) + '%'; ticks.appendChild(i); md.tick = i; });
+let F = toF(+sl.value);
+sl.oninput = () => { F = toF(+sl.value); sweeping = false; glide = null; };
+// on release, a tone close to a resonance slides onto it (easier to find patterns by hand)
+let glide = null;
+sl.onchange = () => { const near = MODES.reduce((b, m) => Math.abs(Math.log(m.f / F)) < Math.abs(Math.log(b.f / F)) ? m : b); if (Math.abs(Math.log(near.f / F)) < .05) glide = near.f; };
+const phi = (md, x, y) => Math.cos(md.n * Math.PI * x) * Math.cos(md.m * Math.PI * y) + md.s * Math.cos(md.m * Math.PI * x) * Math.cos(md.n * Math.PI * y);
+
+// ---------- scene ----------
+const geo = new THREE.PlaneGeometry(SZ, SZ, R, R); geo.rotateX(-Math.PI / 2);
+const base = geo.attributes.position.array.slice();
+const plateMat = new THREE.MeshStandardMaterial({ color: 0x24242f, metalness: .75, roughness: .35, emissive: 0x000000, side: THREE.DoubleSide });
+const plate = new THREE.Mesh(geo, plateMat); plate.position.y = .6; plate.receiveShadow = true; W.scene.add(plate);
+const stem = W.rod(0x55556a, .05); W.setRod(stem, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, .6, 0));
+const sx = new Float32Array(NS), sy = new Float32Array(NS), sp = new Float32Array(NS * 3), sg = new THREE.BufferGeometry();
+sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
+const sand = new THREE.Points(sg, new THREE.PointsMaterial({ color: 0xf5e6c0, size: .028 })); W.scene.add(sand);
+function scatter() { for (let i = 0; i < NS; i++) { sx[i] = Math.random(); sy[i] = Math.random(); } }
+scatter();
+// fingers (up to 3) and bow
+const fingers = [], fingerMeshes = [0, 1, 2].map(() => { const m = new THREE.Mesh(new THREE.CapsuleGeometry(.07, .35, 6, 12), W.mat(0xe8c4b0, { metalness: 0, roughness: .8 })); m.visible = false; m.castShadow = true; W.scene.add(m); return m; });
+function drawFingers() { fingerMeshes.forEach((m, i) => { const f = fingers[i]; m.visible = !!f; if (f) m.position.set((f[0] - .5) * SZ, .85, (f[1] - .5) * SZ); }); }
+let bow = [1, .73];   // on the right edge
+const bowMesh = new THREE.Mesh(new THREE.BoxGeometry(.04, .5, 1.1), W.mat(0x8a5a3a, { metalness: 0 })); W.scene.add(bowMesh);
+const hair = new THREE.Mesh(new THREE.BoxGeometry(.012, .02, 1.05), new THREE.MeshBasicMaterial({ color: 0xeeeeee })); bowMesh.add(hair); hair.position.y = -.24;
+function placeBow() {
+  const [x, y] = bow, X = (x - .5) * SZ, Z = (y - .5) * SZ, onX = x === 0 || x === 1;
+  bowMesh.position.set(X + (onX ? Math.sign(x - .5) * .03 : 0), .72, Z + (onX ? 0 : Math.sign(y - .5) * .03));
+  bowMesh.rotation.y = onX ? 0 : Math.PI / 2;
+}
+placeBow();
+
+// ---------- pointer: tap = finger / edge = bow, drag = pour sand ----------
+const hitPlane = new THREE.Mesh(new THREE.PlaneGeometry(SZ + .4, SZ + .4), new THREE.MeshBasicMaterial({ visible: false })); hitPlane.rotation.x = -Math.PI / 2; hitPlane.position.y = .6; W.scene.add(hitPlane);
+let down = null, moved = 0;
+const toUV = p => [p.x / SZ + .5, p.z / SZ + .5];
+W.drag([hitPlane], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 1, 0), -.6),
+  start: (h, e) => { down = toUV(h.point); moved = 0; },
+  move: p => { const [u, v] = toUV(p); moved += Math.hypot(u - down[0], v - down[1]); down = [u, v];
+    if (moved > .03 && u >= 0 && u <= 1 && v >= 0 && v <= 1) for (let k = 0; k < 40; k++) { const i = Math.floor(Math.random() * NS); sx[i] = Math.min(1, Math.max(0, u + (Math.random() - .5) * .06)); sy[i] = Math.min(1, Math.max(0, v + (Math.random() - .5) * .06)); } },
+  end: () => {
+    if (moved > .03 || !down) return;
+    const [u, v] = down, edge = Math.min(u, 1 - u, v, 1 - v);
+    if (edge < .05) {   // bow on the nearest edge
+      const c = [[u, 0, v], [1 - u, 1, v], [v, 2, u], [1 - v, 3, u]].sort((a, b) => a[0] - b[0])[0];
+      bow = c[1] === 0 ? [0, v] : c[1] === 1 ? [1, v] : c[1] === 2 ? [u, 0] : [u, 1]; placeBow(); return;
+    }
+    const near = fingers.findIndex(f => Math.hypot(f[0] - u, f[1] - v) < .06);
+    if (near >= 0) fingers.splice(near, 1); else { if (fingers.length >= 3) fingers.shift(); fingers.push([u, v]); }
+    drawFingers();
+  },
+});
+
+// ---------- buttons ----------
+let sweeping = false, sweepDir = 1;
+const sb = W.addBtn('sweep', 'slowly sweep the tone', () => { sweeping = !sweeping; sb.style.opacity = sweeping ? 1 : .6; });
+W.addBtn('sand', 'scatter fresh sand', scatter);
+W.addBtn('lift', 'remove fingers', () => { fingers.length = 0; drawFingers(); });
+let ctx, osc, gain, soundOn = false;
+const snd = W.addBtn('♪', 'hear the tone', () => {
+  if (!ctx) { ctx = new AudioContext(); osc = ctx.createOscillator(); osc.type = 'triangle'; gain = ctx.createGain(); gain.gain.value = 0; osc.connect(gain).connect(ctx.destination); osc.start(); }
+  soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6;
+});
+
+// ---------- loop ----------
+let act = [], idleT = 0, lastLog = 0;
+W.run(dt => {
+  if (W.idle) { sweeping = true; sb.style.opacity = 1; if ((idleT += dt) > 60) { idleT = 0; scatter(); } }
+  if (sweeping) { let v = +sl.value + sweepDir * dt * 6; if (v > 1000 || v < 0) { sweepDir *= -1; v = Math.max(0, Math.min(1000, v)); } sl.value = v; F = toF(v); }
+  if (glide) { F += (glide - F) * Math.min(1, dt * 3); sl.value = toV(F); if (Math.abs(glide - F) < .05) { F = glide; glide = null; } }
+  W.t += dt;
+  // modal response at frequency F
+  act = []; let total = 0, peak = 0;
+  for (const md of MODES) {
+    const r = F / md.f, resp = 1 / Math.sqrt((1 - r * r) ** 2 + (r / P.Q) ** 2);
+    let g = phi(md, bow[0], bow[1]) / 2; for (const f of fingers) g *= Math.exp(-(phi(md, f[0], f[1]) ** 2) / .03);
+    const a = resp * g / P.Q;   // normalised so a pure resonance gives ~|g|
+    md.tick.classList.toggle('hot', Math.abs(a) > .15);
+    if (Math.abs(a) > .01) act.push([md, a]);
+    total += Math.abs(a); peak = Math.max(peak, Math.abs(a));
+  }
+  const w = (x, y) => { let s = 0; for (const [md, a] of act) s += a * phi(md, x, y); return s; };
+  const ph = Math.cos(2 * Math.PI * 2.5 * W.t), A = P.amp;
+  const p = geo.attributes.position.array;
+  for (let i = 0; i < p.length; i += 3) p[i + 1] = act.length ? A * w(base[i] / SZ + .5, base[i + 2] / SZ + .5) * ph * .5 : 0;
+  geo.attributes.position.needsUpdate = true; geo.computeVertexNormals();
+  plateMat.emissive.setRGB(peak * .05, peak * .04, peak * .025);
+  let on = 0;
+  for (let i = 0; i < NS; i++) {
+    const a = Math.abs(w(sx[i], sy[i])), step = A * a * 1.6;
+    if (step > 1e-5) { sx[i] = Math.min(1, Math.max(0, sx[i] + (Math.random() - .5) * step)); sy[i] = Math.min(1, Math.max(0, sy[i] + (Math.random() - .5) * step)); }
+    if (a < .1) on++;
+    sp[i * 3] = (sx[i] - .5) * SZ; sp[i * 3 + 1] = .62 + (act.length ? A * w(sx[i], sy[i]) * ph * .5 : 0); sp[i * 3 + 2] = (sy[i] - .5) * SZ;
+  }
+  sg.attributes.position.needsUpdate = true;
+  fl.textContent = `${Math.round(F)} Hz`;
+  if (soundOn) { osc.frequency.setTargetAtTime(F, ctx.currentTime, .03); gain.gain.setTargetAtTime(Math.min(.12, .01 + peak * .1), ctx.currentTime, .05); }
+  else if (gain) gain.gain.setTargetAtTime(0, ctx.currentTime, .05);
+  W.record({ t: W.t, resp: total, onNode: on / NS });
+  const top = act.slice().sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 3);
+  W.check(`drive ${F.toFixed(1)} Hz, bow at (${bow[0].toFixed(2)}, ${bow[1].toFixed(2)})\nfingers ${fingers.length}\n${top.length ? top.map(([md, a]) => `(${md.n},${md.m})${md.s > 0 ? '+' : '−'} f=${md.f.toFixed(0)} Hz  a=${a.toFixed(3)}`).join('\n') : 'off resonance — plate quiet'}\nsand on nodes ${(on / NS * 100).toFixed(1)} %`);
+});
+</script></body></html>

@@ -136,6 +136,27 @@ el.addEventListener('pointerup', e => {
 W.addBtn('▶', 'drop all again', dropAll);
 let speed = 1; const ff = W.addBtn('×1', 'time speed', () => { speed = speed === 1 ? 5 : speed === 5 ? 20 : 1; ff.textContent = '×' + speed; });
 
+// ---------- keyboard ----------
+W.key('Space', 'open the parachute (or drop all again)', () => {
+  const sky = lanes.filter(l => TYPES[l.ti].chute && isNaN(l.land) && !l.chute && !l.held);
+  if (sky.length) sky.forEach(l => openChute(l)); else dropAll(); });
+W.key('d', 'drop all again', dropAll);
+W.key('t', 'time speed ×1 / ×5 / ×20', () => ff.click());
+W.key('s', 'sound on / off', () => sb.click());
+TYPES.forEach((ty, ti) => W.key(String(ti + 1), `put the ${ty.n} into the next lane`, () => {
+  const i = nextLane; nextLane = (nextLane + 1) % 3;
+  setLane(i, ti); W.toast(`${ty.n} into lane ${i + 1} · v_t ${vtOf(lanes[i]).toFixed(1)} m/s`); tone(600, 800, .06, .08); }));
+let selLane = 0, liftT = null;
+W.key('l', 'select the next lane (for ↑ ↓)', () => { selLane = (selLane + 1) % 3; W.toast(`lane ${selLane + 1}: ${TYPES[lanes[selLane].ti].n}`); });
+const liftKey = d => on => {   // hold: carry the selected lane's object up/down, release drops it from there
+  clearInterval(liftT); liftT = null; const l = lanes[selLane];
+  if (!on) { if (l.held) { dropLane(selLane); W.toast(`${TYPES[l.ti].n} from ${l.H.toFixed(0)} m`); } return; }
+  const step = () => { l.held = true; l.x = 0; l.v = 0; l.H = Math.max(2, Math.min(P.H, l.H + d * P.H / 60)); };
+  step(); liftT = setInterval(step, 30);
+};
+W.key('ArrowUp', 'raise the selected lane’s object (let go to drop)', liftKey(1), true);
+W.key('ArrowDown', 'lower the selected lane’s object (let go to drop)', liftKey(-1), true);
+
 // ---------- loop ----------
 let idleT = 0, wall = 0;
 W.run(dt => {

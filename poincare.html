@@ -155,6 +155,17 @@ const sb = W.addBtn('♪', 'hear each crossing', () => { ac = ac || new AudioCon
 function ping(f) { const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime; o.frequency.value = f; g.gain.setValueAtTime(.06, t); g.gain.exponentialRampToValueAtTime(1e-4, t + .3); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .32); }
 W.addBtn('sea', 'add twenty random orbits', () => { for (let i = 0; i < 20; i++) makeOrbit(randomSec(), false); });
 
+// ---------- keyboard: a crosshair on the section, Space starts the lead orbit there ----------
+const kCur = { y: 0, q: 0 }, kMv = [0, 0];
+const curMesh = new THREE.Mesh(new THREE.RingGeometry(.05, .075, 4), new THREE.MeshBasicMaterial({ color: 0xa8f0b0, transparent: true, opacity: .9 })); curMesh.visible = false; panel.add(curMesh);
+const kShow = () => { const [u, v] = toP(kCur.y, kCur.q); curMesh.position.set(u, v, .012); curMesh.visible = true; };
+[['ArrowLeft', 0, -1], ['ArrowRight', 0, 1], ['ArrowUp', 1, 1], ['ArrowDown', 1, -1]].forEach(([k, ax, s]) => W.key(k, `move the section crosshair ${k.slice(5).toLowerCase()} (hold)`, on => { kMv[ax] = on ? s : kMv[ax] === s ? 0 : kMv[ax]; if (on) kShow(); }, true));
+W.key('Space', 'start the lead orbit at the crosshair', () => { kShow(); const s = secLaunch(kCur.y, kCur.q); if (!s) { W.toast('outside the energy curve'); return; } if (lead) orbits.splice(orbits.indexOf(lead), 1); makeOrbit(s, true); });
+W.key('b', 'roll a ball from a random spot on the surface', () => { for (let k = 0; k < 400; k++) { const s = surfLaunch(rnd(-1, 1), rnd(-.7, 1)); if (s) { if (lead) orbits.splice(orbits.indexOf(lead), 1); makeOrbit(s, true); return; } } });
+MARKS.forEach(([e, name], i) => W.key(String(i + 1), `energy E = ${name}`, () => setE(e)));
+W.key('s', 'sea: add twenty random orbits', () => { for (let i = 0; i < 20; i++) makeOrbit(randomSec(), false); W.toast('+20 orbits'); });
+W.key('m', 'sound on / off', () => sb.click());
+
 // ---------- pointer ----------
 let pd = null;
 W.renderer.domElement.addEventListener('pointerdown', e => { pd = [e.clientX, e.clientY]; });
@@ -203,6 +214,7 @@ W.run(dt => {
     W.record({ t: lead.t, dE: (H(s) - lead.E0) / lead.E0, lam: lead.nren ? lead.lam / lead.t : 0 });
   }
   flash.material.opacity *= .92;
+  if (kMv[0] || kMv[1]) { kCur.y = Math.max(YA, Math.min(YB, kCur.y + kMv[0] * .5 * dt)); kCur.q = Math.max(QA, Math.min(QB, kCur.q + kMv[1] * .4 * dt)); kShow(); }
   for (let i = orbits.length - 1; i >= 0; i--) if (orbits[i] !== lead && (orbits[i].esc || orbits[i].n > 900)) orbits.splice(i, 1);
   dgeo.setDrawRange(0, dn); dgeo.attributes.position.needsUpdate = true; dgeo.attributes.color.needsUpdate = true;
   surveyStep(60000);

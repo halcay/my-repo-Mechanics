@@ -107,6 +107,27 @@ W.addBtn('1+1', 'lift one on each side', () => lift(1, 1));
 W.addBtn('2+1', 'two from the left, one from the right', () => lift(2, 1));
 W.addBtn('steel', 'all balls back to steel', () => { bt.fill(0); styleAll(); lift(1); });
 
+// ---------- keyboard ----------
+for (let n = 1; n <= 3; n++) W.key(String(n), `lift ${n}`, () => lift(n));
+W.key('4', 'lift one on each side (1+1)', () => lift(1, 1));
+W.key('5', 'two from the left, one from the right (2+1)', () => lift(2, 1));
+W.key('0', 'all balls back to steel', () => { bt.fill(0); styleAll(); lift(1); });
+W.key('s', 'sound on / off', () => sb.click());
+let sel = 0, liftT = null;
+const selToast = () => W.toast(`ball ${sel + 1}: ${BT[bt[sel]].n} · ${(BT[bt[sel]].M * 1000).toFixed(0)} g`);
+W.key('ArrowLeft', 'select the ball to the left', () => { sel = Math.max(0, sel - 1); selToast(); });
+W.key('ArrowRight', 'select the ball to the right', () => { sel = Math.min(N - 1, sel + 1); selToast(); });
+W.key('m', 'swap the selected ball’s material', () => { bt[sel] = (bt[sel] + 1) % BT.length; styleAll(); selToast(); });
+W.key(['Space', 'ArrowUp'], 'pull the selected ball back (hold longer = higher), let go to release', on => {
+  clearInterval(liftT); liftT = null;
+  if (!on) { if (held) { held = false; release(); } return; }
+  if (!pinned) { th.fill(0); } om.fill(0); held = true;
+  let a = .05; const dir = sel < N / 2 ? -1 : 1;
+  const step = () => { a = Math.min(1.2, a + .03); const x = PX(sel) + dir * L * Math.sin(a), y = TOP - L * Math.cos(a); setLift(sel, { x, y }); };
+  step(); liftT = setInterval(step, 16);
+}, true);
+W.key('p', 'pin the lifted side (then lift the other side)', () => { if (held) { clearInterval(liftT); liftT = null; held = false; pinned = true; W.toast('held — now lift the other side'); } else if (pinned) release(); });
+
 // ---------- loop ----------
 let idleT = 0, wasContact = new Array(N - 1).fill(false);
 W.run(dt => {

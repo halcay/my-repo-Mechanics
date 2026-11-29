@@ -93,6 +93,26 @@ W.drag(() => [...beadHits, ...postHits], {
   },
 });
 
+// ---------- keyboard ----------
+for (let n = 1; n <= 9; n++) W.key(String(n), `pure mode ${n}`, () => { ms.value = n; setMode(n); label(); });
+let ksel = 5;
+const kpick = d => { beads[ksel].scale.setScalar(1); ksel = cl(ksel + d, 0, N - 1); beads[ksel].scale.setScalar(1.5); };
+const kpluck = d => {
+  const j = ksel; if (pin[j]) { W.toast('that bead is held'); return; }
+  let l = j - 1; while (l >= 0 && !pin[l]) l--; let r = j + 1; while (r < N && !pin[r]) r++;
+  const a = cl(y[j] + d, -1.2, 1.2);
+  for (let k = l + 1; k < r; k++) { y[k] = k <= j ? a * (k - l) / (j - l) : a * (r - k) / (r - j); y[N + k] = 0; }
+  W.t = 0; W.clear(); rebase();
+};
+W.key('ArrowLeft', 'select bead to the left', () => kpick(-1));
+W.key('ArrowRight', 'select bead to the right', () => kpick(1));
+W.key('ArrowUp', 'pluck the selected bead up', () => kpluck(.15));
+W.key('ArrowDown', 'pluck the selected bead down', () => kpluck(-.15));
+W.key('Space', 'hold / let go of the selected bead', () => { const j = ksel; pin[j] = !pin[j]; if (pin[j]) { y[j] = 0; y[N + j] = 0; } drawPins(); rebase(); });
+W.key('l', 'lift: let go of all held beads', () => { pin.fill(false); drawPins(); rebase(); });
+W.key('p', 'raise the left end post while held (tap rhythmically to shake)', on => { if (on) { grab = { j: -1, post: 0, pulling: true }; wall[0] = .3; } else if (grab && grab.post === 0) { grab = null; wall = [0, 0]; rebase(); } }, true);
+W.key('s', 'sound on/off', () => snd.onclick());
+
 let idleT = 0;
 W.run(dt => {
   if (W.idle && (idleT += dt) > 15) {

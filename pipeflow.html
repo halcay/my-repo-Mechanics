@@ -1,0 +1,400 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#9ee7f0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#9ee7f055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#9ee7f0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".005" value=".6"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, rnd } from './mech-core.js';
+
+// ---------- constants & hydraulics (SI) ----------
+const RHO = 998, MU = 1.0e-3, G = 9.81, KW = 2.2e9, HATM = 10.1;
+const MAT = [{ name: 'copper', eps: 1.5e-6, E: 117e9, wall: .7e-3, rating: 58, col: 0xc8804a },
+             { name: 'pex', eps: 7e-6, E: .8e9, wall: 2e-3, rating: 10, col: 0xe8e8f0 },
+             { name: 'galvanised steel', eps: 1.5e-4, E: 200e9, wall: 2.6e-3, rating: 20, col: 0x9aa0a8 }];
+const DSNAP = [10, 13.6, 20.2, 26.2], DNAME = { 10: '12 mm', 13.6: '15 mm', 20.2: '22 mm', 26.2: '28 mm' };
+let cole = true;
+const haal = (Re, eD) => (1 / (-1.8 * Math.log10((eD / 3.7) ** 1.11 + 6.9 / Re))) ** 2;
+const colebrook = (Re, eD) => { let x = 1 / Math.sqrt(haal(Re, eD)); for (let i = 0; i < 40; i++) x = -2 * Math.log10(eD / 3.7 + 2.51 * x / Re); return 1 / (x * x); };
+const turb = (Re, eD, c = cole) => c ? colebrook(Re, eD) : haal(Re, eD);
+function fric(Re, eD, c = cole) { Re = Math.max(Re, 1e-6); const lam = 64 / Re; if (Re < 2300) return lam; const t = turb(Math.max(Re, 4000), eD, c); if (Re < 4000) { const s = (Re - 2300) / 1700; return lam * (1 - s) + t * s; } return turb(Re, eD, c); }
+const area = D => Math.PI * D * D / 4;
+const waveC = (D, m) => Math.sqrt(KW / RHO / (1 + KW * D / (m.E * m.wall)));
+const SH_A = 24 * area(.8e-3) * .7;   // shower head: 24 holes Ø0.8 mm, Cd 0.7
+const solveQ = res => { if (res(0) >= 0) return 0; let lo = 0, hi = 3e-3; for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; res(m) > 0 ? hi = m : lo = m; } return (lo + hi) / 2; };
+
+const W = world({
+  title: 'Pipe Flow', line: '1–4 pick a scene · drag the nozzle, taps and fittings · space does the main thing · enter calls it',
+  eq: '$$u(r)=2\\bar v\\Big(1-\\frac{r^2}{R^2}\\Big),\\qquad \\Delta p=\\frac{128\\,\\mu L Q}{\\pi D^4}\\quad(\\text{Hagen–Poiseuille},\\ Re<2300)$$$$\\Delta p=\\Big(f\\frac LD+\\sum K\\Big)\\frac{\\rho \\bar v^2}{2},\\qquad Re=\\frac{\\rho\\bar vD}{\\mu}$$$$\\frac1{\\sqrt f}=-2\\log_{10}\\Big(\\frac{\\varepsilon/D}{3.7}+\\frac{2.51}{Re\\sqrt f}\\Big)\\ \\ (\\text{Colebrook}),\\qquad \\frac1{\\sqrt f}=-1.8\\log_{10}\\Big[\\Big(\\frac{\\varepsilon/D}{3.7}\\Big)^{1.11}+\\frac{6.9}{Re}\\Big]\\ \\ (\\text{Haaland})$$$$p_{mains}=\\rho g H+\\Delta p_{pipe}+\\frac\\rho2\\Big(\\frac{Q}{C_dA_{holes}}\\Big)^2$$$$\\Delta p=\\rho c\\,\\Delta v\\ \\ (t_c<2L/c),\\qquad c=\\sqrt{\\frac{K/\\rho}{1+KD/(Ee)}}\\ \\ (\\text{Joukowsky, Korteweg})$$',
+  notes: '<b>in the world</b> · weak showers on top floors, the shudder and bang when a washing machine valve snaps shut, why a thumb over a hose throws water further, pipe sizing tables in plumbing codes, the Moody chart on every hydraulics engineer\'s wall, water-hammer arrestors fitted next to solenoid valves. Preset P: a house fed by 25 m of 15 mm copper (13.6 mm bore) at 3 bar mains, top-floor shower 7 m up through 6 elbows, a stopcock and an isolating valve: the inspector gives the shower flow against the 9 L/min target, and the Joukowsky spike if a quarter-turn valve slams that flow shut, against the pipe rating.<br><b>approximate</b> · steady incompressible flow; laminar–turbulent transition blended linearly 2300–4000; fitting K values are textbook averages (elbow 0.9, isolating valve 0.2, stopcock 10 fully open rising as 1/opening²); the shower head is 24 orifices of 0.8 mm with C_d 0.7; the hose is 15 m of 12.5 mm with a tap K of 3/opening²; the turbulent profile is the 1/7 power law. The hammer scene is a method-of-characteristics run with steady friction, a valve closing as (1 − t/t_c)^1.5, cavitation clamped at vapour pressure and an extra damping added after closure (real decay is faster); about 1 run in 8 traps an air pocket at the tap (invented, it cuts the wave speed by 3×). Pipe ratings are round indicative numbers (copper 58 bar, pex 10 bar hot, galvanised 20 bar). The drawn house pipe is shorter than L.',
+  params: { bar: { v: 3, min: 1, max: 6, step: .05, label: 'mains', unit: 'bar' }, D: { v: 13.6, min: 8, max: 30, step: .1, label: 'pipe bore', unit: 'mm' }, L: { v: 25, min: 5, max: 60, step: .5, label: 'pipe length', unit: 'm' }, H: { v: 7, min: 0, max: 14, step: .1, label: 'shower height', unit: 'm' }, mat: { v: 0, min: 0, max: 2, step: 1, label: 'material 0/1/2' } },
+  plots: [{ label: 'flow (L/min) and head at the end (m)', keys: ['q', 'head'] }],
+  cam: [0, 4, 16], target: [0, 2, 0], integrator: null,
+  onParam: k => { if (k === 'H') buildHouse(); if (k === 'mat') { matChanged(); } setTicks(); },
+  reset: () => fresh(),
+});
+const { P } = W, V3 = THREE.Vector3;
+const mat = () => MAT[Math.round(P.mat)];
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'pipeflow', DISC = { laminar: 'barely open: laminar, a parabola', turbulent: 'turbulent: a flat-topped profile', thumb: 'a thumb on the hose: faster jet, less water', can: 'the jet fills the can', pass: 'the top-floor shower passes 9 L/min', dribble: 'top-floor dribble', stopcock: 'a half-shut stopcock takes it all', smallpipe: 'one size down halves the flow', rough: 'fully rough: f stops depending on Re', haaland: 'Haaland within 2 % of Colebrook', joukowsky: 'faster than 2L/c: the full Joukowsky spike', slow: 'closing slower than 2L/c cuts the bang', pex: 'soft pipe: a slow wave, a small bang', burst: 'over the rating: the pipe gives', vacuum: 'the wave pulls below vapour pressure', air: 'an air pocket cushions the bang (rare)' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine', f2) { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; if (f2) o.frequency.exponentialRampToValueAtTime(f2, actx.currentTime + d); gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+const click = () => blip(1800, .03, .03, 'square');
+const bang = k => { blip(90, .35, Math.min(.15, .03 + k * .1), 'square', 40); blip(420, .12, Math.min(.08, k * .05), 'sawtooth', 120); };
+
+// ---------- helpers ----------
+W.grid.visible = false; W.floor.material.color.set(0x14141c);
+const M_ = (c, o = {}) => W.mat(c, { metalness: .2, roughness: .5, ...o });
+const groups = [0, 1, 2, 3, 4].map(() => { const g = new THREE.Group(); W.scene.add(g); return g; });
+function polyPath(pts) { const L = [0]; for (let i = 1; i < pts.length; i++) L.push(L[i - 1] + pts[i].distanceTo(pts[i - 1])); const T = L[L.length - 1];
+  return { pts, L, T, at(s) { s = Math.max(0, Math.min(T, s)); let i = 1; while (i < L.length - 1 && L[i] < s) i++; const k = (s - L[i - 1]) / (L[i] - L[i - 1] || 1); return pts[i - 1].clone().lerp(pts[i], k); } }; }
+function flowDots(g, n, r, color) { const m = new THREE.InstancedMesh(new THREE.SphereGeometry(r, 8, 6), new THREE.MeshBasicMaterial({ color }), n); m.frustumCulled = false; g.add(m); const M = new THREE.Matrix4(); let base = 0, path = null;
+  return { set(p) { path = p; }, step(v, dt) { if (!path) return; base = (base + v * dt) % path.T; for (let i = 0; i < n; i++) { const s = (i / n * path.T + base) % path.T; M.makeTranslation(path.at(s)); m.setMatrixAt(i, M); } m.instanceMatrix.needsUpdate = true; } }; }
+const heat = (k, c = new THREE.Color()) => c.setHSL(.62 - .62 * Math.max(0, Math.min(1, k)), .85, .5);
+
+// ---------- 1: garden hose ----------
+const DH = .0125, LH = 15, EH = 7e-6;
+const hose = { open: .6, thumb: false, ang: 30 * Math.PI / 180, q: 0, v: 0, ve: 0, Re: 0, f: 0, can: 0, bx: 6, cans: 0, t0: 0 };
+const wall = new THREE.Mesh(new THREE.BoxGeometry(.3, 3, 4), M_(0x3a3440)); wall.position.set(-2.2, 1.5, 0); wall.receiveShadow = true; groups[1].add(wall);
+const tapBody = new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, .3, 12), M_(0xb8b8c8, { metalness: .8 })); tapBody.rotation.z = Math.PI / 2; tapBody.position.set(-1.9, .8, 0); groups[1].add(tapBody);
+const tapH = new THREE.Mesh(new THREE.BoxGeometry(.04, .3, .04), M_(0xc04040)); tapH.position.set(-1.9, .95, 0); tapH.userData.tap = true; groups[1].add(tapH);
+const HOSE = polyPath(new THREE.CatmullRomCurve3([new V3(-1.75, .8, 0), new V3(-1.5, .1, .2), new V3(-.5, .05, .8), new V3(.6, .05, -.4), new V3(1.2, .4, 0), new V3(1.5, .9, 0)]).getPoints(80));
+groups[1].add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(HOSE.pts), 120, .03, 8), M_(0x2f8f4f, { transparent: true, opacity: .55 })));
+const NZ = new V3(1.5, .9, 0);
+const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(.025, .04, .18, 12), M_(0xe0b040, { metalness: .6 })); nozzle.userData.nz = true; groups[1].add(nozzle);
+const thumbM = new THREE.Mesh(new THREE.SphereGeometry(.05, 12, 8), M_(0xd8a888)); thumbM.scale.set(1, .6, 1); thumbM.visible = false; groups[1].add(thumbM);
+const hoseDots = flowDots(groups[1], 60, .018, 0x9ee7f0); hoseDots.set(HOSE);
+const jetN = 50, jetG = new THREE.BufferGeometry(), jetP = new Float32Array(jetN * 3); jetG.setAttribute('position', new THREE.BufferAttribute(jetP, 3));
+const jet = new THREE.Points(jetG, new THREE.PointsMaterial({ color: 0x9ee7f0, size: .05, transparent: true, opacity: .8 })); jet.frustumCulled = false; groups[1].add(jet);
+const can = new THREE.Mesh(new THREE.CylinderGeometry(.22, .18, .4, 24, 1, true), M_(0x6a8aa0, { side: THREE.DoubleSide, metalness: .6 })); can.position.y = .2; groups[1].add(can);
+const canW = new THREE.Mesh(new THREE.CylinderGeometry(.19, .18, 1, 24), M_(0x4f88b8, { transparent: true, opacity: .7 })); groups[1].add(canW);
+// profile magnifier: arrows across the bore
+const mag = new THREE.Group(); mag.position.set(-.3, 1.6, 0); groups[1].add(mag);
+const magRing = new THREE.Mesh(new THREE.TorusGeometry(.4, .012, 8, 48), M_(0x9ee7f0)); magRing.rotation.y = Math.PI / 2; mag.add(magRing);
+const arrows = []; for (let i = 0; i <= 16; i++) { const a = new THREE.Mesh(new THREE.CylinderGeometry(.008, .008, 1, 6), new THREE.MeshBasicMaterial({ color: 0x9ee7f0 })); a.rotation.z = -Math.PI / 2; mag.add(a); arrows.push(a); }
+const profLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 41 }, () => new V3())), new THREE.LineBasicMaterial({ color: 0xffb38f })); mag.add(profLine);
+function solveHose() {
+  const Pm = P.bar * 1e5, De = DH * (hose.thumb ? .45 : 1), Kt = 3 / Math.max(1e-4, hose.open) ** 2 + 1.5, A = area(DH);
+  const res = Q => { const v = Q / A, Re = RHO * v * DH / MU, ve = Q / area(De); return RHO / 2 * (v * v * (fric(Re, EH / DH) * LH / DH + Kt) + ve * ve) - Pm; };
+  const Q = solveQ(res); Object.assign(hose, { q: Q, v: Q / A, ve: Q / area(De), Re: RHO * Q / A * DH / MU, f: fric(RHO * Q / A * DH / MU, EH / DH) });
+}
+function profile(r, Re) { const lam = 1 - r * r, tu = Math.pow(Math.max(0, 1 - Math.abs(r)), 1 / 7); if (Re < 2300) return lam; if (Re > 4000) return tu; const s = (Re - 2300) / 1700; return lam * (1 - s) + tu * s; }
+function jetLand() { const y0 = NZ.y, vx = hose.ve * Math.cos(hose.ang), vy = hose.ve * Math.sin(hose.ang), yr = .4; const t = (vy + Math.sqrt(Math.max(0, vy * vy + 2 * G * (y0 - yr)))) / G; return { x: NZ.x + vx * t, t, vx, vy }; }
+function stepHose(dt) {
+  solveHose();
+  nozzle.position.copy(NZ); nozzle.rotation.z = hose.ang - Math.PI / 2; tapH.rotation.x = hose.open * Math.PI / 2;
+  thumbM.visible = hose.thumb; thumbM.position.set(NZ.x + .1 * Math.cos(hose.ang), NZ.y + .1 * Math.sin(hose.ang) + .03, 0);
+  hoseDots.step(hose.v * 1.2, dt);
+  const L = jetLand(), tt = L.t;
+  for (let i = 0; i < jetN; i++) { const s = ((i / jetN + W.t * 1.3) % 1) * tt; if (hose.q < 1e-6) { jetP.set([0, -9, 0], i * 3); continue; } jetP.set([NZ.x + L.vx * s, NZ.y + L.vy * s - G * s * s / 2, rnd(-.02, .02)], i * 3); }
+  jetG.attributes.position.needsUpdate = true;
+  // the can game
+  can.position.x = canW.position.x = hose.bx;
+  const inCan = hose.q > 1e-6 && Math.abs(L.x - hose.bx) < .18;
+  if (inCan) { hose.can += hose.q * 1000 * dt * 4; if (Math.random() < dt * 8) blip(rnd(500, 900), .04, .02); }   // ×4 time-lapse, 2 L can
+  const fill = Math.min(1, hose.can / 2); canW.scale.y = Math.max(.001, fill * .38); canW.position.y = .02 + fill * .19;
+  if (hose.can >= 2) { const dtc = W.t - hose.t0; win(Math.max(2, Math.round(12 - dtc)) + Math.round((hose.bx - 3) * 2), `can ${++hose.cans} filled · ${(hose.bx - NZ.x).toFixed(1)} m out`); found('can'); hose.can = 0; hose.bx = +(NZ.x + rnd(2, 9.5)).toFixed(1); hose.t0 = W.t; setTicks(); }
+  // profile arrows
+  const R = .38; for (let i = 0; i <= 16; i++) { const r = i / 8 - 1, u = profile(r, hose.Re) * (hose.q > 1e-6 ? .7 : 0); arrows[i].scale.y = Math.max(1e-3, u); arrows[i].position.set(u / 2, r * R, 0); }
+  const pp = profLine.geometry.attributes.position; for (let i = 0; i <= 40; i++) { const r = i / 20 - 1; pp.setXYZ(i, profile(r, hose.Re) * (hose.q > 1e-6 ? .7 : 0), r * R, 0); } pp.needsUpdate = true;
+  if (hose.q > 1e-7 && hose.Re < 2300) found('laminar'); if (hose.Re > 4000 && hose.open > .5) found('turbulent');
+  return hose.q * 6e4;
+}
+
+// ---------- 2: house supply ----------
+const house = { slots: [], cock: 1, shower: true, q: 0, v: 0, dpPipe: 0, dpK: 0, dpHead: 0, Ksum: 0, path: null, tube: null, fill: 0, called: {} };
+const SLOTF = [.12, .24, .36, .5, .6, .7, .8, .9], KOF = [0, .9, .2], SLOTN = ['straight', 'elbow', 'isolating valve'];
+const floors = []; for (let i = 0; i < 6; i++) { const f = new THREE.Mesh(new THREE.BoxGeometry(7, .12, 3), M_(0x2a2836, { transparent: true, opacity: .35 })); f.visible = false; groups[2].add(f); floors.push(f); }
+const head = new THREE.Mesh(new THREE.CylinderGeometry(.12, .06, .06, 20), M_(0xd0d0d8, { metalness: .8 })); groups[2].add(head);
+const cockG = new THREE.Group(); const cockB = new THREE.Mesh(new THREE.SphereGeometry(.11, 14, 10), M_(0xc8a040, { metalness: .7 })); cockG.add(cockB);
+const cockH = new THREE.Mesh(new THREE.BoxGeometry(.36, .05, .05), M_(0xc04040)); cockH.position.y = .2; cockH.userData.cock = true; cockG.add(cockH); groups[2].add(cockG);
+const slotMk = SLOTF.map((f, i) => { const m = new THREE.Mesh(new THREE.SphereGeometry(.12, 12, 8), new THREE.MeshBasicMaterial({ color: 0x9ee7f0, transparent: true, opacity: .12 })); m.userData.slot = i; groups[2].add(m);
+  const el = new THREE.Mesh(new THREE.TorusGeometry(.1, .035, 8, 16, Math.PI / 2), M_(0xe0a050, { metalness: .6 })); m.add(el); const va = new THREE.Mesh(new THREE.BoxGeometry(.16, .16, .16), M_(0x4080d0)); m.add(va); return { m, el, va }; });
+const hgl = new THREE.Line(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 81 }, () => new V3())), new THREE.LineBasicMaterial({ vertexColors: true })); hgl.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(81 * 3), 3)); hgl.frustumCulled = false; groups[2].add(hgl);
+const houseDots = flowDots(groups[2], 70, .035, 0x9ee7f0);
+const bucket = new THREE.Mesh(new THREE.CylinderGeometry(.2, .16, .35, 20, 1, true), M_(0xa04040, { side: THREE.DoubleSide })); groups[2].add(bucket);
+const bucketW = new THREE.Mesh(new THREE.CylinderGeometry(.18, .16, 1, 20), M_(0x4f88b8, { transparent: true, opacity: .75 })); groups[2].add(bucketW);
+const SD = 90, sdG = new THREE.BufferGeometry(), sdP = new Float32Array(SD * 3), sdA = new Float32Array(SD); sdG.setAttribute('position', new THREE.BufferAttribute(sdP, 3));
+const sprays = new THREE.Points(sdG, new THREE.PointsMaterial({ color: 0xbfefff, size: .04, transparent: true, opacity: .8 })); sprays.frustumCulled = false; groups[2].add(sprays);
+function buildHouse() {
+  const H = P.H, top = H + .4, pts = [new V3(-6, .15, 0), new V3(-1, .15, 0), new V3(-1, top, 0), new V3(1.4, top, 0), new V3(1.4, H + .05, 0)];
+  house.path = polyPath(pts); houseDots.set(house.path);
+  if (house.tube) { groups[2].remove(house.tube); house.tube.geometry.dispose(); }
+  const cp = new THREE.CurvePath(); for (let i = 1; i < pts.length; i++) cp.add(new THREE.LineCurve3(pts[i - 1], pts[i]));
+  house.tube = new THREE.Mesh(new THREE.TubeGeometry(cp, 160, .05, 10), M_(mat().col, { metalness: .5, transparent: true, opacity: .85, emissive: mat().col, emissiveIntensity: .15 })); groups[2].add(house.tube);
+  head.position.set(1.4, H, 0); bucket.position.set(1.4, Math.max(0, H - 2.2) + .175, 0);
+  floors.forEach((f, i) => { const y = H - 2.2 - i * 2.8; f.position.set(1.5, y - .06, 0); f.visible = y > .5; });
+  cockG.position.copy(house.path.at(house.path.T * .05)).add(new V3(0, 0, 0));
+  SLOTF.forEach((f, i) => slotMk[i].m.position.copy(house.path.at(house.path.T * f)));
+}
+function houseK() { let K = 0; house.slots.forEach(s => K += KOF[s]); return K + 10 / Math.max(.05, house.cock) ** 2; }
+function houseSolve(Pm = P.bar * 1e5, D = P.D / 1000) {
+  const A = area(D), eD = mat().eps / D, K = houseK();
+  const parts = Q => { const v = Q / A, Re = RHO * v * D / MU, f = fric(Re, eD); return { v, Re, f, pipe: f * P.L / D * RHO * v * v / 2, k: K * RHO * v * v / 2, head: RHO / 2 * (Q / SH_A) ** 2 }; };
+  const Q = solveQ(Q => { const p = parts(Q); return RHO * G * P.H + p.pipe + p.k + p.head - Pm; });
+  return { Q, ...parts(Q), K };
+}
+const minBar = () => { let lo = 0, hi = 20; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; houseSolve(m * 1e5).Q * 6e4 < 9 ? lo = m : hi = m; } return (lo + hi) / 2; };
+function hammerOf(v) { const m = mat(), c = waveC(P.D / 1000, m); return { c, dp: RHO * c * v, tr: 2 * P.L / c }; }
+function stepHouse(dt) {
+  const s = houseSolve(), on = house.shower; Object.assign(house, { q: on ? s.Q : 0, v: on ? s.v : 0, s });
+  houseDots.step(house.v * 1.5, dt);
+  cockH.rotation.z = (1 - house.cock) * Math.PI / 2;
+  slotMk.forEach((k, i) => { const t = house.slots[i]; k.el.visible = t === 1; k.va.visible = t === 2; k.m.material.opacity = W.idle ? .05 : .14; });
+  // hydraulic grade line (pressure head drawn at ×¼ above the pipe)
+  const p = house.path, pos = hgl.geometry.attributes.position, col = hgl.geometry.attributes.color, c = new THREE.Color(), q = house.q, Pm = P.bar * 1e5;
+  const dyn = RHO * house.v * house.v / 2, fL = (s.f * P.L / (P.D / 1000)) * dyn;
+  for (let i = 0; i <= 80; i++) { const fr = i / 80, pt = p.at(p.T * fr); let pr = Pm - RHO * G * (pt.y - .15) - fL * fr;
+    if (on) { if (fr > .05) pr -= 10 / Math.max(.05, house.cock) ** 2 * dyn; SLOTF.forEach((sf, j) => { if (fr > sf) pr -= KOF[house.slots[j]] * dyn; }); }
+    pos.setXYZ(i, pt.x, pt.y + Math.max(0, pr) / (RHO * G) / 4, .06); heat(pr / Pm, c); if (pr < 0) c.set(0xff4040); col.setXYZ(i, c.r, c.g, c.b); }
+  pos.needsUpdate = true; col.needsUpdate = true;
+  // shower spray and the 9 L bucket (time-lapse ×6)
+  const vh = q / SH_A;
+  for (let i = 0; i < SD; i++) { sdA[i] += dt * (1.2 + vh * .15); if (sdA[i] > 1) { sdA[i] = on && Math.random() < q * 6e4 / 12 ? 0 : 2; } const a = sdA[i]; if (a > 1) { sdP.set([0, -99, 0], i * 3); continue; } const f = i * 2.4, r = a * .25; sdP.set([1.4 + r * Math.cos(f), P.H - a * (P.H - bucket.position.y + .1) + .0, r * Math.sin(f)], i * 3); }
+  sdG.attributes.position.needsUpdate = true;
+  house.fill = on ? house.fill + q * 1000 * dt * 6 : house.fill; if (house.fill > 9) house.fill = 0;
+  bucketW.scale.y = Math.max(.001, house.fill / 9 * .33); bucketW.position.set(1.4, bucket.position.y - .175 + house.fill / 9 * .165 + .005, 0);
+  return q * 6e4 / 9;
+}
+function cycleSlot(i) { house.slots[i] = (house.slots[i] + 1) % 3; click(); W.toast(`${SLOTN[house.slots[i]]} · K = ${KOF[house.slots[i]]}`); }
+function callHouse() {
+  const s = houseSolve(), q = s.Q * 6e4, key = [P.D, P.bar, P.L, P.H, house.slots.join(''), house.cock, P.mat].join('|');
+  if (q >= 9) { found('pass'); if (house.called[key]) { W.toast('already scored this layout'); return; } house.called[key] = 1; const pts = Math.max(2, Math.round(30 - P.D) + house.slots.filter(t => t).length * 2 + (P.bar < 2.5 ? 6 : 0)); win(pts, `${q.toFixed(1)} L/min ≥ 9 · ${DNAME[P.D] || P.D + ' mm bore'}`); }
+  else { found('dribble'); if (house.cock < .5 && houseSolveFull().Q * 6e4 >= 9) found('stopcock'); W.toast(`${q.toFixed(1)} L/min · short of 9 L/min`); blip(200, .3, .05, 'triangle', 120); }
+}
+function houseSolveFull() { const c = house.cock; house.cock = 1; const r = houseSolve(); house.cock = c; return r; }
+
+// ---------- 3: Moody chart ----------
+const MC = document.createElement('canvas'); MC.width = 1200; MC.height = 760; const mg = MC.getContext('2d'), mtex = new THREE.CanvasTexture(MC); mtex.colorSpace = THREE.SRGBColorSpace;
+const board = new THREE.Mesh(new THREE.PlaneGeometry(6, 3.8), new THREE.MeshBasicMaterial({ map: mtex })); board.position.set(0, 2.2, 0); board.userData.board = true; groups[3].add(board);
+const dot = new THREE.Mesh(new THREE.SphereGeometry(.07, 16, 10), new THREE.MeshBasicMaterial({ color: 0xffb38f })); groups[3].add(dot);
+const ED = [0, 1e-5, 1e-4, 5e-4, 1e-3, 5e-3, .01, .02, .05];
+const MX = { x0: 90, x1: 1170, y0: 700, y1: 40, r0: 2, r1: 8, f0: Math.log10(.008), f1: Math.log10(.1) };
+const toX = lr => MX.x0 + (lr - MX.r0) / (MX.r1 - MX.r0) * (MX.x1 - MX.x0), toY = f => MX.y0 + (Math.log10(f) - MX.f0) / (MX.f1 - MX.f0) * (MX.y1 - MX.y0);
+const moody = { lr: 4.5, eD: 1e-4, user: false };
+let drawnCole = null;
+function drawMoody() {
+  if (drawnCole === cole) return; drawnCole = cole;
+  mg.fillStyle = '#0d0d18'; mg.fillRect(0, 0, MC.width, MC.height); mg.strokeStyle = '#ffffff18'; mg.lineWidth = 1; mg.font = '20px sans-serif'; mg.fillStyle = '#8d8aa8';
+  for (let e = 2; e <= 8; e++) for (let k = 1; k < 10; k++) { const x = toX(e + Math.log10(k)); if (x > MX.x1) break; mg.beginPath(); mg.moveTo(x, MX.y0); mg.lineTo(x, MX.y1); mg.stroke(); if (k === 1) mg.fillText('10' + '⁰¹²³⁴⁵⁶⁷⁸'[e], x - 12, MX.y0 + 28); }
+  for (const f of [.008, .01, .015, .02, .03, .04, .05, .06, .08, .1]) { const y = toY(f); mg.beginPath(); mg.moveTo(MX.x0, y); mg.lineTo(MX.x1, y); mg.stroke(); mg.fillText(f, 20, y + 6); }
+  mg.fillText('Re', MX.x1 - 30, MX.y0 + 52); mg.fillText(`f  (${cole ? 'colebrook' : 'haaland'})`, MX.x0 + 10, 30);
+  mg.strokeStyle = '#ffb38f'; mg.lineWidth = 3; mg.beginPath(); for (let lr = 2; lr <= Math.log10(4000); lr += .02) { const x = toX(lr), y = toY(64 / 10 ** lr); lr === 2 ? mg.moveTo(x, y) : mg.lineTo(x, y); } mg.stroke();
+  ED.forEach((e, j) => { mg.strokeStyle = j ? `hsl(${190 + j * 12},70%,${70 - j * 3}%)` : '#ffffff'; mg.lineWidth = 2.5; mg.beginPath(); let first = true;
+    for (let lr = Math.log10(2300); lr <= 8; lr += .02) { const f = fric(10 ** lr, e); const x = toX(lr), y = toY(f); if (y < MX.y1) continue; first ? mg.moveTo(x, y) : mg.lineTo(x, y); first = false; } mg.stroke();
+    mg.fillStyle = '#c8c6e0'; mg.fillText(e ? e : 'smooth', MX.x1 - 75, toY(fric(1e8, e)) - 6); });
+  mtex.needsUpdate = true;
+}
+function moodyFromUV(u, v, snap) {
+  const lr = MX.r0 + (u * MC.width - MX.x0) / (MX.x1 - MX.x0) * (MX.r1 - MX.r0), fy = 10 ** (MX.f0 + ((1 - v) * MC.height - MX.y0) / (MX.y1 - MX.y0) * (MX.f1 - MX.f0));
+  moody.lr = Math.max(2.5, Math.min(8, lr)); const Re = 10 ** moody.lr;
+  if (Re < 2300 || fy <= fric(Re, 0)) moody.eD = 0; else { let lo = 0, hi = .05; for (let i = 0; i < 50; i++) { const m = (lo + hi) / 2; fric(Re, m) < fy ? lo = m : hi = m; } moody.eD = (lo + hi) / 2; }
+  if (snap) { const fy0 = fric(Re, moody.eD); let best = null; for (const e of ED) { const d = Math.abs(Math.log(fric(Re, e) / fy0)); if (d < .06 && (!best || d < best.d)) best = { e, d }; } if (best && best.e !== moody.snapE) { moody.snapE = best.e; click(); } if (best) moody.eD = best.e; else moody.snapE = null; }
+  moody.user = true; sl.value = moody.lr;
+}
+function stepMoody() {
+  drawMoody(); const Re = 10 ** moody.lr, f = fric(Re, moody.eD), x = toX(moody.lr) / MC.width, y = toY(f) / MC.height;
+  dot.position.set(board.position.x + (x - .5) * 6, board.position.y + (.5 - y) * 3.8, .03);
+  if (Re > 4000) { const fc = colebrook(Re, moody.eD), fh = haal(Re, moody.eD); if (Math.abs(fh / fc - 1) < .02 && !cole) found('haaland'); if (moody.eD >= .005 && Re > 1e6) found('rough'); }
+  return f / .1;
+}
+
+// ---------- 4: water hammer (method of characteristics) ----------
+const HN = 40, X0 = -6, X1 = 6, YP = .35;
+const segs = [], hamLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(Array.from({ length: HN + 1 }, () => new V3())), new THREE.LineBasicMaterial({ color: 0xffb38f })); hamLine.frustumCulled = false; groups[4].add(hamLine);
+for (let i = 0; i < HN; i++) { const m = new THREE.Mesh(new THREE.CylinderGeometry(.07, .07, (X1 - X0) / HN * 1.02, 10), M_(0x4f88b8, { metalness: .4 })); m.rotation.z = Math.PI / 2; m.position.set(X0 + (i + .5) * (X1 - X0) / HN, YP, 0); m.castShadow = true; m.userData.seg = i; groups[4].add(m); segs.push(m); }
+const res = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.4, 1.2), M_(0x3a4a6a, { transparent: true, opacity: .6 })); res.position.set(X0 - .6, .7, 0); groups[4].add(res);
+const rateL = new THREE.Mesh(new THREE.BoxGeometry(X1 - X0, .015, .015), new THREE.MeshBasicMaterial({ color: 0xff6a4a })); groups[4].add(rateL);
+const baseL = new THREE.Mesh(new THREE.BoxGeometry(X1 - X0, .01, .01), new THREE.MeshBasicMaterial({ color: 0x8d8aa8 })); groups[4].add(baseL);
+const valve = new THREE.Group(); valve.position.set(X1 + .1, YP, 0); groups[4].add(valve);
+valve.add(new THREE.Mesh(new THREE.SphereGeometry(.13, 14, 10), M_(0xb8b8c8, { metalness: .8 })));
+const vH = new THREE.Mesh(new THREE.BoxGeometry(.06, .06, .5), M_(0xc04040)); vH.position.y = .17; vH.userData.valve = true; valve.add(vH);
+const hitV = new THREE.Mesh(new THREE.SphereGeometry(.35, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); hitV.userData.valve = true; valve.add(hitV);
+const spout = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0x9ee7f0, size: .05 })); { const a = new Float32Array(40 * 3); spout.geometry.setAttribute('position', new THREE.BufferAttribute(a, 3)); } spout.frustumCulled = false; groups[4].add(spout);
+const burstP = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xbfefff, size: .06, transparent: true, opacity: .9 })); { const a = new Float32Array(150 * 3); burstP.geometry.setAttribute('position', new THREE.BufferAttribute(a, 3)); } burstP.frustumCulled = false; burstP.visible = false; groups[4].add(burstP);
+const burstV = Array.from({ length: 150 }, () => new V3());
+const ham = { aer: true, tc: .015, st: 'open', H: [], Q: [], t: 0, air: false, peak: 0, minH: 0, cav: false };
+function hamSetup() {
+  const m = mat(), D = P.D / 1000, A = area(D), c0 = waveC(D, m), c = ham.air ? c0 / 3 : c0, Hres = P.bar * 1e5 / (RHO * G), Kt = ham.aer ? 800 : 3, eD = m.eps / D;
+  let v = 1; for (let i = 0; i < 30; i++) { const f = fric(RHO * v * D / MU, eD); v = Math.sqrt(2 * G * Hres / (f * P.L / D + Kt + 1)); }
+  const f = fric(RHO * v * D / MU, eD), hf = f * P.L / D * v * v / 2 / G, H0 = Hres - hf, Q0 = v * A, B = c / (G * A), R = hf / (HN * Q0 * Q0);
+  Object.assign(ham, { c, c0, A, Hres, v0: v, f, H0, Q0, B, R, dtm: P.L / HN / c, Cv: Q0 * Q0 / (2 * H0), t: 0, peak: 0, minH: H0, cav: false, ratingH: m.rating * 1e5 / (RHO * G) });
+  ham.H = Array.from({ length: HN + 1 }, (_, i) => Hres - hf * i / HN); ham.Q = new Array(HN + 1).fill(Q0);
+  ham.rate = Math.max(4 * P.L / c / 2.5, ham.tc / 3);   // sim seconds per real second (slow motion)
+}
+function hamStepOnce() {
+  const { H, Q, B, R, dtm } = ham, nH = H.slice(), nQ = Q.slice(); ham.t += dtm;
+  const tau = ham.st === 'open' ? 1 : ham.t < ham.tc ? (1 - ham.t / ham.tc) ** 1.5 : 0, damp = ham.t > ham.tc ? 1 - .004 : 1;
+  for (let i = 1; i < HN; i++) { const CP = H[i - 1] + B * Q[i - 1] - R * Q[i - 1] * Math.abs(Q[i - 1]), CM = H[i + 1] - B * Q[i + 1] + R * Q[i + 1] * Math.abs(Q[i + 1]); nH[i] = (CP + CM) / 2; nQ[i] = (CP - CM) / (2 * B); }
+  nH[0] = ham.Hres; { const CM = H[1] - B * Q[1] + R * Q[1] * Math.abs(Q[1]); nQ[0] = (nH[0] - CM) / B; }
+  { const CP = H[HN - 1] + B * Q[HN - 1] - R * Q[HN - 1] * Math.abs(Q[HN - 1]), Cv = (tau * ham.Q0) ** 2 / (2 * ham.H0); nQ[HN] = Cv > 0 ? -B * Cv + Math.sqrt((B * Cv) ** 2 + 2 * Cv * Math.max(0, CP)) : 0; nH[HN] = CP - B * nQ[HN]; }
+  for (let i = 0; i <= HN; i++) { if (nH[i] < -HATM) { nH[i] = -HATM; ham.cav = true; } if (damp < 1 && i) { nH[i] = ham.Hres + (nH[i] - ham.Hres) * damp; nQ[i] *= damp; } }
+  ham.H = nH; ham.Q = nQ; ham.peak = Math.max(ham.peak, nH[HN] - ham.H0); ham.minH = Math.min(ham.minH, Math.min(...nH));
+}
+function slam(tc) {
+  if (mode !== 4) return; if (ham.st !== 'open') { reopen(); return; }
+  if (tc) ham.tc = tc; ham.air = Math.random() < 1 / 8; hamSetup(); ham.st = 'closing'; click();
+  W.toast(`closing in ${fmtT(ham.tc)} · 2L/c = ${fmtT(2 * P.L / ham.c)} · slow motion ×1/${Math.round(1 / ham.rate)}`);
+}
+function reopen() { ham.st = 'open'; burstP.visible = false; hamSetup(); W.toast('tap open again'); click(); }
+const fmtT = t => t < 1 ? (t * 1000).toFixed(0) + ' ms' : t.toFixed(2) + ' s';
+function hamFinish() {
+  const dpk = ham.peak * RHO * G / 1e5, J = RHO * ham.c * ham.v0 / 1e5, tr = 2 * P.L / ham.c, pmax = (ham.H0 + ham.peak) * RHO * G / 1e5, u = pmax / mat().rating;
+  ham.st = 'done'; ham.last = { dpk, J, pmax, u };
+  if (ham.air) found('air'); if (ham.cav) found('vacuum');
+  if (ham.tc < tr) found('joukowsky'); else if (dpk < .6 * J) found('slow'); if (Math.round(P.mat) === 1) found('pex');
+  if (u > 1) return;
+  win(Math.max(1, Math.round(25 * u)), `peak ${pmax.toFixed(1)} bar · ${(u * 100).toFixed(0)} % of the ${mat().rating} bar rating`);
+}
+function stepHammer(dt) {
+  if (!ham.H.length) hamSetup();
+  if (ham.st === 'closing' || ham.st === 'ring') {
+    const n = Math.min(4000, Math.max(1, Math.round(dt * ham.rate / ham.dtm))); for (let k = 0; k < n; k++) hamStepOnce();
+    if (ham.st === 'closing' && ham.t >= ham.tc) ham.st = 'ring';
+    const pk = (ham.H0 + ham.peak) * RHO * G / 1e5;
+    if (pk > mat().rating && !burstP.visible) { burstP.visible = true; let j = 0; const a = burstP.geometry.attributes.position.array; const ix = ham.H.indexOf(Math.max(...ham.H)); for (let i = 0; i < 150; i++) { a.set([X0 + (ix / HN) * (X1 - X0), YP, 0], i * 3); burstV[i].set(rnd(-1.5, 1.5), rnd(1, 5), rnd(-1.5, 1.5)); } found('burst'); bang(1); blip(200, .8, .06, 'sawtooth', 50); W.toast(`burst · ${pk.toFixed(1)} bar against a ${mat().rating} bar rating`); }
+    if (Math.floor(ham.t / (2 * P.L / ham.c)) !== ham.lastB && ham.st === 'ring') { ham.lastB = Math.floor(ham.t / (2 * P.L / ham.c)); const k = (ham.H[HN] - ham.H0) / Math.max(1, ham.ratingH); if (k > .02) bang(k); }
+    if (ham.t > ham.tc + 30 * P.L / ham.c) hamFinish();
+  }
+  if (burstP.visible) { const a = burstP.geometry.attributes.position.array; for (let i = 0; i < 150; i++) { burstV[i].y -= G * dt * .5; a[i * 3] += burstV[i].x * dt; a[i * 3 + 1] = Math.max(0, a[i * 3 + 1] + burstV[i].y * dt); a[i * 3 + 2] += burstV[i].z * dt; if (a[i * 3 + 1] <= 0) burstV[i].set(rnd(-1.5, 1.5), rnd(1, 5), rnd(-1.5, 1.5)), a.set([a[i * 3], YP, a[i * 3 + 2]], i * 3); } burstP.geometry.attributes.position.needsUpdate = true; }
+  const hs = 3 / ham.ratingH, c = new THREE.Color(), pos = hamLine.geometry.attributes.position;
+  for (let i = 0; i < HN; i++) { const h = (ham.H[i] + ham.H[i + 1]) / 2; heat(h / ham.ratingH * 1.5, c); if (h < 0) c.set(0xd040ff); segs[i].material.color.copy(c); }
+  for (let i = 0; i <= HN; i++) pos.setXYZ(i, X0 + i / HN * (X1 - X0), YP + .2 + Math.max(-HATM, ham.H[i]) * hs, 0);
+  pos.needsUpdate = true; rateL.position.set(0, YP + .2 + ham.ratingH * hs, 0); baseL.position.set(0, YP + .2, 0);
+  const qv = ham.Q[HN] / ham.A; vH.rotation.y = ham.st === 'open' ? 0 : ham.st === 'closing' ? (1 - (1 - ham.t / ham.tc) ** 1.5) * Math.PI / 2 : Math.PI / 2;
+  const sa = spout.geometry.attributes.position.array; for (let i = 0; i < 40; i++) { const s = ((i / 40 + W.t * 2) % 1) * .5; if (qv < .01) { sa.set([0, -9, 0], i * 3); continue; } sa.set([X1 + .15 + rnd(-.01, .01), YP - .1 - s * s * 4, rnd(-.01, .01)], i * 3); } spout.geometry.attributes.position.needsUpdate = true;
+  return (ham.H0 + ham.peak) / ham.ratingH;
+}
+function matChanged() { buildHouse(); if (ham.st === 'open') hamSetup(); W.toast(mat().name + ` · ε ${mat().eps * 1000} mm · rated ${mat().rating} bar`); }
+
+// ---------- modes & slider ----------
+let mode = 1;
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+const NAMES = { 1: 'garden hose', 2: 'house supply', 3: 'moody chart', 4: 'water hammer' };
+const CAM = { 1: [[2.5, .8, 0], [0, 2.2, 9]], 2: [[0, 3.5, 0], [2, 2, 16]], 3: [[0, 2.2, 0], [0, 0, 6.2]], 4: [[0, 1, 0], [0, 3.5, 11]] };
+function setTicks() {
+  ticksEl.innerHTML = ''; const tk = (v, hot) => { const i = document.createElement('i'); if (hot) i.className = 'hot'; i.style.left = Math.max(0, Math.min(1, (v - +sl.min) / (+sl.max - +sl.min))) * 100 + '%'; ticksEl.appendChild(i); };
+  if (mode === 1) { tk(Math.sqrt(.25)); tk(.5); tk(1); }
+  else if (mode === 2) { for (let b = 1; b <= 6; b++) tk(b); tk(minBar(), true); }
+  else if (mode === 3) { for (let e = 3; e <= 8; e++) tk(e); tk(Math.log10(2300), true); tk(Math.log10(4000), true); }
+  else { for (const t of [-2, -1, 0]) tk(t); tk(Math.log10(2 * P.L / waveC(P.D / 1000, mat())), true); }
+}
+function setMode(m) {
+  mode = m; groups.forEach((g, i) => g.visible = i === m);
+  if (m === 1) { sl.min = 0; sl.max = 1; sl.step = .005; sl.value = Math.sqrt(hose.open); }
+  else if (m === 2) { sl.min = 1; sl.max = 6; sl.step = .05; sl.value = P.bar; }
+  else if (m === 3) { sl.min = 2.5; sl.max = 8; sl.step = .01; sl.value = moody.lr; }
+  else { sl.min = -2; sl.max = .6; sl.step = .01; sl.value = Math.log10(ham.tc); if (ham.st === 'open') hamSetup(); }
+  const [t, o] = CAM[m]; W.controls.target.set(...t); W.camera.position.set(t[0] + o[0], t[1] + o[1], t[2] + o[2]);
+  setTicks(); W.toast(NAMES[m]); W.clear();
+}
+sl.oninput = () => { const v = +sl.value; if (mode === 1) hose.open = v * v; else if (mode === 2) W.setParam('bar', v); else if (mode === 3) { moody.lr = v; moody.user = true; } else { ham.tc = 10 ** v; if (ham.st === 'open') hamSetup(); } };
+sl.onchange = () => setTicks();
+function fresh() { hose.open = .36; hose.thumb = false; hose.ang = 30 * Math.PI / 180; hose.can = 0; hose.bx = 6; hose.t0 = W.t; house.slots = [1, 1, 1, 1, 1, 1, 2, 0]; house.cock = 1; house.shower = true; house.fill = 0; moody.user = false; ham.aer = true; ham.tc = .015; ham.st = 'open'; burstP.visible = false; buildHouse(); hamSetup(); if (mode) setMode(mode); }
+function preset() { W.setParam('bar', 3); W.setParam('D', 13.6); W.setParam('L', 25); W.setParam('H', 7); W.setParam('mat', 0); fresh(); setMode(2); W.toast('house · 15 mm copper · 25 m · 3 bar · shower 7 m up'); }
+function cycleD(dir = 1) { let i = DSNAP.findIndex(d => Math.abs(d - P.D) < .05); i = i < 0 ? 1 : (i + dir + DSNAP.length) % DSNAP.length; const old = houseSolve().Q; W.setParam('D', DSNAP[i]); buildHouse(); hamSetup(); setTicks(); const nw = houseSolve().Q; if (dir < 0 && nw < old * .6 && old > 0) found('smallpipe'); W.toast(`pipe ${DNAME[DSNAP[i]]} (bore ${DSNAP[i]} mm)`); click(); }
+
+// ---------- pointer ----------
+let drg = null;
+const pickables = () => mode === 1 ? [nozzle, tapH, thumbM] : mode === 2 ? [cockH, ...slotMk.map(s => s.m)] : mode === 3 ? [board] : mode === 4 ? [hitV, vH] : [];
+W.drag(pickables, {
+  plane: () => new THREE.Plane(new V3(0, 0, 1), 0),
+  start: (h, e) => { drg = { sx: e.clientX, sy: e.clientY, moved: 0, o: h.object.userData, last: null }; if (mode === 3 && h.uv) moodyFromUV(h.uv.x, h.uv.y, true); },
+  move: (p, h, e) => { if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.moved < 4) return; const o = drg.o;
+    if (mode === 1 && o.nz) { let a = Math.atan2(p.y - NZ.y, p.x - NZ.x); a = Math.max(0, Math.min(1.4, a)); const sn = Math.round(a / (5 * Math.PI / 180)) * 5 * Math.PI / 180; if (sn !== hose.ang) click(); hose.ang = sn; }
+    else if (mode === 1 && o.tap) { const op = Math.max(0, Math.min(1, (p.y - .8) / .3 + .5)); hose.open = op * op; sl.value = op; }
+    else if (mode === 2 && o.cock) { const c = cockG.position, a = Math.atan2(p.y - c.y, p.x - c.x); let op = Math.max(0, Math.min(1, 1 - Math.abs(a - Math.PI / 2) / (Math.PI / 2))); op = Math.max(.125, Math.round(op * 8) / 8); if (op !== house.cock) { house.cock = op; click(); } }
+    else if (mode === 3) { const hit = W.pick(e, [board]); if (hit?.uv) moodyFromUV(hit.uv.x, hit.uv.y, true); } },
+  end: () => { const d = drg; drg = null; if (!d) return; const o = d.o;
+    if (d.moved < 5) { if (mode === 1 && (o.nz || o.tap)) { hose.thumb = !hose.thumb; if (hose.thumb) found('thumb'); click(); } else if (mode === 2 && o.slot !== undefined) cycleSlot(o.slot); else if (mode === 2 && o.cock) { house.cock = house.cock > .5 ? .25 : 1; click(); W.toast(`stopcock ${house.cock * 100} % open`); } else if (mode === 4 && o.valve) slam(); }
+    else if (mode === 2 && o.cock) { W.toast(`stopcock ${(house.cock * 100).toFixed(0)} % open · K = ${(10 / house.cock ** 2).toFixed(0)}`); if (house.cock < .5 && houseSolve().Q * 6e4 < 9 && houseSolveFull().Q * 6e4 >= 9) found('stopcock'); } },
+});
+
+// ---------- keyboard ----------
+[1, 2, 3, 4].forEach(m => W.key(String(m), NAMES[m], () => setMode(m)));
+W.key('Space', 'main action: thumb on the hose / shower on-off / colebrook-haaland / close the tap', on => {
+  if (mode === 1) { hose.thumb = on; if (on) { found('thumb'); click(); } }
+  else if (!on) return; else if (mode === 2) { house.shower = !house.shower; click(); W.toast(house.shower ? 'shower on' : 'shower off'); }
+  else if (mode === 3) { cole = !cole; W.toast(cole ? 'colebrook (iterated)' : 'haaland (explicit)'); click(); } else if (mode === 4) slam();
+}, true);
+W.key('Enter', 'call it: test the shower against 9 L/min', () => { if (mode === 2) callHouse(); else if (mode === 4 && ham.st !== 'open') reopen(); else if (mode === 1) W.toast(`jet lands ${(jetLand().x - NZ.x).toFixed(2)} m out · can at ${(hose.bx - NZ.x).toFixed(1)} m`); });
+W.key('d', 'next pipe size (shift-free: cycles 12 → 28 mm)', () => cycleD(1));
+W.key('x', 'previous pipe size', () => cycleD(-1));
+W.key('m', 'pipe material: copper / pex / galvanised', () => { W.setParam('mat', (Math.round(P.mat) + 1) % 3); matChanged(); setTicks(); click(); });
+W.key('b', 'add an elbow in the next free slot', () => { const i = house.slots.indexOf(0); if (i < 0) { W.toast('no free slot'); return; } house.slots[i] = 1; click(); W.toast(`elbow added · ${house.slots.filter(t => t === 1).length} elbows`); });
+W.key('v', 'stopcock a quarter turn', () => { house.cock = house.cock <= .25 ? 1 : house.cock - .25; click(); W.toast(`stopcock ${house.cock * 100} % open`); });
+W.key('q', 'nozzle up 5°', () => { hose.ang = Math.min(1.4, hose.ang + 5 * Math.PI / 180); click(); });
+W.key('z', 'nozzle down 5°', () => { hose.ang = Math.max(0, hose.ang - 5 * Math.PI / 180); click(); });
+W.key('g', 'close the tap gently (1 s)', () => { if (mode !== 4) setMode(4); if (ham.st !== 'open') reopen(); ham.tc = 1; sl.value = 0; slam(1); });
+W.key('a', 'tap aerator on / off (full bore)', () => { ham.aer = !ham.aer; if (ham.st === 'open') hamSetup(); click(); W.toast(ham.aer ? 'aerator on · gentle flow' : `full bore · ${hamSetup() || ham.v0.toFixed(2)} m/s`); });
+W.key('c', 'colebrook / haaland', () => { cole = !cole; W.toast(cole ? 'colebrook' : 'haaland'); });
+W.key('p', 'preset: house supply, 15 mm copper, 25 m, 3 bar', preset);
+
+// ---------- idle ----------
+let idleNext = 0;
+function idleStep() {
+  if (W.t < idleNext) return; idleNext = W.t + rnd(4, 9);
+  if (Math.random() < .25) { setMode(1 + Math.floor(Math.random() * 4)); return; }
+  if (mode === 1) { hose.open = rnd(.05, 1); sl.value = Math.sqrt(hose.open); hose.ang = Math.round(rnd(10, 55) / 5) * 5 * Math.PI / 180; hose.thumb = Math.random() < .4; }
+  else if (mode === 2) { if (Math.random() < .5) cycleSlot(Math.floor(rnd(0, 8))); else house.cock = [1, .75, .5, .25][Math.floor(rnd(0, 4))]; }
+  else if (mode === 3) { moody.lr = rnd(3, 7.5); moody.eD = ED[Math.floor(rnd(0, ED.length))]; sl.value = moody.lr; }
+  else { if (ham.st !== 'open') reopen(); else slam(10 ** rnd(-2, .3)); }
+}
+
+// ---------- loop ----------
+fresh(); setMode(1);
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) idleStep();
+  const u = [, stepHose, stepHouse, stepMoody, stepHammer][mode](dt);
+  if (mode === 1) { tl.textContent = `tap ${(hose.open * 100).toFixed(0)} % · ${(hose.q * 6e4).toFixed(1)} L/min · Re ${hose.Re.toFixed(0)} · jet ${hose.ve.toFixed(1)} m/s${hose.thumb ? ' · thumb' : ''} · ${(hose.ang * 180 / Math.PI).toFixed(0)}°`;
+    goal(`fill the can with the jet · drag the nozzle to aim, hold space for a thumb · can ${(hose.can / 2 * 100).toFixed(0)} %`); }
+  else if (mode === 2) { const s = house.s; tl.textContent = `${P.bar.toFixed(2)} bar · ${DNAME[P.D] || P.D + ' mm'} ${mat().name} · ${(s.Q * 6e4).toFixed(1)} L/min at ${P.H} m · ΣK ${s.K.toFixed(1)}`;
+    goal(`top-floor shower ≥ 9 L/min · click slots for fittings, turn the stopcock, d / x for pipe size · enter to test`); }
+  else if (mode === 3) { const Re = 10 ** moody.lr; tl.textContent = `Re ${Re.toExponential(2)} · ε/D ${moody.eD ? moody.eD.toExponential(1) : 'smooth'} · f ${fric(Re, moody.eD).toFixed(4)} (${cole ? 'colebrook' : 'haaland'})`;
+    goal(`drag the dot over the chart · it snaps to the roughness curves · space swaps the formula`); }
+  else { const pk = (ham.H0 + ham.peak) * RHO * G / 1e5; tl.textContent = `close in ${fmtT(ham.tc)} · 2L/c ${fmtT(2 * P.L / ham.c)} · v ${ham.v0.toFixed(2)} m/s · peak ${pk.toFixed(1)} of ${mat().rating} bar${ham.st === 'open' ? '' : ' · ' + ham.st}`;
+    goal(`close the tap (click it or space) · get the peak close to the rating without bursting · a: aerator`); }
+  if (mode === 2) { const q = house.s.Q * 6e4; if (q < 9 && house.cock === 1 && house.shower && W.t > 1) {} }
+  const qn = mode === 1 ? hose.q * 6e4 : mode === 2 ? house.q * 6e4 : mode === 4 ? ham.Q[HN] * 6e4 : 0;
+  const hd = mode === 4 ? ham.H[HN] : mode === 2 ? house.s.head / (RHO * G) : 0;
+  W.record({ t: W.t, q: qn, head: hd, util: u * 100 });
+  if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) check();
+});
+
+function check() {
+  let s = '';
+  if (mode === 1) { const A = area(DH), Q = hose.q, Re = hose.Re, dpHP = 128 * MU * LH * Q / (Math.PI * DH ** 4), dpD = (64 / Math.max(Re, 1e-9)) * LH / DH * RHO * hose.v ** 2 / 2, L = jetLand();
+    s = `hose Ø ${DH * 1000} mm × ${LH} m, mains ${P.bar} bar, tap K = 3/opening² + 1.5\nQ = ${(Q * 6e4).toFixed(2)} L/min, v̄ = ${hose.v.toFixed(3)} m/s, Re = ${Re.toFixed(0)} (${Re < 2300 ? 'laminar' : Re < 4000 ? 'transitional' : 'turbulent'})\nlaminar check: 128μLQ/πD⁴ = ${dpHP.toFixed(1)} Pa vs (64/Re)(L/D)ρv̄²/2 = ${dpD.toFixed(1)} Pa${Re < 2300 ? ' (in use)' : ' (not in use)'}\nu_max/v̄: parabola 2.000, 1/7 power ${(60 / 49).toFixed(3)}\nf = ${hose.f.toFixed(4)} · colebrook ${Re > 4000 ? colebrook(Re, EH / DH).toFixed(4) : '—'} · haaland ${Re > 4000 ? haal(Re, EH / DH).toFixed(4) : '—'}\nexit ${hose.ve.toFixed(2)} m/s at ${(hose.ang * 180 / Math.PI).toFixed(0)}° from ${NZ.y} m → lands ${(L.x - NZ.x).toFixed(3)} m out (rim 0.4 m)\nflat-ground range v²sin2θ/g = ${(hose.ve ** 2 * Math.sin(2 * hose.ang) / G).toFixed(3)} m`; }
+  else if (mode === 2) { const r = houseSolve(), q = r.Q * 6e4, h = hammerOf(r.v), m = mat(), ptot = P.bar + h.dp / 1e5, uq = 9 / Math.max(q, 1e-9);
+    const sum = RHO * G * P.H + r.pipe + r.k + r.head;
+    s = `inspector · ${m.name}, bore ${P.D} mm, L ${P.L} m, mains ${P.bar} bar, shower ${P.H} m up\nRe ${r.Re.toFixed(0)}, ε/D ${(m.eps / (P.D / 1000)).toExponential(2)}, f ${r.f.toFixed(4)} (${cole ? 'colebrook' : 'haaland'})\nloss budget: lift ${(RHO * G * P.H / 1e5).toFixed(3)} + pipe fL/D ${(r.pipe / 1e5).toFixed(3)} + fittings ΣK=${r.K.toFixed(1)} ${(r.k / 1e5).toFixed(3)} + head ${(r.head / 1e5).toFixed(3)} = ${(sum / 1e5).toFixed(3)} bar (mains ${P.bar})\nshower ${q.toFixed(2)} L/min vs 9 L/min → ${q >= 9 ? 'pass' : 'FAIL'} · demand/supply ${(uq * 100).toFixed(0)} %\nmains needed for 9 L/min: ${minBar().toFixed(2)} bar\nhammer (quarter-turn slam of this flow): c = ${h.c.toFixed(0)} m/s, Δp = ρcΔv = ${(h.dp / 1e5).toFixed(2)} bar\npeak ${ptot.toFixed(2)} bar vs ${m.rating} bar rating → utilisation ${(ptot / m.rating * 100).toFixed(0)} % · ${ptot <= m.rating ? 'pass' : 'FAIL'}`; }
+  else if (mode === 3) { const Re = 10 ** moody.lr, e = moody.eD, fc = Re > 2300 ? colebrook(Re, e) : 64 / Re, fh = Re > 2300 ? haal(Re, e) : 64 / Re, fr = e ? (1 / (-2 * Math.log10(e / 3.7))) ** 2 : 0;
+    s = `Re = ${Re.toExponential(3)}, ε/D = ${e.toExponential(2)}\ncolebrook (iterated 40×): f = ${fc.toFixed(5)}\nhaaland (explicit): f = ${fh.toFixed(5)} · difference ${((fh / fc - 1) * 100).toFixed(2)} %\nlaminar 64/Re = ${(64 / Re).toFixed(5)}${Re < 2300 ? ' (in use)' : ''}\nfully rough limit (von Kármán) ${e ? fr.toFixed(5) : '—'}${e && Re > 4000 ? ` · f/f_rough = ${(fc / fr).toFixed(3)}` : ''}\ncolebrook residual 1/√f + 2log(ε/3.7D + 2.51/(Re√f)) = ${Re > 2300 ? (1 / Math.sqrt(fc) + 2 * Math.log10(e / 3.7 + 2.51 / (Re * Math.sqrt(fc)))).toExponential(1) : '—'}`; }
+  else { const tr = 2 * P.L / ham.c, J = RHO * ham.c * ham.v0 / 1e5, Jt = ham.tc < tr ? J : J * tr / ham.tc, dpk = ham.peak * RHO * G / 1e5, m = mat();
+    s = `${m.name}: E ${(m.E / 1e9).toFixed(1)} GPa, wall ${m.wall * 1000} mm, bore ${P.D} mm\nc = √((K/ρ)/(1 + KD/Ee)) = ${ham.c0.toFixed(0)} m/s${ham.air ? ` (air pocket: ${ham.c.toFixed(0)})` : ''}\nL = ${P.L} m → 2L/c = ${fmtT(tr)} · closure ${fmtT(ham.tc)} (${ham.tc < tr ? 'rapid' : 'slow'})\nv₀ = ${ham.v0.toFixed(3)} m/s (${ham.aer ? 'aerator' : 'full bore'}), f ${ham.f.toFixed(4)}\nJoukowsky ρcΔv = ${J.toFixed(2)} bar${ham.tc >= tr ? ` · slow-closure estimate ×2L/(c t_c) = ${Jt.toFixed(2)} bar` : ''}\nMOC peak rise at the tap ${dpk.toFixed(2)} bar${ham.st === 'open' ? ' (not run yet)' : ` · ratio ${(dpk / Jt).toFixed(3)}`}\nabsolute peak ${((ham.H0 + ham.peak) * RHO * G / 1e5).toFixed(2)} bar vs rating ${m.rating} bar${ham.cav ? '\ncavitation: head clamped at −10.1 m' : ''}`; }
+  W.check(s);
+}
+</script></body></html>

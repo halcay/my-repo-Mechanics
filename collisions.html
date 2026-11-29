@@ -98,6 +98,19 @@ const RAT = [.5, 1, 2, 3, 4];
 const tk = RAT.map(() => { const i = document.createElement('i'); ticks.appendChild(i); return i; });
 sl.oninput = () => { let m = +sl.value; for (const r of RAT) if (Math.abs(m - r * P.m1) < .06) m = r * P.m1; W.setParam('m2', +m.toFixed(2)); contacts.forEach(c => c.clean = false); };
 
+// ---------- keyboard ----------
+let sel = gl[0];
+W.key('Space', 'launch again', launch);
+W.key('t', 'add / remove the third (green) glider', () => b3.click());
+W.key('s', 'sound on / off', () => snd.click());
+gl.forEach((g, i) => W.key(String(i + 1), `select the ${g.name} glider`, () => {
+  if (!g.on) b3.click();   // selecting green puts it on the track
+  sel = g; W.toast(`selected: ${g.name} · ${TYPES[g.type].name} bumper`); }));
+W.key('b', 'swap the selected glider’s bumper', () => { const g = sel.on ? sel : (sel = gl[0]); g.type = (g.type + 1) % TYPES.length; paint(g); unstick(g); W.toast(`${g.name}: ${TYPES[g.type].name} bumper · e = ${(+TYPES[g.type].e().toFixed(2))}`); });
+const kick = d => () => { const g = sel.on ? sel : (sel = gl[0]); unstick(g); g.v = Math.max(-VMAX, Math.min(VMAX, g.v + d)); };
+W.key('ArrowLeft', 'flick the selected glider left', kick(-.5));
+W.key('ArrowRight', 'flick the selected glider right', kick(.5));
+
 let idleT = 0;
 W.run(dt => {
   if (W.idle && (idleT += dt) > 7) {

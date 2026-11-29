@@ -1,0 +1,298 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".001" value=".5"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, NE = 40;
+const W = world({
+  title: 'Cantilever', line: '1–4 pick a beam · slide it over the edge · pull the tip and let go · drag coins, keys or people from the tray onto it',
+  eq: '$$EI\\,w\'\'\'\'+\\mu\\,\\ddot w=0,\\qquad w(0)=w\'(0)=0,\\;w\'\'(L)=w\'\'\'(L)=0$$$$\\cos\\beta L\\cosh\\beta L=-1\\Rightarrow\\beta_1L=1.8751,\\;\\beta_2L=4.6941$$$$f_1=\\frac{1.8751^2}{2\\pi L^2}\\sqrt{\\frac{EI}{\\mu}}$$$$\\text{tip mass }M:\\;1+\\cos\\lambda\\cosh\\lambda+\\frac{M}{\\mu L}\\lambda(\\cos\\lambda\\sinh\\lambda-\\sin\\lambda\\cosh\\lambda)=0$$$$\\delta_{tip}=\\sum\\frac{P_ia_i^2(3L-a_i)}{6EI}+\\frac{qL^4}{8EI},\\qquad \\sigma=\\frac{M_{root}\\,c}{I}$$',
+  notes: '<b>in the world</b> · balconies, diving boards, shelf brackets, aircraft wings, tree branches, a ruler twanged on a school desk. Preset P: a reinforced concrete balcony slab, 1 m strip, 1.5 m span, 180 mm thick (self-weight 4.5 kN/m² + 1.5 kN/m² finishes), with one 80 kg person at the edge. The inspector checks deflection against L/180 and the root moment M_Ed = 1.35·M_g + 1.5·M_q against M_Rd = A_s f_yd · 0.9d (Ø10 at 150 mm, d = 150 mm, f_yd = 435 MPa).<br>Static sag is linear Euler–Bernoulli (point loads + self-weight). The frequency uses the first mode shape with loads as lumped masses (Rayleigh); with all loads at the tip it is compared to the exact transcendental equation. The ring decays at ζ ω. Fast vibrations (above the "shown up to" rate) are drawn slowed down; the sound plays at the true frequency, with the second mode (6.27 ×) mixed in by how the pluck point excites it. Yield of steel is modelled as a plastic hinge at the root (a permanent tilt); the plastic ruler snaps. The balcony uses an effective modulus of 10 GPa (cracked, long-term) — a rough, common hand-check value. The diving board is simplified to a clamped cantilever (real boards rest on a movable fulcrum).',
+  params: { damp: { v: 1, min: .2, max: 5, step: .1, label: 'damping ×', unit: '' }, vcap: { v: 8, min: 2, max: 30, step: 1, label: 'shown up to', unit: 'hz' } },
+  plots: [{ label: 'tip deflection (mm): sag and ring envelope', keys: ['sag', 'env'] }, { label: 'frequency f₁ (hz)', keys: ['f'] }],
+  cam: [.15, .95, .55], target: [.1, .78, 0], integrator: null,
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'cantilever', DISC = { quarter: 'half the overhang, four times the pitch', a440: 'concert a from a ruler', subsonic: 'too long to hear: below 20 hz', overtone: 'pluck near the middle: the second mode sings at 6.27×', hop: 'a coin hops: the tip out-accelerates g', bent: 'bent for good: past yield', snap: 'a plastic ruler snaps', launch: 'the board throws the diver', moth: 'a moth lands on the tip' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+function twang(f, decay, amp, r2) {
+  if (!soundOn || !actx) return; const t0 = actx.currentTime, dur = Math.min(4, Math.max(.15, 4 / decay));
+  if (f < 20) { blip(90, .15, .08, 'triangle'); return; }
+  [[f, 1, 'triangle'], [f * 6.267, r2, 'sine']].forEach(([fr, a, ty]) => { if (a < .02 || fr > 12000) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = ty; o.frequency.value = fr; gg.gain.setValueAtTime(Math.min(.12, .08 * amp * a), t0); gg.gain.exponentialRampToValueAtTime(1e-4, t0 + dur / (fr > f ? 3 : 1)); o.connect(gg).connect(actx.destination); o.start(); o.stop(t0 + dur); });
+}
+
+// ---------- mode shapes (tip-normalised) ----------
+const B1 = 1.8751040687, B2 = 4.6940911330;
+const sig = b => (Math.sinh(b) - Math.sin(b)) / (Math.cosh(b) + Math.cos(b));
+const S1 = sig(B1), S2 = sig(B2);
+const raw = (b, S, s) => Math.cosh(b * s) - Math.cos(b * s) - S * (Math.sinh(b * s) - Math.sin(b * s));
+const R1L = raw(B1, S1, 1), R2L = raw(B2, S2, 1);
+const phi1 = s => raw(B1, S1, s) / R1L;
+const KAP1 = 2 * B1 * B1 / R1L;   // root curvature × L² per unit tip amplitude
+
+// ---------- beams ----------
+const OBJ = [
+  { key: 'steel', name: 'steel ruler', E: 200e9, rho: 7850, b: .025, t: .0008, Ltot: .3, Lmin: .03, Lmax: .28, L0: .15, snapL: .005, sf: 600e6, fail: 'yield', zeta: .004, col: 0xc8ccd4, y0: .75, tray: ['coin', 'key', 'keys', 'phone'], cam: [[.0, 1.05, .8], [-.05, .74, 0]], game: true },
+  { key: 'plastic', name: 'plastic ruler', E: 3.2e9, rho: 1190, b: .03, t: .003, Ltot: .3, Lmin: .03, Lmax: .28, L0: .2, snapL: .005, sf: 70e6, fail: 'snap', zeta: .02, col: 0x9fd8e8, y0: .75, tray: ['coin', 'key', 'keys', 'phone'], cam: [[.0, 1.05, .8], [-.05, .74, 0]], game: true },
+  { key: 'board', name: 'diving board (aluminium)', E: 69e9, rho: 2700, b: .5, t: .0214, Ltot: 4.2, Lmin: 1.5, Lmax: 3.8, L0: 3, snapL: .1, sf: 240e6 / 1.1, fail: 'yield', zeta: .03, col: 0xe8e4d8, y0: 1, tray: ['person', 'kid'], cam: [[1.6, 2.2, 6.5], [1.3, 1, 0]] },
+  { key: 'balcony', name: 'balcony slab (concrete, 1 m strip)', E: 10e9, rho: 2500, b: 1, t: .18, Ltot: 3.6, Lmin: .8, Lmax: 3, L0: 1.5, snapL: .1, sf: Infinity, fail: 'none', zeta: .02, col: 0xa8a49c, y0: 3, extra: 1500, tray: ['person', 'kid'], cam: [[1.8, 4, 6], [.6, 3, 0]], rc: true },
+];
+const KIND = { coin: { name: 'coin', m: .0075 }, key: { name: 'key', m: .009 }, keys: { name: 'bunch of keys', m: .06 }, phone: { name: 'phone', m: .18 }, person: { name: 'person', m: 80 }, kid: { name: 'child', m: 30 }, moth: { name: 'moth', m: .0003 } };
+let oi = 0, O = OBJ[0], L = .15;
+
+// ---------- scene ----------
+W.floor.material.color.set(0x16141c); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .65, ...o });
+let gr = null, segs = [], back = null, trayG = null, trayItems = [], fallers = [];
+let loads = [];             // {k, m, x, mesh}
+let A = 0, tau = 0, pluckS = 1, setTilt = 0, broken = false, drgPull = null, holdPull = false, lastPluck = null, mothT = 0;
+const EI = () => O.E * O.b * O.t ** 3 / 12, mu = () => O.rho * O.b * O.t, Ic = () => O.b * O.t ** 3 / 12;
+const tv = () => Math.max(O.t, .0012);
+
+function loadMesh(k) {
+  const gq = new THREE.Group(); let h = .002;
+  if (k === 'coin') { const m = new THREE.Mesh(new THREE.CylinderGeometry(.0116, .0116, .0023, 24), M_(0xd8b45a, { metalness: .8, roughness: .3 })); gq.add(m); h = .0023; }
+  else if (k === 'key' || k === 'keys') { const n = k === 'key' ? 1 : 5; for (let i = 0; i < n; i++) { const kk = new THREE.Group(); const r = new THREE.Mesh(new THREE.TorusGeometry(.008, .002, 6, 16), M_(0xb8b8c0, { metalness: .8 })); r.rotation.x = Math.PI / 2; kk.add(r); const s = new THREE.Mesh(new THREE.BoxGeometry(.03, .002, .006), r.material); s.position.x = .022; kk.add(s); kk.rotation.y = i * 1.2; kk.position.y = i * .002; gq.add(kk); } h = .002 * n + .002; }
+  else if (k === 'phone') { const m = new THREE.Mesh(new THREE.BoxGeometry(.072, .008, .148), M_(0x222228, { roughness: .2 })); gq.add(m); h = .008; }
+  else if (k === 'person' || k === 'kid') { const s = k === 'kid' ? .75 : 1, c = M_(k === 'kid' ? 0x6a9ad8 : 0xd86a4a); const body = new THREE.Mesh(new THREE.CylinderGeometry(.16 * s, .13 * s, 1.3 * s, 12), c); body.position.y = .65 * s; gq.add(body); const head = new THREE.Mesh(new THREE.SphereGeometry(.12 * s, 14, 10), M_(0xe8c4a0)); head.position.y = 1.45 * s; gq.add(head); h = 0; }
+  else if (k === 'moth') { const m = new THREE.Mesh(new THREE.ConeGeometry(.004, .012, 4), M_(0x8a7a6a)); m.rotation.z = Math.PI / 2; gq.add(m); h = .002; }
+  gq.traverse(q => { q.castShadow = true; }); gq.userData.h = h; return gq;
+}
+function build() {
+  if (gr) W.scene.remove(gr); gr = new THREE.Group(); W.scene.add(gr); segs = []; trayItems = []; fallers.forEach(f => W.scene.remove(f)); fallers = [];
+  const y0 = O.y0, mat = M_(O.col, { metalness: O.key === 'steel' || O.key === 'board' ? .6 : 0, roughness: .4 });
+  if (O.key === 'steel' || O.key === 'plastic') {
+    const desk = new THREE.Mesh(new THREE.BoxGeometry(.9, .04, .6), M_(0x5a3a24)); desk.position.set(-.45, y0 - .02, 0); desk.receiveShadow = true; gr.add(desk);
+    [[-.85, -.25], [-.85, .25], [-.05, -.25], [-.05, .25]].forEach(([x, z]) => { const l = new THREE.Mesh(new THREE.BoxGeometry(.04, y0 - .04, .04), M_(0x4a2e1c)); l.position.set(x, (y0 - .04) / 2, z); gr.add(l); });
+    const book = new THREE.Mesh(new THREE.BoxGeometry(.16, .045, .23), M_(0x7a2e2e)); book.position.set(-.1, y0 + tv() + .0225, 0); book.castShadow = true; book.userData.back = true; gr.add(book); back = [book];
+    const tray = new THREE.Mesh(new THREE.BoxGeometry(.2, .004, .1), M_(0x2a2a30)); tray.position.set(-.42, y0 + .002, 0); gr.add(tray);
+  } else if (O.key === 'board') {
+    const stand = new THREE.Mesh(new THREE.BoxGeometry(2.4, y0, 1.2), M_(0x8a8a88)); stand.position.set(-1.2, y0 / 2, 0); stand.receiveShadow = true; gr.add(stand);
+    const water = new THREE.Mesh(new THREE.BoxGeometry(8, .02, 6), new THREE.MeshStandardMaterial({ color: 0x1a5a8a, roughness: .1, metalness: .2, transparent: true, opacity: .85 })); water.position.set(4, -.5, 0); gr.add(water);
+    const clamp = new THREE.Mesh(new THREE.BoxGeometry(.3, .12, .7), M_(0x3a3a44, { metalness: .5 })); clamp.position.set(-.2, y0 + tv() + .06, 0); clamp.userData.back = true; gr.add(clamp); back = [clamp];
+  } else {
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(3.6, y0, 4), M_(0x6a6660)); wall.position.set(-1.8, y0 / 2, 0); wall.receiveShadow = true; gr.add(wall);
+    const room = new THREE.Mesh(new THREE.BoxGeometry(.3, 3, 4), M_(0x4a4650)); room.position.set(-3.75, y0 + 1.5, 0); gr.add(room);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(.06, 2.1, .9), M_(0x3a2a1a)); door.position.set(-.02, y0 + tv() + 1.05, -.8); door.userData.back = true; gr.add(door); back = [door];
+  }
+  const geo = new THREE.BoxGeometry(tv(), 1, O.b);
+  for (let i = 0; i < NE; i++) { const m = new THREE.Mesh(geo, mat); m.castShadow = true; m.receiveShadow = true; m.userData.seg = i; gr.add(m); segs.push(m); }
+  const bk = new THREE.Mesh(new THREE.BoxGeometry(1, tv(), O.b), mat); bk.castShadow = true; bk.userData.back = true; gr.add(bk); back.push(bk); gr.userData.bk = bk;
+  // marks on the ruler
+  if (O.key !== 'balcony') { const mk = new THREE.Group(); gr.add(mk); gr.userData.marks = mk; }
+  trayG = new THREE.Group(); gr.add(trayG);
+  O.tray.forEach((k, i) => { const m = loadMesh(k); m.userData.tray = k; m.traverse(q => q.userData.tray = k);
+    if (O.y0 < 1) m.position.set(-.48 + i * .045, O.y0 + .006, 0); else m.position.set(-.8 - i * .7, O.y0 + tv(), 0);
+    trayG.add(m); trayItems.push(m); });
+  const [c, t] = O.cam; W.controls.target.set(...t); W.camera.position.set(...c);
+}
+
+// ---------- statics ----------
+const allLoads = () => loads.filter(l => !l.gone && !l.drag);
+function staticW(x) {   // downward positive (m)
+  const ei = EI(), q = mu() * g; let w = q * x * x * (6 * L * L - 4 * L * x + x * x) / (24 * ei);
+  for (const l of allLoads()) { const a = l.x, Pn = l.m * g; w += x <= a ? Pn * x * x * (3 * a - x) / (6 * ei) : Pn * a * a * (3 * x - a) / (6 * ei); }
+  return w;
+}
+const rootM = () => mu() * g * L * L / 2 + allLoads().reduce((s, l) => s + l.m * g * l.x, 0);
+function freq() {
+  const ei = EI(), Mm = mu() * L / (R1L * R1L) * 1 + 0, K = B1 ** 4 * ei / (L ** 4) * L / (R1L * R1L);
+  // modal mass of the tip-normalised mode = μL/φ_raw(L)²·(∫φ_raw² = L)/L
+  const Mt = Mm + allLoads().reduce((s, l) => s + l.m * phi1(l.x / L) ** 2, 0);
+  return Math.sqrt(K / Mt) / (2 * Math.PI);
+}
+function exactTip(Mtip) {   // exact f₁ with a tip mass
+  const r = Mtip / (mu() * L), F = l => 1 + Math.cos(l) * Math.cosh(l) + r * l * (Math.cos(l) * Math.sinh(l) - Math.sin(l) * Math.cosh(l));
+  let a = 1e-3, b = B1 + 1e-9; if (F(a) * F(b) > 0) return NaN;
+  for (let i = 0; i < 80; i++) { const m = (a + b) / 2; if (F(a) * F(m) <= 0) b = m; else a = m; }
+  const l = (a + b) / 2; return l * l / (2 * Math.PI * L * L) * Math.sqrt(EI() / mu());
+}
+const zeta = () => O.zeta * P.damp;
+const sigma = Aamp => (rootM() + EI() * Math.abs(Aamp) * KAP1 / (L * L)) * (O.t / 2) / Ic();
+const Aylim = () => Math.max(0, (O.sf * Ic() / (O.t / 2) - rootM()) / (EI() * KAP1 / (L * L)));
+
+// ---------- object / overhang ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() { ticksEl.innerHTML = ''; const n = Math.round((O.Lmax - O.Lmin) / (O.snapL * (O.snapL < .01 ? 10 : 5))); for (let i = 1; i < n; i++) { const e = document.createElement('i'); e.style.left = i / n * 100 + '%'; ticksEl.appendChild(e); } }
+function setL(v, quiet) {
+  const nv = Math.max(O.Lmin, Math.min(O.Lmax, Math.round(v / O.snapL) * O.snapL)); if (Math.abs(nv - L) < 1e-9) return;
+  const k = nv / L; L = nv; loads.forEach(l => l.x = Math.min(L, l.x * k)); sl.value = (L - O.Lmin) / (O.Lmax - O.Lmin); if (!quiet) blip(2400, .02, .03, 'square');
+}
+sl.oninput = () => setL(O.Lmin + +sl.value * (O.Lmax - O.Lmin));
+function fresh() { loads.forEach(l => l.mesh && gr && gr.remove(l.mesh)); loads = []; A = 0; tau = 0; setTilt = 0; broken = false; mothT = 0; build(); L = 0; setL(O.L0, true); setTicks(); newTarget(); W.clear(); }
+function setObj(i) { oi = i; O = OBJ[i]; fresh(); W.toast(O.name); }
+
+// ---------- loads ----------
+function addLoad(k, x) {
+  if (broken) return; const l = { k, m: KIND[k].m, x: Math.min(L, x), mesh: loadMesh(k) }; l.mesh.userData.load = l; l.mesh.traverse(q => q.userData.load = l); gr.add(l.mesh); loads.push(l); blip(k === 'coin' ? 2600 : 700, .06, .05, 'triangle'); return l;
+}
+function removeLoad(l) { gr.remove(l.mesh); loads = loads.filter(q => q !== l); }
+const snapX = x => { const s = Math.round(x / (L / 20)) * (L / 20); return Math.max(L / 20, Math.min(L, s)); };
+
+// ---------- notes game ----------
+const NAMES = ['a', 'a#', 'b', 'c', 'c#', 'd', 'd#', 'e', 'f', 'f#', 'g', 'g#'];
+const note = f => { const n = Math.round(12 * Math.log2(f / 440)); return { n, name: NAMES[((n % 12) + 12) % 12] + (4 + Math.floor((n + 9) / 12)), f: 440 * 2 ** (n / 12) }; };
+let target = null;
+function newTarget() {
+  if (!O.game) { target = null; return; }
+  const Ls = rnd(O.Lmin * 1.6, O.Lmax * .9), f0 = (B1 * B1 / (2 * Math.PI * Ls * Ls)) * Math.sqrt(EI() / mu());
+  target = note(Math.max(30, Math.min(1500, f0)));
+}
+
+// ---------- pluck ----------
+function release() {
+  if (broken) return; tau = 0; const f = freq(), ps = Math.max(.05, pluckS);
+  const r2 = Math.abs(raw(B2, S2, ps) / raw(B1, S1, ps)) * (B1 / B2) ** 2;
+  twang(f, zeta() * 2 * Math.PI * f, Math.min(1, Math.abs(A) / (.15 * L)) + .2, r2);
+  if (r2 > .25 && Math.abs(A) > .01 * L && O.game) found('overtone');
+  if (O.game && Math.abs(A) > .02 * L) {
+    if (Math.abs(f / 440 - 1) < .01) found('a440'); if (f < 16) found('subsonic');
+    if (lastPluck && !allLoads().length && lastPluck.n === 0) { const rl = lastPluck.L / L, rf = f / lastPluck.f; if ((Math.abs(rl - 2) < .06 && Math.abs(rf - 4) < .25) || (Math.abs(rl - .5) < .015 && Math.abs(rf - .25) < .02)) found('quarter'); }
+    lastPluck = { L, f, n: allLoads().length };
+    if (target) { const err = Math.abs(Math.log2(f / target.f)) * 12; if (err < .5) { win(10 + Math.round(20 * (1 - err / .5)), `${target.name} · ${f.toFixed(1)} hz`); newTarget(); } else W.toast(`${f.toFixed(1)} hz · ${note(f).name} · ${err.toFixed(1)} semitones off`); }
+  }
+  if (Math.random() < 1 / 40 && O.game && !loads.some(l => l.k === 'moth')) setTimeout(() => { if (broken) return; addLoad('moth', L); mothT = 6; W.toast('a moth lands on the tip'); found('moth'); }, 1500);
+}
+function overStress(Areq) {
+  if (O.fail === 'none' || Math.abs(Areq) <= Aylim()) return Areq;
+  const Ay = Aylim() * Math.sign(Areq || 1);
+  if (O.fail === 'snap') { snap(); return 0; }
+  setTilt += (Math.abs(Areq) - Aylim()) * .02 * Math.sign(Areq); setTilt = Math.max(-.4 * L, Math.min(.4 * L, setTilt)); found('bent'); return Ay;
+}
+function snap() {
+  if (broken) return; broken = true; A = 0; blip(1900, .1, .1, 'square'); W.toast('snapped · n for a fresh one'); found('snap');
+  const piece = new THREE.Mesh(new THREE.BoxGeometry(L, tv(), O.b), segs[0].material); piece.position.set(L / 2, O.y0 + tv() / 2, 0); piece.userData.v = new THREE.Vector3(.2, .3, 0); piece.userData.sp = -3; W.scene.add(piece); fallers.push(piece);
+  segs.forEach(s => s.visible = false); allLoads().forEach(l => throwOff(l, .2));
+}
+function throwOff(l, vy) { l.gone = true; gr.remove(l.mesh); const m = l.mesh; m.position.copy(l.mesh.position); m.userData.v = new THREE.Vector3(rnd(-.1, .3) * L, vy, rnd(-.1, .1)); m.userData.sp = rnd(-6, 6); W.scene.add(m); fallers.push(m); loads = loads.filter(q => q !== l); }
+
+// ---------- pointer ----------
+let drg = null;
+const beamY = x => O.y0 + tv() / 2 - (x > 0 ? curW(x) : 0);
+let curA = 0;
+const curW = x => staticW(x) - curA * phi1(x / L) - setTilt * x / L;
+W.drag(() => [...segs, ...back, ...trayItems, ...loads.map(l => l.mesh)], {
+  start: (h, e) => {
+    const u = h.object.userData;
+    if (u.tray && !broken) { const l = addLoad(u.tray, L); l.drag = h.point.clone(); l.mesh.position.copy(h.point); drg = { load: l, fresh: true, sx: e.clientX, sy: e.clientY, moved: 0 }; }
+    else if (u.load) { u.load.drag = h.point.clone(); drg = { load: u.load, sx: e.clientX, sy: e.clientY, moved: 0, x0: u.load.x }; }
+    else if (u.seg !== undefined && !broken) { const s = Math.max(.08, Math.min(1, h.point.x / L)); pluckS = s; drg = { pull: true, s, sx: e.clientX, sy: e.clientY, moved: 0 }; }
+    else if (u.back) drg = { slide: true, x0: h.point.x, L0: L, sx: e.clientX, sy: e.clientY, moved: 0 };
+  },
+  move: (p, h, e) => {
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy));
+    if (drg.load) { drg.load.drag = p.clone(); }
+    else if (drg.pull) { const x = drg.s * L, want = (O.y0 + tv() / 2 - staticW(x) + setTilt * x / L) - p.y; let Areq = -want / phi1(drg.s); Areq = Math.max(-.45 * L, Math.min(.45 * L, Areq)); A = overStress(Areq); tau = -1; }
+    else if (drg.slide) setL(drg.L0 + (p.x - drg.x0));
+  },
+  end: () => {
+    const d = drg; drg = null; if (!d) return;
+    if (d.load) { const l = d.load, p = l.drag; l.drag = null;
+      if (d.moved < 5 && !d.fresh) { removeLoad(l); return; }
+      if (p && p.x > L * .03 && p.x < L * 1.05 && Math.abs(p.y - beamY(Math.min(L, Math.max(0, p.x)))) < Math.max(.03, .25 * L)) { l.x = snapX(p.x); blip(1500, .03, .04, 'square'); }
+      else removeLoad(l); }
+    else if (d.pull) { if (d.moved > 3) release(); else { A = -.04 * L; release(); } }
+  },
+});
+
+// ---------- keyboard ----------
+OBJ.forEach((o, i) => W.key(String(i + 1), o.name, () => setObj(i)));
+W.key('Space', 'pull the tip down, release to let go', on => { if (broken) return; if (on) { holdPull = true; pluckS = 1; } else { holdPull = false; release(); } }, true);
+W.key('ArrowLeft', 'less overhang', () => setL(L - O.snapL));
+W.key('ArrowRight', 'more overhang', () => setL(L + O.snapL));
+W.key('c', 'coin / person on the tip', () => addLoad(O.tray[0], L));
+W.key('k', 'keys / child on the tip', () => addLoad(O.tray[1], L));
+W.key('f', 'phone on the tip (rulers)', () => O.tray[3] && addLoad(O.tray[3], L));
+W.key('x', 'take the last load off', () => { const l = loads[loads.length - 1]; if (l) removeLoad(l); });
+W.key('Enter', 'a new note to hit', () => { newTarget(); if (target) W.toast(`pluck ${target.name} · ${target.f.toFixed(1)} hz`); });
+W.key('n', 'a fresh one', () => fresh());
+W.key('p', 'preset: balcony, one person at the edge', () => { setObj(3); setL(1.5, true); addLoad('person', 1.5); W.toast('1.5 m balcony, 180 mm slab, 80 kg at the edge'); });
+
+// ---------- loop ----------
+const idleL = new Drift(0, 1, 6, 16); let idleNext = 0;
+setObj(0);
+W.run(dt => {
+  W.t += dt;
+  if (W.idle && !broken) { idleL.update(dt); setL(O.Lmin + (.2 + .6 * idleL.v) * (O.Lmax - O.Lmin), true); if (W.t > idleNext) { idleNext = W.t + rnd(3, 7); A = -rnd(.03, .12) * L; pluckS = 1; tau = 0; } }
+  if (holdPull && !broken) { A = overStress(Math.max(-.45 * L, A - .3 * L * dt)); tau = -1; }
+  const f = freq(), w = 2 * Math.PI * f, z = zeta();
+  let env = 0;
+  if (tau >= 0 && !broken) { tau += dt; env = Math.abs(A) * Math.exp(-z * w * tau); const fv = Math.min(f, P.vcap); curA = Math.sign(A) * env * Math.cos(2 * Math.PI * fv * tau); if (env < 1e-6 * L) { A = 0; } }
+  else curA = broken ? 0 : A;
+  // hop: tip acceleration beats g
+  if (tau > 0 && env * w * w > g) for (const l of allLoads()) if (!l.drag && env * w * w * phi1(l.x / L) > g && Math.random() < dt * 8) {
+    const big = l.k === 'person' || l.k === 'kid'; throwOff(l, Math.min(6, env * w * phi1(l.x / L))); if (big) { found('launch'); if (O.key === 'board') win(15, 'airborne'); } else found('hop'); blip(2200, .05, .05, 'square');
+  }
+  if (mothT > 0 && (mothT -= dt) <= 0) { const m = loads.find(l => l.k === 'moth'); if (m) removeLoad(m); }
+  // draw beam
+  const y0 = O.y0 + tv() / 2, Lb = O.Ltot - L;
+  if (!broken) for (let i = 0; i < NE; i++) { const xa = i / NE * L, xb = (i + 1) / NE * L; W.setRod(segs[i], new THREE.Vector3(xa, y0 - curW(xa), 0), new THREE.Vector3(xb, y0 - curW(xb), 0)); }
+  const bk = gr.userData.bk; bk.scale.x = Math.max(.01, Lb); bk.position.set(-Lb / 2, y0, 0);
+  if (back[0] !== bk && (O.key === 'steel' || O.key === 'plastic')) back[0].position.x = -Math.min(.1, Lb / 2 + .01) ;
+  for (const l of loads) {
+    if (l.drag) { l.mesh.position.copy(l.drag); continue; }
+    const x = l.x, sl2 = (curW(Math.max(0, x - .01 * L)) - curW(Math.min(L, x + .01 * L))) / (.02 * L);
+    l.mesh.position.set(x - (l.k === 'person' || l.k === 'kid' ? .2 : 0) * 0, y0 + tv() / 2 - curW(x) + l.mesh.userData.h / 2, 0); l.mesh.rotation.z = Math.atan(sl2) * -1;
+  }
+  for (const m of fallers) { const v = m.userData.v; if (!v) continue; v.y -= g * dt; m.position.addScaledVector(v, dt); m.rotation.z += m.userData.sp * dt; if (m.position.y < .005) { m.position.y = .005; v.multiplyScalar(.3); v.y = Math.abs(v.y) * .2; m.userData.sp *= .5; } }
+  // readouts
+  const sag = staticW(L), s = sigma(env || Math.abs(curA)), lim = L / 180;
+  const mm = v => (v * 1000).toFixed(v < .01 ? 2 : 1) + ' mm';
+  tl.textContent = `overhang ${O.Lmax < 1 ? (L * 1000).toFixed(0) + ' mm' : L.toFixed(2) + ' m'} · f₁ ${f < 10 ? f.toFixed(2) : f.toFixed(1)} hz · sag ${mm(sag)} · σ ${(s / 1e6).toFixed(1)} MPa${broken ? ' · snapped' : ''}`;
+  goal(O.game ? `pluck ${target ? `${target.name} (${target.f.toFixed(1)} hz)` : '—'} within half a semitone · slide the ruler, add coins` : O.key === 'board' ? 'put someone on the tip and pluck hard enough to throw them' : 'inspector: how far can the slab span, and with how many people? (drag them out)');
+  W.record({ t: W.t, sag: sag * 1000, env: env * 1000, f });
+  if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) {
+    const ei = EI(), q = mu() * g, ls = allLoads();
+    const closed = ls.reduce((a, l) => a + l.m * g * l.x * l.x * (3 * L - l.x) / (6 * ei), 0) + q * L ** 4 / (8 * ei);
+    // independent check: integrate curvature M(x)/EI twice (trapezoid, 2000 steps)
+    const n = 2000, h = L / n; let th = 0, wv = 0, kp = 0;
+    const Mx = x => q * (L - x) ** 2 / 2 + ls.reduce((a, l) => a + (l.x > x ? l.m * g * (l.x - x) : 0), 0);
+    kp = Mx(0) / ei; for (let i = 1; i <= n; i++) { const k = Mx(i * h) / ei, th1 = th + (kp + k) / 2 * h; wv += (th + th1) / 2 * h; th = th1; kp = k; }
+    const f0 = B1 * B1 / (2 * Math.PI * L * L) * Math.sqrt(ei / mu()), atTip = ls.every(l => Math.abs(l.x - L) < 1e-9), Mt = ls.reduce((a, l) => a + l.m, 0);
+    const fe = atTip && ls.length ? exactTip(Mt) : f0;
+    let ins = '';
+    if (O.rc) {
+      const gk = 25e3 * O.t + 1.5e3, Mg = gk * L * L / 2, Mq = ls.reduce((a, l) => a + l.m * g * l.x, 0), MEd = 1.35 * Mg + 1.5 * Mq, MRd = 524e-6 * 435e6 * .9 * .15;
+      const dTot = sag + 1.5e3 * L ** 4 / (8 * ei);   // model sag + finishes 1.5 kN/m²
+      ins = `\ninspector (EC2 hand check, 1 m strip):\n  M_Ed = 1.35·${(Mg / 1e3).toFixed(2)} + 1.5·${(Mq / 1e3).toFixed(2)} = ${(MEd / 1e3).toFixed(2)} kN·m  vs  M_Rd = ${(MRd / 1e3).toFixed(2)} kN·m → utilisation ${(MEd / MRd * 100).toFixed(0)} % · ${MEd <= MRd ? 'pass' : 'FAIL'}\n  deflection ${mm(dTot)} (incl. finishes) vs L/180 = ${mm(lim)} → ${(dTot / lim * 100).toFixed(0)} % · ${dTot <= lim ? 'pass' : 'FAIL'}`;
+    } else {
+      const sl0 = sigma(0); ins = `\ninspector: σ_root static ${(sl0 / 1e6).toFixed(1)} MPa vs ${O.fail === 'snap' ? 'strength' : 'yield'} ${(O.sf / 1e6).toFixed(0)} MPa → utilisation ${(sl0 / O.sf * 100).toFixed(0)} % · ${sl0 <= O.sf ? 'pass' : 'FAIL'}\n  sag ${mm(sag)} vs L/180 = ${mm(lim)} · ${sag <= lim ? 'pass' : O.key === 'board' ? 'a board is meant to flex' : 'FAIL'}${O.key === 'board' ? '' : ''}`;
+    }
+    W.check(`${O.name}: L = ${L.toFixed(3)} m, E = ${(O.E / 1e9).toFixed(1)} GPa, b×t = ${(O.b * 1000).toFixed(0)}×${(O.t * 1000).toFixed(1)} mm, EI = ${ei.toExponential(3)} N·m², μ = ${mu().toPrecision(3)} kg/m
+unloaded f₁ = 1.8751²/(2πL²)·√(EI/μ) = ${f0.toPrecision(5)} hz
+model f₁ (Rayleigh, lumped loads) = ${f.toPrecision(5)} hz${atTip && ls.length ? `\nexact with ${Mt >= 1 ? Mt.toPrecision(4) + ' kg' : (Mt * 1000).toPrecision(4) + ' g'} at the tip = ${fe.toPrecision(5)} hz · ratio ${(f / fe).toFixed(5)} ${Math.abs(f / fe - 1) < .01 ? '✓' : ''}` : !ls.length ? `  ratio ${(f / f0).toFixed(6)} ${Math.abs(f / f0 - 1) < 1e-6 ? '✓' : ''}` : '\n(loads not all at the tip: no closed form, Rayleigh only)'}
+tip sag ΣPa²(3L−a)/6EI + qL⁴/8EI = ${mm(closed)}
+curvature integrated twice (2000 steps) = ${mm(wv)} · ratio ${closed ? (wv / closed).toFixed(5) : '—'} ${closed && Math.abs(wv / closed - 1) < 1e-4 ? '✓' : ''}
+second mode f₂ = ${(6.267 * f0).toPrecision(4)} hz (unloaded), damping ζ = ${zeta().toFixed(4)}${setTilt ? `\npermanent set at tip ${mm(Math.abs(setTilt))}` : ''}${ins}`);
+  }
+});
+</script></body></html>

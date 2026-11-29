@@ -87,6 +87,17 @@ function ping(which) { flash = 1; if (!on || !ctx) return; const t = ctx.current
   const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = (which === 'B' ? P.f2 : P.f1) * 6.2; g.gain.setValueAtTime(.05, t); g.gain.exponentialRampToValueAtTime(.0001, t + .25); o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + .3); }
 W.addBtn('strike', 'strike both forks', () => strike('both'));
 
+// ---------- keyboard ----------
+W.key('Space', 'strike both forks', () => strike('both'));
+W.key('a', 'strike fork A', () => strike('A'));
+W.key('b', 'strike fork B', () => strike('B'));
+W.key('m', 'mute both forks (hold)', on => { holdA = holdB = on; }, true);
+const kride = dh => { glide = null; setDetune(riderD(Math.max(0, Math.min(1, riderH(P.f2 - P.f1) + dh)))); };
+W.key('ArrowUp', 'slide the rider toward the tip (lower f₂)', () => kride(1 / 48));
+W.key('ArrowDown', 'slide the rider toward the root (raise f₂)', () => kride(-1 / 48));
+W.key('u', 'glide to unison', () => { glide = 0; });
+W.key('s', 'sound on/off', () => snd.onclick());
+
 const drift = new Drift(.3, 5, 10, 30);
 let peaks = [], prevE = 0, prev2 = 0, idleT = 0, idleN = 0, quietT = 0, lastD = P.f2 - P.f1;
 W.run(dt => {

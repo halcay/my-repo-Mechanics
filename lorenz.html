@@ -125,6 +125,18 @@ cv.addEventListener('pointerup', e => {
 W.addBtn('cloud', 'a cloud of 4000 points in a tiny ball', () => { if (cloud.visible) cloudOn(false); else cloudAt(seeds.length ? seeds[seeds.length - 1].y.slice() : [1, 1, 20]); });
 W.addBtn('clear', 'remove all seeds but a new one', () => { seeds.forEach(k => kill(k)); seeds.length = 0; addSeed([rnd(-10, 10), rnd(-10, 10), rnd(5, 40)]); });
 
+// ---------- keyboard ----------
+const kRho = r => { rho = Math.max(.2, Math.min(RMAX, r)); glide = null; sl.value = rho / RMAX * 2000; stateChanged(); };
+W.key('Space', 'drop a seed somewhere random', () => { addSeed([rnd(-15, 15), rnd(-15, 15), rnd(0, Math.max(rho, 5))]); blip(440 + seeds.length * 60, .1); });
+W.key('c', 'cloud of 4000 points on / off', () => { if (cloud.visible) cloudOn(false); else cloudAt(seeds.length ? seeds[seeds.length - 1].y.slice() : [1, 1, 20]); });
+W.key('x', 'clear all seeds but a new one', () => { seeds.forEach(k => kill(k)); seeds.length = 0; addSeed([rnd(-10, 10), rnd(-10, 10), rnd(5, 40)]); });
+MARKS.forEach((r, i) => W.key(String(i + 1), `glide to ρ = ${r}`, () => { glide = r; W.toast(`ρ → ${r}`); }));
+W.key('ArrowUp', 'raise the fixed points (ρ + 1)', () => kRho(rho + 1));
+W.key('ArrowDown', 'lower the fixed points (ρ − 1)', () => kRho(rho - 1));
+W.key('b', 'spread the fixed points (β up)', () => { W.setParam('b', Math.min(6, +(P.b * 1.1).toFixed(3))); stateChanged(); });
+W.key('v', 'pull the fixed points in (β down)', () => { W.setParam('b', Math.max(.2, +(P.b / 1.1).toFixed(3))); stateChanged(); });
+W.key('m', 'sound on / off', () => snd.click());
+
 // ---------- classification / events ----------
 function stateChanged() { seeds.forEach(s => { s.maxima = []; s.switches = 0; s.settled = false; s.born = W.t; }); lyapCur = newLyap(); }
 const fixedPts = () => rho > 1 ? [[Math.sqrt(P.b * (rho - 1)), Math.sqrt(P.b * (rho - 1)), rho - 1], [-Math.sqrt(P.b * (rho - 1)), -Math.sqrt(P.b * (rho - 1)), rho - 1]] : [[0, 0, 0]];

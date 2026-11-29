@@ -1,0 +1,264 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="-120" max="120" step="1" value="0"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Plasticity', line: '1 can strip · 2 spoon · 3 copper strip · 4 press brake · 5 crash box · drag the tip and let go to see the springback · space releases · enter: new target',
+  eq: '$$\\text{fibre }y:\\ \\varepsilon=\\kappa y,\\quad \\sigma=E(\\varepsilon-\\varepsilon^p),\\quad f=|\\sigma-\\alpha|-\\big(\\sigma_y+\\beta H\\bar\\varepsilon^p\\big)\\le0$$$$\\Delta\\gamma=\\frac{f}{E+H},\\quad \\Delta\\alpha=(1-\\beta)H\\Delta\\gamma\\,\\text{sgn},\\qquad M=\\int\\sigma\\,y\\,b\\,dy$$$$\\text{EPP: } M=\\tfrac32M_y\\Big[1-\\tfrac13\\big(\\tfrac{\\kappa_y}{\\kappa}\\big)^2\\Big],\\ \\ \\kappa_y=\\frac{2\\sigma_y}{Et},\\ \\ \\frac1{R_f}=\\frac1R-\\frac M{EI}$$$$\\text{Gardiner: }\\frac R{R_f}=4x^3-3x+1,\\ x=\\frac{R\\sigma_y}{Et}\\qquad \\text{crash box: }P_m=9.56\\,\\sigma_0t^{5/3}C^{1/3},\\ \\ H=0.99\\,t^{1/3}C^{2/3}$$',
+  notes: '<b>in the world</b> · press-brake and stamping springback (dies are cut a few degrees past the target), paper-clip and coat-hanger bending, spoon handles, aluminium can walls, car crumple zones and crash boxes, guard rails, the first loading of a pressure vessel (autofrettage), the Bauschinger effect that makes straightened bars weaker in reverse.<br>Preset P: a press-brake 90° bend in 1 mm DC04 sheet (E 210 GPa, σ_y 210 MPa) over a 5 mm punch radius; the inspector wants 90° ± 0.5° after springback. Preset C: a 1300 kg car at 15 km/h into a barrier on two square crash boxes, C = 60 mm, t = 1.8 mm, flow stress σ_0 = 300 MPa, 300 mm long, usable stroke 73 %; pass if they stop the car before bottoming out.<br>Model: 40-fibre beam section in pure bending with linear mixed hardening (β = 0 kinematic, 1 isotropic), radial-return mapping, plane stress (wide sheets in a brake are closer to plane strain, E/(1−ν²): about 10 % more springback). Springback is found by bisection on the curvature where the moment returns to zero, so reversed yielding during unloading is included. The crash box force follows Wierzbicki–Abramowicz with a ±30 % ripple per fold and an initial peak; global (Euler) collapse is a scripted rare event that absorbs about 40 %.',
+  params: { h: { v: .02, min: 0, max: .1, step: .005, label: 'hardening H/E', unit: '' }, beta: { v: 0, min: 0, max: 1, step: .05, label: 'isotropic share β', unit: '' }, R: { v: 5, min: 1, max: 30, step: .5, label: 'punch radius R', unit: 'mm' }, tc: { v: 1.8, min: 1, max: 3, step: .1, label: 'crash box t', unit: 'mm' }, m: { v: 1300, min: 800, max: 2500, step: 50, label: 'car mass', unit: 'kg' } },
+  plots: [{ label: 'moment–curvature M/M_y vs κ/κ_y (hysteresis)', keys: ['k', 'M'], xy: true }, { label: 'outer fibre σ (MPa) vs ε (%)', keys: ['e', 's'], xy: true }],
+  cam: [.03, .06, .2], target: [0, .04, 0], integrator: null,
+  reset: () => setObj(oi),
+  onParam: (k) => { if (k === 'h' || k === 'beta') fresh(); if (k === 'R' && O.key === 'brake') fresh(); },
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'plasticity', DISC = { elastic: 'small bends: no set at all', shape: 'fully plastic: 1.5 × the first-yield moment', bauschinger: 'Bauschinger: reverse yield comes early', iso: 'isotropic hardening: the loop grows', crack: 'worked too often: it cracked', overbend: 'overbend to hit the angle', folds: 'a crash box folded like an accordion', euler: 'global buckling: the box missed its folds', score: 'a can scored line tore early' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { if (W.idle) return; score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- objects ----------
+const OBJ = [
+  { key: 'can', name: 'aluminium can wall', E: 69e9, sy: 250e6, t: .1e-3, b: 10e-3, L: 8e-3, ef: .25, col: 0xc83a3a },
+  { key: 'spoon', name: 'stainless spoon handle', E: 193e9, sy: 300e6, t: 1.5e-3, b: 10e-3, L: 40e-3, ef: 1.2, col: 0xd8dce4 },
+  { key: 'copper', name: 'annealed copper strip', E: 117e9, sy: 70e6, t: 1e-3, b: 8e-3, L: 40e-3, ef: .9, col: 0xd08850 },
+  { key: 'brake', name: 'press brake · 1 mm DC04', E: 210e9, sy: 210e6, t: 1e-3, b: 20e-3, L: 0, ef: 1, col: 0xa8b0b8 },
+  { key: 'crash', name: 'crash box · 1300 kg car' },
+];
+let oi = 1, O = OBJ[oi];
+
+// ---------- fibre section ----------
+const NF = 40; let ep, al, eb, kap, Mnow, thSet = 0, loaded = false, scored = false, cracked = false, revFlag = 0, loops = 0, lastSign = 0, wPl = 0, maxM = 0, wasPl = false;
+const sec = () => ({ EI: O.E * O.b * O.t ** 3 / 12, My: O.sy * O.b * O.t ** 2 / 6, ky: 2 * O.sy / (O.E * O.t) });
+function fresh() {
+  ep = new Float64Array(NF); al = new Float64Array(NF); eb = new Float64Array(NF); kap = 0; Mnow = 0; thSet = 0; loaded = false; scored = false; cracked = false; revFlag = 0; loops = 0; lastSign = 0; wPl = 0; maxM = 0; wasPl = false;
+  scoreLine = O.key === 'can' && Math.random() < 1 / 20; W.clear();
+}
+let scoreLine = false;
+function section(k, commit) {
+  const H = P.h * O.E, be = P.beta, dy = O.t / NF; let M = 0, sOut = 0, revEarly = false;
+  for (let i = 0; i < NF; i++) {
+    const y = -O.t / 2 + (i + .5) * dy, e = k * y, str = O.E * (e - ep[i]), xi = str - al[i], R = O.sy + be * H * eb[i], f = Math.abs(xi) - R;
+    let s = str;
+    if (f > 0) { const dg = f / (O.E + H), sg = Math.sign(xi); s = str - O.E * dg * sg;
+      if (commit) { if (eb[i] > 0 && Math.sign(ep[i]) !== 0 && Math.sign(ep[i]) !== sg && Math.abs(s) < O.sy * .98 && i === NF - 1) revEarly = true; ep[i] += dg * sg; al[i] += (1 - be) * H * dg * sg; eb[i] += dg; } }
+    M += s * y * O.b * dy; if (i === NF - 1) sOut = s;
+  }
+  return { M, sOut, revEarly };
+}
+function loadTo(k) { // incremental, committed
+  const { ky } = sec(), n = Math.min(200, Math.max(1, Math.ceil(Math.abs(k - kap) / (ky * .5)))), k0 = kap;
+  for (let j = 1; j <= n; j++) { const kk = k0 + (k - k0) * j / n, r = section(kk, true); wPl += (r.M + Mnow) / 2 * (kk - kap); kap = kk; Mnow = r.M; if (r.revEarly) revFlag++; }
+}
+function springback() { // find κ with M = 0 (trial), then commit
+  const { EI } = sec(); let a = kap - 3 * Mnow / EI, b = kap; if (Math.abs(Mnow) < 1e-12) return kap;
+  let fa = section(a, false).M, fb = Mnow; if (fa * fb > 0) a = kap - 6 * Mnow / EI, fa = section(a, false).M;
+  for (let i = 0; i < 60; i++) { const m = (a + b) / 2, fm = section(m, false).M; if (fm * fb > 0) { b = m; fb = fm; } else { a = m; fa = fm; } }
+  loadTo((a + b) / 2); return kap;
+}
+const angleOf = k => O.key === 'brake' ? k * brakeLen() : k * O.L;
+const Rn = () => P.R / 1000 + O.t / 2; // neutral radius
+let brakeTh = 0; const brakeLen = () => Rn() * brakeTh;
+
+// ---------- scene ----------
+W.floor.material.color.set(0x1a1820); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const V = (x, y, z = 0) => new THREE.Vector3(x, y, z);
+function camAt(t, c) { W.controls.target.set(...t); const k = Math.max(1, 1.4 / W.camera.aspect); W.camera.position.set(t[0] + (c[0] - t[0]) * k, t[1] + (c[1] - t[1]) * k, t[2] + (c[2] - t[2]) * k); }
+let gr = null, segs = [], tip = null, ghost = [], Y0 = .03;
+const NS = 24;
+function build() {
+  if (gr) W.scene.remove(gr); gr = new THREE.Group(); W.scene.add(gr); segs = []; ghost = []; tip = null; car = null;
+  if (O.key === 'crash') return buildCrash();
+  const desk = new THREE.Mesh(new THREE.BoxGeometry(.25, .02, .15), M_(0x5a3a24)); desk.position.y = .01; desk.receiveShadow = true; gr.add(desk);
+  const tv = Math.max(.0006, O.t), mat = M_(O.col, { metalness: O.key === 'can' ? .7 : .85, roughness: .3, emissive: 0 });
+  const geo = new THREE.BoxGeometry(tv, 1, O.b);
+  for (let i = 0; i < NS; i++) { const m = new THREE.Mesh(geo, mat); m.castShadow = true; gr.add(m); segs.push(m); }
+  const gm = new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .25 });
+  for (let i = 0; i < NS; i++) { const m = new THREE.Mesh(geo, gm); gr.add(m); ghost.push(m); m.visible = false; }
+  const jaw = M_(0x3a4a5a, { metalness: .6 });
+  [-1, 1].forEach(s => { const j = new THREE.Mesh(new THREE.BoxGeometry(.01, Y0 - .02, .03), jaw); j.position.set(s * (tv / 2 + .005), (Y0 + .02) / 2, 0); gr.add(j); });
+  if (O.key === 'brake') { const die = new THREE.Mesh(new THREE.CylinderGeometry(P.R / 1000, P.R / 1000, .04, 32), M_(0x55606a, { metalness: .7 })); die.rotation.x = Math.PI / 2; die.position.set(-P.R / 1000 - tv / 2, Y0, 0); gr.add(die); }
+  tip = new THREE.Group(); gr.add(tip);
+  if (O.key === 'spoon') { const bowl = new THREE.Mesh(new THREE.SphereGeometry(.018, 24, 12), mat); bowl.scale.set(.25, 1.4, 1); bowl.position.y = .022; tip.add(bowl); }
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(.02, .03, .02), new THREE.MeshBasicMaterial({ visible: false })); grip.position.y = .006; tip.add(grip);
+  if (O.key === 'brake') { const fl = new THREE.Mesh(new THREE.BoxGeometry(tv, .03, O.b), mat); fl.position.y = .015; fl.castShadow = true; tip.add(fl); }
+  tip.traverse(m => m.userData.tip = true);
+  const s = O.key === 'can' ? .6 : 1; camAt([0, .045 * s, 0], [.03 * s, .06 * s, .2 * s]);
+}
+function arcPts(k, Ls) { const pts = []; for (let i = 0; i <= NS; i++) { const s = i / NS * Ls, ph = k * s; pts.push(Math.abs(k) < 1e-6 ? V(0, Y0 + s) : V((1 - Math.cos(ph)) / k * -1, Y0 + Math.sin(ph) / k)); } return pts; }
+function drawStrip() {
+  const Ls = O.key === 'brake' ? Math.max(1e-5, brakeLen()) : O.L, k = O.key === 'brake' ? (brakeTh > 0 ? kap : 0) : kap;
+  const pts = arcPts(k, Ls); for (let i = 0; i < NS; i++) W.setRod(segs[i], pts[i], pts[i + 1]);
+  tip.position.copy(pts[NS]); tip.rotation.z = k * Ls;
+  const g = target != null && O.key !== 'brake' ? arcPts(target * Math.PI / 180 / O.L, O.L) : null;
+  ghost.forEach((m, i) => { m.visible = !!g && !loaded; if (g) W.setRod(m, g[i], g[i + 1]); });
+  const heat = Math.min(1, eb[NF - 1] / O.ef); segs.forEach(m => m.material.emissive?.setRGB(heat * .35, heat * .08, 0));
+}
+
+// ---------- crash box ----------
+let car = null, tubes = [], cs = null;
+const CB = () => { const t = P.tc / 1000, C = .06, s0 = 300e6; return { t, C, s0, Pm: 9.56 * s0 * Math.pow(t, 5 / 3) * Math.pow(C, 1 / 3), H: .99 * Math.pow(t, 1 / 3) * Math.pow(C, 2 / 3), L: .3, eff: .73 }; };
+function buildCrash() {
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(.3, 1.2, 2.4), M_(0x4a4a50)); wall.position.set(-.15, .6, 0); wall.receiveShadow = true; gr.add(wall);
+  car = new THREE.Group(); gr.add(car);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(2.2, .7, 1.7), M_(0x3a6a9a, { metalness: .5, roughness: .4 })); body.position.set(1.1, .55, 0); body.castShadow = true; car.add(body);
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(1.2, .5, 1.5), M_(0x22303c, { metalness: .6 })); cab.position.set(1.6, 1.1, 0); car.add(cab);
+  [[.4, .8], [.4, -.8], [1.9, .8], [1.9, -.8]].forEach(([x, z]) => { const w = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, .2, 20), M_(0x111114)); w.rotation.x = Math.PI / 2; w.position.set(x, .3, z); car.add(w); });
+  car.traverse(m => m.userData.car = true);
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(.06, .12, 1.5), M_(0x9aa0a8, { metalness: .7 })); gr.add(beam); cs = { beam };
+  const c = CB(), nF = Math.ceil(c.L / (2 * c.H)); tubes = [];
+  [-.5, .5].forEach(z => { const folds = []; for (let i = 0; i < nF; i++) { const f = new THREE.Mesh(new THREE.BoxGeometry(1, c.C, c.C), M_(0xc0c4cc, { metalness: .7, roughness: .35 })); f.castShadow = true; f.position.z = z; gr.add(f); folds.push(f); } tubes.push(folds); });
+  cs = { ...cs, x: 2.5, v: 0, d: 0, E: 0, on: false, done: false, euler: Math.random() < 1 / 15, peakF: 0, nF, v0: 0 };
+  camAt([.8, .5, 0], [2.2, 2.2, 4.2]);
+}
+function launch() { if (O.key !== 'crash') return; if (cs.done || cs.on) buildCrashState(); cs.v0 = cs.v = vkmh / 3.6; cs.x = .9; cs.on = true; W.toast(`${P.m} kg at ${vkmh} km/h · ${(.5 * P.m * cs.v ** 2 / 1000).toFixed(1)} kJ`); }
+function buildCrashState() { const e = Math.random() < 1 / 15; Object.assign(cs, { x: 2.5, v: 0, d: 0, E: 0, on: false, done: false, euler: e, peakF: 0, bottom: 0, eTold: false }); }
+let vkmh = 15;
+function crashForce(d) { const c = CB(); const f = 2 * c.H * c.eff; let Pf = c.Pm * (1 + .3 * Math.sin(2 * Math.PI * d / f)) + c.Pm * .9 * Math.exp(-d / .008); if (cs.euler && d > .03) Pf *= .4; return 2 * Pf; }
+function stepCrash(dt) {
+  const c = CB(), stroke = c.eff * c.L;
+  if (cs.on) {
+    const n = 200, h = dt / n;
+    for (let i = 0; i < n && cs.on; i++) {
+      const gap = cs.x - (c.L + .06) + cs.d; // tube end to barrier beam
+      if (gap > 0) cs.x -= cs.v * h;
+      else { const F = crashForce(cs.d); cs.peakF = Math.max(cs.peakF, F); const dv = F / P.m * h; const dd = cs.v * h; cs.E += F * dd; cs.d += dd; cs.x -= dd; cs.v = Math.max(0, cs.v - dv);
+        if (Math.floor(cs.d / (2 * c.H * c.eff)) !== Math.floor((cs.d - dd) / (2 * c.H * c.eff))) blip(140 + rnd(0, 60), .08, .07, 'square');
+        if (cs.d >= stroke) { cs.on = false; cs.done = true; cs.bottom = .5 * P.m * cs.v ** 2; cs.v = 0; blip(80, .5, .12, 'sawtooth'); W.toast(`bottomed out · ${(cs.bottom / 1000).toFixed(1)} kJ left for the rails`); }
+        else if (cs.v <= 0) { cs.on = false; cs.done = true; cs.bottom = 0; const folds = cs.d / (2 * c.H * c.eff); W.toast(`stopped in ${(cs.d * 1000).toFixed(0)} mm · ${folds.toFixed(1)} folds`); if (folds >= 2 && !cs.euler) found('folds'); win(Math.round(10 + 30 * (1 - cs.d / stroke)), `stopped with ${((1 - cs.d / stroke) * 100).toFixed(0)} % stroke to spare`); }
+        if (cs.euler && cs.d > .03 && !cs.eTold) { cs.eTold = true; W.toast('it kinked sideways instead of folding'); found('euler'); } }
+    }
+  }
+  car.position.x = cs.x; const f = 2 * c.H, seg = cs.d === 0 ? c.L / cs.nF : null;
+  const hs = tubes[0].map((m, i) => { const crush = Math.min(f * c.eff, Math.max(0, cs.d - i * f * c.eff)); return { h: Math.max(.002, c.L / cs.nF - crush * (c.L / cs.nF) / f), fr: crush / (f * c.eff) }; });
+  const sumH = hs.reduce((a, q) => a + q.h, 0), kS = (c.L - cs.d) / sumH; hs.forEach(q => q.h *= kS); const start = cs.x - (c.L - cs.d); cs.beam.position.set(start - .03, .55, 0);
+  tubes.forEach((folds, ti) => { let pos = start; folds.forEach((m, i) => { const { h, fr } = hs[i];
+    m.scale.set(h, 1 + .35 * fr, 1 + .35 * fr); m.position.set(pos + h / 2, .55, (ti ? .5 : -.5) + (cs.euler && cs.d > .03 ? Math.sin((i + .5) / folds.length * Math.PI) * Math.min(.15, cs.d) * (ti ? 1 : -1) : 0)); pos += h; }); });
+}
+
+// ---------- slider ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() {
+  ticksEl.innerHTML = ''; const mk = (v, hot) => { const i = document.createElement('i'); if (hot) i.className = 'hot'; i.style.left = (v - +sl.min) / (+sl.max - +sl.min) * 100 + '%'; ticksEl.appendChild(i); };
+  if (O.key === 'crash') { sl.min = 5; sl.max = 40; sl.step = 1; sl.value = vkmh; [10, 15, 20, 30].forEach(v => mk(v)); return; }
+  if (O.key === 'brake') { sl.min = 0; sl.max = 120; sl.step = .1; sl.value = brakeTh * 180 / Math.PI; [30, 45, 60, 90].forEach(v => mk(v)); mk(90, true); return; }
+  sl.min = -120; sl.max = 120; sl.step = 1; sl.value = angleOf(kap) * 180 / Math.PI; [-90, -45, 0, 45, 90].forEach(v => mk(v)); const y = sec().ky * O.L * 180 / Math.PI; if (y < 120) { mk(y, true); mk(-y, true); }
+}
+function bendTo(deg) {
+  if (cracked) return; loaded = true;
+  if (O.key === 'brake') { brakeTh = Math.max(brakeTh, deg * Math.PI / 180); if (Math.abs(kap - 1 / Rn()) > 1e-9) loadTo(1 / Rn()); return; }
+  const k = deg * Math.PI / 180 / O.L, s = Math.sign(k - kap); loadTo(k);
+  if (s && s !== lastSign) { if (lastSign) loops += .5; lastSign = s; }
+  const { My } = sec(); maxM = Math.max(maxM, Math.abs(Mnow) / My);
+  if (Math.abs(Mnow) / My > 1.45) found('shape');
+  if (revFlag > 0 && P.beta < .5) found('bauschinger');
+  if (P.beta > .8 && loops >= 2) found('iso');
+  const crit = O.ef * (scoreLine ? .15 : 1);
+  if (eb[NF - 1] >= crit || eb[0] >= crit) { cracked = true; blip(1900, .1, .08, 'square'); W.toast(scoreLine ? 'it tore along a scored line' : 'a crack opened on the outside of the bend'); found(scoreLine ? 'score' : 'crack'); }
+}
+function release() {
+  if (!loaded || O.key === 'crash') return; loaded = false; const before = O.key === 'brake' ? brakeTh : angleOf(kap);
+  const kf = springback(); const th = O.key === 'brake' ? brakeTh * kf / (1 / Rn()) : angleOf(kf); thSet = th;
+  blip(500 + 200 * Math.random(), .08, .04, 'triangle');
+  const dg = th * 180 / Math.PI, sb = (before - th) * 180 / Math.PI;
+  if (Math.abs(before) > sec().ky * (O.L || 1) * .6 && Math.abs(dg) < .5 && O.key !== 'brake') found('elastic');
+  if (target != null && !scored) {
+    const err = Math.abs(dg - target), tol = O.key === 'brake' ? .5 : 2;
+    if (err < tol * 3) { scored = true; win(Math.round(10 + 30 * Math.max(0, 1 - err / (tol * 3))) + (err < tol ? 10 : 0), `set ${dg.toFixed(1)}° for ${target}° · springback ${sb.toFixed(1)}°`); if (sb > 1 && before * 180 / Math.PI > target + 1) found('overbend'); }
+    else W.toast(`set ${dg.toFixed(1)}° · springback ${sb.toFixed(1)}° · target ${target}°`);
+  } else W.toast(`springback ${sb.toFixed(1)}° · set ${dg.toFixed(1)}°`);
+  if (O.key !== 'brake') sl.value = dg; else sl.value = brakeTh * 180 / Math.PI;
+}
+sl.oninput = () => { if (O.key === 'crash') { vkmh = +sl.value; return; } let v = +sl.value; const s = Math.round(v / 15) * 15; if (Math.abs(v - s) < 1.2) { v = s; } bendTo(v); };
+sl.onchange = () => { if (O.key !== 'crash') release(); };
+
+let target = null;
+function newTarget() { if (O.key === 'crash') return; target = O.key === 'brake' ? 90 : Math.round(rnd(20, 80)) * (Math.random() < .5 ? -1 : 1); if (O.key === 'can') target = Math.round(rnd(20, 60)); }
+function setObj(i) { oi = i; O = OBJ[i]; brakeTh = 0; fresh(); build(); newTarget(); setTicks(); W.toast(O.name); }
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => [tip, car].filter(Boolean), {
+  start: (h, e) => { drg = { u: h.object.userData, sx: e.clientX, sy: e.clientY, moved: 0 }; },
+  move: (p, h, e) => { if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (!drg.u.tip || drg.moved < 4) return;
+    let d = 2 * Math.atan2(-(p.x), p.y - Y0) * 180 / Math.PI; if (O.key === 'brake') d = Math.max(0, Math.min(120, d)); else d = Math.max(-150, Math.min(150, d));
+    const s = Math.round(d / 15) * 15; if (Math.abs(d - s) < 1.5) { if (drg.snap !== s) { drg.snap = s; blip(800, .03, .03); } d = s; } else drg.snap = null; bendTo(d); sl.value = d; },
+  end: () => { const d = drg; drg = null; if (!d) return; if (d.u.car && d.moved < 5) launch(); else if (d.u.tip) { if (d.moved < 5 && cracked) setObj(oi); else release(); } },
+});
+
+// ---------- keyboard ----------
+OBJ.forEach((o, i) => W.key(String(i + 1), o.name, () => setObj(i)));
+let bendDir = 0;
+W.key(['a', 'ArrowLeft'], 'bend (hold)', on => { bendDir = on ? 1 : 0; if (!on) release(); }, true);
+W.key(['d', 'ArrowRight'], 'bend the other way (hold)', on => { bendDir = on ? -1 : 0; if (!on) release(); }, true);
+W.key('Space', 'let go (springback) · crash: launch the car', () => { if (O.key === 'crash') launch(); else release(); });
+W.key('Enter', 'a fresh piece and a new target', () => setObj(oi));
+W.key('i', 'kinematic ↔ isotropic hardening', () => { W.setParam('beta', P.beta > .5 ? 0 : 1); fresh(); W.toast(P.beta > .5 ? 'isotropic: the yield surface grows' : 'kinematic: the yield surface moves'); });
+W.key('p', 'preset: press brake, 90° in 1 mm DC04, R 5 mm', () => { W.setParam('R', 5); setObj(3); W.toast('aim for 90° after springback · overbend a little'); });
+W.key('c', 'preset: crash box, 1300 kg at 15 km/h', () => { W.setParam('m', 1300); W.setParam('tc', 1.8); vkmh = 15; setObj(4); launch(); });
+
+// ---------- idle ----------
+const idleA = new Drift(-80, 80, 2, 5); let idleNext = 0;
+
+// ---------- loop ----------
+setObj(1);
+W.run(dt => {
+  W.t += dt;
+  if (W.idle && O.key !== 'crash') { const v = idleA.update(dt); if (Math.random() < dt * .4) release(); else if (!cracked) bendTo(O.key === 'brake' ? Math.abs(v) : v); if (cracked && W.t > idleNext) { idleNext = W.t + 3; setObj(Math.floor(Math.random() * 3)); } }
+  if (bendDir && O.key !== 'crash') { const cur = O.key === 'brake' ? brakeTh * 180 / Math.PI : angleOf(kap) * 180 / Math.PI; bendTo(cur + bendDir * 40 * dt * (O.key === 'brake' ? 1 : 1)); sl.value = cur; }
+  if (O.key === 'crash') {
+    stepCrash(dt); const c = CB(), KE = .5 * P.m * (vkmh / 3.6) ** 2, cap = 2 * c.Pm * c.eff * c.L, util = KE / cap;
+    goal(`stop the car inside the crash boxes · tap the car or space to launch · slider sets speed`);
+    tl.textContent = `${vkmh} km/h · KE ${(KE / 1000).toFixed(1)} kJ · crush ${(cs.d * 1000).toFixed(0)} mm · absorbed ${(cs.E / 1000).toFixed(2)} kJ`;
+    W.record({ t: W.t, k: cs.d * 1000, M: crashForce(cs.d) / 1000, e: cs.d * 1000, s: cs.v * 3.6 });
+    if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) {
+      const lost = .5 * P.m * (cs.v0 ** 2 - cs.v ** 2) - (cs.bottom || 0);
+      W.check(`square crash box C = 60 mm, t = ${P.tc} mm, σ_0 = 300 MPa, L = 300 mm (×2)\nWierzbicki–Abramowicz P_m = 9.56 σ_0 t^5/3 C^1/3 = ${(c.Pm / 1000).toFixed(2)} kN each\nfold half-length H = 0.99 t^1/3 C^2/3 = ${(c.H * 1000).toFixed(1)} mm · ${cs.nF} folds\ncapacity 2 P_m × 0.73 L = ${(cap / 1000).toFixed(2)} kJ\ncar ${P.m} kg at ${vkmh} km/h: KE = ½mv² = ${(KE / 1000).toFixed(2)} kJ\n  predicted crush KE/(2P_m) = ${(KE / (2 * c.Pm) * 1000).toFixed(0)} mm\nsimulated: crush ${(cs.d * 1000).toFixed(0)} mm, ∫F dδ = ${(cs.E / 1000).toFixed(3)} kJ vs ½m(v₀² − v²)${cs.bottom ? ' − rail share' : ''} = ${(lost / 1000).toFixed(3)} kJ${cs.v0 ? (Math.abs(cs.E - lost) < .01 * lost + 1 ? ' ✓' : '') : ''}\npeak force ${(cs.peakF / 1000).toFixed(0)} kN → peak decel ${(cs.peakF / P.m / 9.81).toFixed(1)} g${cs.euler ? '\nglobal buckling this run: about 40 % of P_m' : ''}\ninspector: utilisation KE / capacity = ${(util * 100).toFixed(0)} % · design ${util <= 1 ? 'pass' : 'FAIL'}${cs.done ? ` · this run ${cs.bottom ? 'FAIL (bottomed out, ' + (cs.bottom / 1000).toFixed(1) + ' kJ to the rails)' : 'pass'}` : ''}`);
+    }
+    return;
+  }
+  drawStrip();
+  const { EI, My, ky } = sec(), th = O.key === 'brake' ? brakeTh : angleOf(kap), sOut = section(kap, false).sOut, eOut = kap * O.t / 2;
+  goal(O.key === 'brake' ? `press brake: 90° ± 0.5° after springback · drag the flange, release` : `give it a permanent set of ${target}° · drag the tip and let go`);
+  tl.textContent = `${loaded ? 'held' : 'free'} ${(th * 180 / Math.PI).toFixed(1)}° · M/M_y ${(Mnow / My).toFixed(2)} · outer ε ${(eOut * 100).toFixed(2)} %${cracked ? ' · cracked (enter)' : ''}`;
+  W.record({ t: W.t, k: kap / ky, M: Mnow / My, e: eOut * 100, s: sOut / 1e6 });
+  if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) {
+    // EPP closed form for the current monotonic curvature, and the springback it predicts
+    const kk = O.key === 'brake' ? 1 / Rn() : Math.abs(kap), r = ky / Math.max(kk, 1e-12), Mepp = kk <= ky ? EI * kk : 1.5 * My * (1 - r * r / 3), kfE = kk - Mepp / EI;
+    let extra = '';
+    if (O.key === 'brake') { const x = Rn() * O.sy / (O.E * O.t), ratio = 4 * x ** 3 - 3 * x + 1, need = 90 / ratio, setNow = brakeTh * ratio * 180 / Math.PI, ok = Math.abs((loaded ? setNow : thSet * 180 / Math.PI) - 90) <= .5;
+      extra = `\nGardiner R/R_f = 4x³ − 3x + 1, x = Rσ_y/(Et) = ${x.toFixed(5)} → ${ratio.toFixed(5)}\n  punch to ${need.toFixed(2)}° for 90.00° after springback\ninspector: angle ${(loaded ? setNow : thSet * 180 / Math.PI).toFixed(2)}° (spec 90 ± 0.5) · ${ok ? 'pass' : 'FAIL'}`; }
+    else extra = `\ninspector: outer cumulative plastic strain ${(eb[NF - 1] * 100).toFixed(1)} % of ε_f ${(O.ef * 100).toFixed(0)} % → utilisation ${(Math.max(eb[0], eb[NF - 1]) / O.ef * 100).toFixed(0)} % · ${cracked ? 'FAIL' : 'pass'}`;
+    W.check(`${O.name}: E = ${(O.E / 1e9).toFixed(0)} GPa, σ_y = ${O.sy / 1e6} MPa, t = ${O.t * 1000} mm, b = ${O.b * 1000} mm\nM_y = σ_y b t²/6 = ${My.toExponential(3)} N·m, κ_y = 2σ_y/(Et) = ${ky.toFixed(2)} 1/m\nH/E = ${P.h}, β = ${P.beta} (${P.beta < .5 ? 'mostly kinematic' : 'mostly isotropic'})\nfibre model M = ${(Mnow / My).toFixed(4)} M_y at κ = ${(kap / ky).toFixed(2)} κ_y\nEPP closed form (monotonic κ${O.key === 'brake' ? ' = 1/R' : ''}): M = ${(Mepp / My).toFixed(4)} M_y${P.h === 0 && loops === 0 ? `  ratio ${(Math.abs(Mnow) / Mepp).toFixed(4)} ${Math.abs(Math.abs(Mnow) / Mepp - 1) < .01 ? '✓' : ''}` : '  (set H/E = 0 to compare)'}\n  springback 1/R_f = 1/R − M/EI → κ_f = ${(kfE / ky).toFixed(3)} κ_y\nwork into the bend ∫M dκ · ℓ = ${(Math.abs(wPl) * (O.key === 'brake' ? brakeLen() : O.L)).toFixed(3)} J · half-loops ${loops}${extra}`);
+  }
+});
+</script></body></html>

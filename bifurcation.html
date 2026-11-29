@@ -200,6 +200,17 @@ function click(f, v) {
 }
 W.addBtn('drop', 'drop another ball', () => addPair(rnd(-2.2, 2.2)));
 
+// ---------- keyboard ----------
+W.key('Space', 'drop another ball', () => addPair(rnd(-2.2, 2.2)));
+W.key('t', 'toss every ball (with its twin)', () => { const k = rnd(1.5, 4); balls.forEach(b => toss(b, k)); W.toast('tossed'); });
+const kJump = (gam, name) => { if (!gam) { W.toast(`${name} not measured yet`); return; } glide = Math.min(GMAX, gam + .002); W.toast(`→ ${name} = ${gam.toFixed(3)}`); };
+W.key('1', 'jump to Γ = 1 (ball lifts off)', () => kJump(1.002, 'Γ'));
+W.key('2', 'jump to Γ₁ (one bounce per cycle)', () => kJump(G1(), 'Γ₁'));
+W.key('3', 'jump to Γ₂ (first doubling)', () => kJump(G2a(), 'Γ₂'));
+W.key('4', 'jump to Γ₄ (second doubling, once scanned)', () => kJump(SC.th[1], 'Γ₄'));
+W.key('5', 'jump to Γ₈ (third doubling, once scanned)', () => kJump(SC.th[2], 'Γ₈'));
+W.key('m', 'sound on / off', () => sb.click());
+
 // ---------- pointer: tap table = drop, tap ball = toss, tap diagram = jump ----------
 let pd = null;
 W.renderer.domElement.addEventListener('pointerdown', e => { pd = [e.clientX, e.clientY]; });

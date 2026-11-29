@@ -1,0 +1,260 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".01" value=".15"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, D2R = Math.PI / 180;
+const W = world({
+  title: 'Self-locking', line: '1–4 jack, wedge, ladder, drawer · slider sets friction μ · hold space (or the handle, the door, the climber) to act · arrows change the angle',
+  eq: '$$\\text{thread / incline: locks}\\iff\\tan\\alpha\\le\\mu=\\tan\\varphi,\\qquad T_{up}=W r_m\\tan(\\alpha+\\varphi),\\; T_{down}=W r_m\\tan(\\varphi-\\alpha)$$$$\\eta=\\frac{\\tan\\alpha}{\\tan(\\alpha+\\varphi)}<\\tfrac12\\ \\text{when self-locking}$$$$\\text{wedge, friction on both faces: holds}\\iff\\alpha\\le2\\varphi$$$$\\text{ladder (smooth wall): }\\tan\\theta_{min}=\\frac{\\tfrac12m_\\ell+m_p\\,s/L}{\\mu\\,(m_\\ell+m_p)}\\;\\to\\;\\frac1{2\\mu}\\ \\text{(empty)}$$$$\\text{drawer pulled off-centre by }e:\\;\\text{jams}\\iff 2\\mu e\\ge \\ell$$',
+  notes: '<b>in the world</b> · car screw jacks and scissor jacks, worm gears in winches and lifts, door wedges and timber wedges, the ladder 75° rule (1 out for every 4 up), sticking drawers, clamps, Morse tapers. Preset P: the jack gets a Tr 16×4 trapezoidal thread (d_m = 14 mm, lead 4 mm, α = 5.2°) under a 1200 kg car lifted at one side (≈ 5.9 kN), greased steel μ = 0.15; the ladder gets 4 m at 75.5° (1:4) with an 80 kg climber.<br>Quasi-static Coulomb friction with μ_s = μ_k; a square thread is assumed (a trapezoidal thread acts like μ/cos 15°). The jack back-drives when tan α > μ and no torque is applied. The wedge is squeezed between door and floor; it is ejected when α > 2 atan μ. The ladder is a uniform 12 kg rod on a floor with friction μ against a wall with friction μ_w (toggle W); it slides when the floor friction needed exceeds μN, and tips backwards if the climber is high on a ladder steeper than 82°. The drawer runs in a slot with clearance; pulled at offset e it cocks and touches at two diagonal corners ℓ apart (the engaged length), so the needed pull exceeds any pull once 2μe ≥ ℓ.',
+  params: { W: { v: 5900, min: 1000, max: 12000, step: 100, label: 'car load on jack', unit: 'N' }, mp: { v: 80, min: 20, max: 140, step: 1, label: 'climber', unit: 'kg' }, mw: { v: .3, min: 0, max: .8, step: .05, label: 'wall μ_w (when on)', unit: '' } },
+  plots: [{ label: 'needed friction vs available μ', keys: ['need', 'mu'] }, { label: 'motion (jack height cm / wedge mm / ladder θ° / drawer cm)', keys: ['x'] }],
+  cam: [2.2, 1.4, 3.2], target: [0, .5, 0], integrator: null,
+  reset: () => setMode(mode),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'selflock', DISC = { backdrive: 'the car lowers itself', half: 'a self-locking thread is under 50 % efficient', pop: 'a wedge shoots out', slip: 'the ladder foot slides', rule: 'to the top at the 75° rule', back: 'too steep: it tips backwards', jam: 'a drawer jams halfway', middle: 'pull from the middle, it never jams', wall: 'wall friction saves the ladder' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '', lastKey = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg, key) { if (key && key === lastKey) return; lastKey = key || ''; score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- helpers ----------
+W.floor.material.color.set(0x23211e); W.grid.visible = false;
+const canvasTex = draw => { const c = document.createElement('canvas'); c.width = c.height = 256; draw(c.getContext('2d')); const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; };
+const woodTex = canvasTex(x => { x.fillStyle = '#9a6a42'; x.fillRect(0, 0, 256, 256); for (let i = 0; i < 40; i++) { x.strokeStyle = `rgba(50,25,10,${rnd(.1, .3)})`; x.lineWidth = rnd(1, 3); x.beginPath(); const y = rnd(0, 256); x.moveTo(0, y); x.bezierCurveTo(90, y + rnd(-8, 8), 170, y + rnd(-8, 8), 256, y); x.stroke(); } });
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .7, ...o });
+const box = (p, w, h, d, m, x, y, z = 0) => { const q = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); q.position.set(x, y, z); q.castShadow = q.receiveShadow = true; p.add(q); return q; };
+const cyl = (p, r1, r2, h, m, x, y, z = 0, seg = 16) => { const q = new THREE.Mesh(new THREE.CylinderGeometry(r1, r2, h, seg), m); q.position.set(x, y, z); q.castShadow = true; p.add(q); return q; };
+function person(s = 1) { const gp = new THREE.Group(), skin = M_(0xe8c4a0), cloth = M_(0x3a5a8a), legs = M_(0x2a2a40); cyl(gp, .15 * s, .17 * s, .6 * s, cloth, 0, 1.15 * s); const h = new THREE.Mesh(new THREE.SphereGeometry(.12 * s, 16, 12), skin); h.position.y = 1.58 * s; gp.add(h); for (const z of [-1, 1]) { cyl(gp, .06 * s, .06 * s, .85 * s, legs, 0, .43 * s, z * .08 * s); cyl(gp, .045 * s, .045 * s, .6 * s, skin, .08 * s, 1.2 * s, z * .2 * s).rotation.z = .5; } return gp; }
+
+// ---------- modes ----------
+const MODES = ['screw jack', 'door wedge', 'ladder', 'drawer'];
+const MU = [.15, .45, .4, .4];
+const CAMS = [[[2.4, 1.5, 3.6], [.2, .5, 0]], [[1.3, .9, 1.6], [0, .3, 0]], [[3.5, 2.6, 6.5], [.5, 1.8, 0]], [[.9, 1.4, 1.6], [0, .7, 0]]];
+let mode = 0, gr = null, M = {}, act = false;
+const LEADS = [2, 4, 8, 12, 16], DM = .014;
+const J = { li: 1, y: 0, v: 0, crank: 0, rel: 0, held: true, obs: '' };
+const WD = { a: 14, x: 0, v: 0, push: 0, held: 0, out: false, obs: '' };
+const LD = { L: 4, ml: 12, th: 70 * D2R, s: 0, wall: false, slip: false, om: 0, best: 0, fallen: false, obs: '' };
+const DR = { e: .25, x: 0, depth: .45, jam: false, obs: '', ex: [0, .12, .25, .3] };
+const mu = () => MU[mode];
+const tanA = () => LEADS[J.li] / 1000 / (Math.PI * DM);
+
+function build() {
+  if (gr) W.scene.remove(gr); gr = new THREE.Group(); W.scene.add(gr); M = {};
+  if (mode === 0) {
+    const steel = W.mat(0x9aa0aa, { metalness: .8, roughness: .3 }), red = W.mat(0xc03020, { metalness: .4 });
+    box(gr, .3, .04, .2, red, 0, .02); M.screw = cyl(gr, .012, .012, .5, steel, 0, .27); M.nut = cyl(gr, .04, .04, .06, red, 0, .1);
+    const tex = canvasTex(x => { x.fillStyle = '#888'; x.fillRect(0, 0, 256, 256); x.strokeStyle = '#444'; x.lineWidth = 6; for (let i = -256; i < 512; i += 24) { x.beginPath(); x.moveTo(0, i); x.lineTo(256, i + 30); x.stroke(); } });
+    M.screw.material = W.mat(0xffffff, { map: tex, metalness: .8 }); M.head = cyl(gr, .05, .05, .03, steel, 0, .2);
+    M.crankG = new THREE.Group(); gr.add(M.crankG); const arm = box(M.crankG, .32, .015, .015, steel, .16, 0); M.knob = cyl(M.crankG, .02, .02, .08, M_(0x222222), .32, .04);
+    M.crankG.traverse(q => q.userData.crank = true);
+    M.car = new THREE.Group(); M.car.position.set(1.3, 0, 0); gr.add(M.car); const paint = W.mat(0x2a5a8a, { metalness: .6, roughness: .3 });
+    M.body = new THREE.Group(); M.car.add(M.body);
+    box(M.body, 1.8, .45, 3.6, paint, 0, .55, 0); box(M.body, 1.5, .4, 1.8, W.mat(0x9ac0e0, { metalness: .2, roughness: .1, transparent: true, opacity: .7 }), 0, .98, -.2);
+    for (const [x, z] of [[-.85, -1.2], [-.85, 1.2], [.85, -1.2], [.85, 1.2]]) { const wh = cyl(M.body, .32, .32, .2, M_(0x18181a), x, .32, z, 20); wh.rotation.z = Math.PI / 2; wh.userData.x = x; }
+    M.body.rotation.y = Math.PI / 2; M.car.position.set(0, 0, -1.0);
+  } else if (mode === 1) {
+    box(gr, 3, .02, 2, M_(0xd8d0c0), 0, .01);
+    M.doorP = new THREE.Group(); M.doorP.position.set(-.45, 0, -.3); gr.add(M.doorP); M.door = box(M.doorP, .9, 2, .04, M_(0xffffff, { map: woodTex }), .45, 1.03); M.door.userData.door = true;
+    cyl(M.doorP, .025, .025, .02, W.mat(0xd0b060, { metalness: .9 }), .82, 1, .04).rotation.x = Math.PI / 2;
+    box(gr, .1, 2.1, .1, M_(0xe8e4dc), -.5, 1.05, -.3);
+    M.wedge = new THREE.Mesh(wedgeGeo(), M_(0xd8a040, { roughness: .9 })); M.wedge.castShadow = true; M.wedge.userData.wedge = true; gr.add(M.wedge);
+  } else if (mode === 2) {
+    box(gr, .3, 5, 3, M_(0xb8b0a8), -.15, 2.5); box(gr, 6, .02, 3, M_(0x6a6a66), 2.8, .01);
+    M.lad = new THREE.Group(); gr.add(M.lad); const al = W.mat(0xb8bcc4, { metalness: .8, roughness: .3 });
+    for (const z of [-.22, .22]) box(M.lad, LD.L, .05, .03, al, LD.L / 2, 0, z); for (let i = 1; i < 14; i++) cyl(M.lad, .015, .015, .44, al, i * LD.L / 14, 0, 0, 8).rotation.x = Math.PI / 2;
+    M.lad.children.forEach(q => q.userData.lad = true);
+    M.foot = box(gr, .12, .06, .55, M_(0x222222), 0, .03); M.foot.userData.foot = true;
+    M.climber = person(1); M.climber.traverse(q => q.userData.climber = true); gr.add(M.climber);
+  } else {
+    box(gr, 1.6, .03, 1, M_(0x3a3a36), 0, .015);
+    const wood = M_(0xffffff, { map: woodTex }); M.cab = new THREE.Group(); gr.add(M.cab);
+    box(M.cab, .8, .02, .5, wood, 0, .9, -.25); box(M.cab, .8, .02, .5, wood, 0, .7, -.25); for (const x of [-.4, .4]) box(M.cab, .02, .9, .5, wood, x, .45, -.25); box(M.cab, .8, .9, .02, wood, 0, .45, -.5); box(M.cab, .8, .02, .5, wood, 0, .02, -.25);
+    M.drawer = new THREE.Group(); gr.add(M.drawer); const dw = M_(0xc89060, { map: woodTex });
+    box(M.drawer, .76, .16, .02, dw, 0, .78, 0); box(M.drawer, .74, .01, .45, dw, 0, .705, -.225); for (const x of [-.37, .37]) box(M.drawer, .01, .12, .45, dw, x, .76, -.225); box(M.drawer, .74, .12, .01, dw, 0, .76, -.45);
+    M.handle = cyl(M.drawer, .015, .015, .06, W.mat(0xd0b060, { metalness: .9 }), 0, .78, .04); M.handle.rotation.x = Math.PI / 2; M.handle.userData.handle = true;
+    M.spots = DR.ex.flatMap(e => e ? [-e, e] : [0]).map(e => { const s = cyl(M.drawer, .012, .012, .004, M_(0x555555), e, .78, .012, 10); s.rotation.x = Math.PI / 2; s.userData.spot = e; return s; });
+    M.hand = new THREE.Mesh(new THREE.SphereGeometry(.035, 12, 8), M_(0xe8c4a0)); gr.add(M.hand);
+  }
+}
+function wedgeGeo() { const a = WD.a * D2R, l = .16, h = l * Math.tan(a), s = new THREE.Shape(); s.moveTo(0, 0); s.lineTo(l, 0); s.lineTo(0, h); s.lineTo(0, 0); const geo = new THREE.ExtrudeGeometry(s, { depth: .05, bevelEnabled: false }); geo.translate(-l, 0, -.025); geo.rotateY(Math.PI); return geo; }
+function setMode(m) {
+  mode = m; act = false;
+  if (m === 0) Object.assign(J, { y: 0, v: 0, held: true, rel: 0, obs: '' });
+  if (m === 1) Object.assign(WD, { x: 0, v: 0, push: 0, held: 0, out: false, obs: '' });
+  if (m === 2) Object.assign(LD, { s: 0, slip: false, om: 0, best: 0, fallen: false, obs: '' });
+  if (m === 3) Object.assign(DR, { x: 0, jam: false, obs: '' });
+  build(); const [c, t] = CAMS[m]; W.camera.position.set(...c); W.controls.target.set(...t); W.controls.update(); sl.value = mu(); setTicks(); W.toast(MODES[m]);
+}
+
+// ---------- slider: μ ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+const hot = document.createElement('i'); hot.className = 'hot';
+function setTicks() { ticksEl.innerHTML = ''; for (let v = .1; v < 1; v += .1) { const i = document.createElement('i'); i.style.left = v * 100 + '%'; ticksEl.appendChild(i); } ticksEl.appendChild(hot); }
+sl.oninput = () => { MU[mode] = +sl.value; };
+sl.onchange = () => { const r = Math.round(+sl.value * 20) / 20; if (Math.abs(r - +sl.value) < .012) { sl.value = r; MU[mode] = r; } };
+
+// ---------- the four physics ----------
+function ladderNeed() { // floor friction coefficient needed, and backwards tipping
+  const L = LD.L, th = LD.th, mw = LD.wall ? P.mw : 0, Wt = (LD.ml + P.mp) * g, Mg = (LD.ml * L / 2 + P.mp * LD.s) * g;
+  const Nw = Mg * Math.cos(th) / (L * (Math.sin(th) + mw * Math.cos(th))), Nf = Wt - mw * Nw;
+  return { need: Nw / Math.max(1e-6, Nf), Nw, Nf, back: th > 82 * D2R && LD.s > .75 * L };
+}
+function step(dt) {
+  const m = mu();
+  if (mode === 0) {
+    const a = Math.atan(tanA()), phi = Math.atan(m), rm = DM / 2, Wl = P.W;
+    J.Tup = Wl * rm * Math.tan(a + phi); J.Tdn = Wl * rm * Math.tan(phi - a); J.eta = Math.tan(a) / Math.tan(a + phi);
+    if (act && J.y < .3) { J.scored = false; J.held = true; J.v = 0; J.crank += dt * 2 * Math.PI * 1.5; J.y = Math.min(.3, J.y + dt * 3 * LEADS[J.li] / 1000 * 6); J.rel = 0; }
+    else if (J.y > 0) {
+      J.rel += dt;
+      if (Math.tan(a) > m) { const acc = g * (Math.sin(a) - m * Math.cos(a)) / (Math.cos(a) + m * Math.sin(a)) * .15; J.v += acc * dt; J.y = Math.max(0, J.y - J.v * dt); J.crank -= J.v * dt / (LEADS[J.li] / 1000) * 2 * Math.PI / 6; if (J.v > .002 && J.obs !== 'backdrives') { J.obs = 'backdrives'; blip(180, .4, .05, 'sawtooth'); found('backdrive'); } if (J.y === 0) { J.v = 0; blip(90, .2, .08, 'square'); } }
+      else { J.v = 0; if (J.rel > .3) J.obs = 'holds'; if (J.rel > 1.5 && J.y >= .2 && !J.scored) { J.scored = true; if (J.eta < .5) found('half'); win(Math.max(1, Math.round(80 * J.eta)), `held at ${(J.y * 100).toFixed(0)} cm · efficiency ${(J.eta * 100).toFixed(0)} %`, `j${J.li}${m}`); } }
+    }
+    return { need: tanA(), x: J.y * 100 };
+  }
+  if (mode === 1) {
+    const a = WD.a * D2R, lock = a <= 2 * Math.atan(m);
+    if (act) WD.push = Math.min(150, WD.push + 200 * dt); else WD.push = Math.max(25, WD.push - 300 * dt);
+    if (!WD.out) {
+      if (!lock && WD.push > 0) { WD.v += (WD.push / .2) * Math.tan(a - 2 * Math.atan(m)) * dt * .2; WD.x += WD.v * dt; if (WD.x > .02 && WD.obs !== 'ejected') { WD.obs = 'ejected'; blip(500, .1, .06, 'square'); found('pop'); } if (WD.x > .6) WD.out = true; }
+      else { WD.v = 0; WD.held += act ? dt : 0; WD.obs = 'holds'; if (WD.held > 1.5 && !WD.scored && (WD.scored = true)) win(Math.max(1, Math.round(WD.a * WD.a / (2 * Math.atan(m) / D2R))), `held the door with a ${WD.a}° wedge (limit ${(2 * Math.atan(m) / D2R).toFixed(0)}°)`, `w${WD.a}${m}`); }
+    }
+    return { need: Math.tan(a / 2), x: WD.x * 1000 };
+  }
+  if (mode === 2) {
+    if (!LD.slip && !LD.fallen) {
+      if (act) LD.s = Math.min(LD.L * .9, LD.s + dt * .35);
+      const R = ladderNeed(); LD.best = Math.max(LD.best, LD.s * Math.sin(LD.th));
+      if (R.back) { LD.slip = 'back'; LD.obs = 'tips backwards'; found('back'); blip(140, .5, .06, 'sawtooth'); }
+      else if (R.need > m) { LD.slip = 'slide'; LD.obs = 'slides'; found('slip'); blip(140, .5, .06, 'sawtooth'); const pts = Math.round(LD.best * 10); if (pts) win(pts, `slipped at ${LD.best.toFixed(2)} m`, `l${LD.th.toFixed(3)}${m}${LD.wall}${P.mp}`); }
+      else { LD.obs = 'holds'; if (LD.s >= LD.L * .9 - 1e-6 && !LD.top) { LD.top = true; if (Math.abs(LD.th / D2R - 75.5) < 1.5) found('rule'); if (LD.wall && 1 / (2 * Math.tan(LD.th)) > m) found('wall'); win(Math.round(LD.best * 10) + 10, `top rung, ${LD.best.toFixed(2)} m up`, `l${LD.th.toFixed(3)}${m}${LD.wall}${P.mp}top`); } }
+      if (LD.s < LD.L * .85) LD.top = false;
+    } else if (LD.slip === 'slide') { LD.om += dt * 2.5; LD.th = Math.max(.04, LD.th - LD.om * dt); if (LD.th <= .04) { LD.fallen = true; LD.slip = false; } }
+    else if (LD.slip === 'back') { LD.om += dt * 2; LD.th = Math.min(Math.PI - .2, LD.th + LD.om * dt); if (LD.th >= Math.PI - .2) { LD.fallen = true; LD.slip = false; } }
+    return { need: ladderNeed().need, x: LD.th / D2R };
+  }
+  const l = DR.depth - DR.x, e = DR.e, jam = e > 0 && 2 * m * e >= l;
+  if (act && DR.x < .42) { if (jam) { if (!DR.jam) { DR.jam = true; DR.obs = 'jams'; blip(200, .3, .06, 'square'); if (DR.x > .08) found('jam'); } } else { DR.jam = false; DR.obs = 'slides'; DR.x = Math.min(.42, DR.x + dt * .25); if (DR.x >= .42) { if (e === 0) found('middle'); win(e ? Math.round(10 + e * 60) : 5, `opened, pulled ${(e * 100).toFixed(0)} cm off-centre`, `d${e}${m}`); } } }
+  return { need: e ? l / (2 * e) : 0, x: DR.x * 100 };
+}
+function pose() {
+  if (mode === 0) {
+    M.crankG.position.set(0, .2 + J.y * .9, 0); M.crankG.rotation.y = J.crank; M.head.position.y = .2 + J.y * .9; M.nut.position.y = .1; M.screw.position.y = .27 + J.y * .45; M.screw.scale.y = 1 + J.y;
+    M.body.rotation.z = 0; M.car.position.y = 0; M.body.position.y = 0; M.car.rotation.x = -Math.atan2(Math.max(0, J.y - .02) * .9, 1.8); M.car.position.y = Math.max(0, J.y - .02) * .45;
+  } else if (mode === 1) {
+    const a = WD.a * D2R, h = .16 * Math.tan(a); M.wedge.position.set(.2 + WD.x, .02, .05 - .3 + WD.x * .2); M.wedge.rotation.y = 0;
+    const gap = Math.min(.04, h * .6); M.doorP.rotation.y = WD.out ? Math.max(0, M.doorP.rotation.y - .02) : -.55 + (WD.push - 25) / 125 * .02; M.door.position.y = 1.03;
+  } else if (mode === 2) {
+    const th = LD.th, fx = LD.L * Math.cos(th); M.lad.position.set(fx, .03, 0); M.lad.rotation.z = Math.PI - th; M.foot.position.x = fx;
+    const s = LD.s, px = fx - s * Math.cos(th), py = s * Math.sin(th);
+    M.climber.position.set(px + .25, py - .4 + (LD.fallen ? -py + .4 : 0), 0); M.climber.rotation.z = LD.fallen ? Math.PI / 2 : 0;
+  } else {
+    M.drawer.position.z = DR.x; M.drawer.rotation.y = DR.jam ? DR.e * .03 * Math.sign(DR.e) : 0; M.handle.position.x = DR.e;
+    M.hand.position.set(DR.e, .78, DR.x + .09); M.hand.visible = act;
+  }
+}
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => mode === 0 ? [M.crankG] : mode === 1 ? [M.door, M.wedge] : mode === 2 ? [M.climber, M.foot] : [M.handle, ...M.spots], {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, mode === 0 ? 1 : 0, mode === 0 ? 0 : 1), -h.point.dot(new THREE.Vector3(0, mode === 0 ? 1 : 0, mode === 0 ? 0 : 1))),
+  start: (h, e) => { const u = h.object.userData; drg = { u, sx: e.clientX, sy: e.clientY, moved: 0, p0: h.point.clone(), s0: LD.s }; if (u.crank || u.door || u.handle) act = true; },
+  move: (p, h, e) => { if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.moved < 5) return;
+    if (drg.u.foot) setAngle(Math.atan2(4, Math.max(.2, p.x)) / D2R * 0 + Math.acos(Math.max(.05, Math.min(.98, p.x / LD.L))) / D2R);
+    if (drg.u.climber && !LD.slip && !LD.fallen) LD.s = Math.max(0, Math.min(LD.L * .9, drg.s0 + (p.y - drg.p0.y) / Math.sin(LD.th))); },
+  end: () => { const d = drg; drg = null; if (!d) return; act = false; if (d.moved < 5) { if (d.u.wedge) setWedge(WD.a + 4 > 60 ? 6 : WD.a + 4); if (d.u.spot !== undefined) { DR.e = Math.abs(d.u.spot); DR.jam = false; W.toast(`pull ${(DR.e * 100).toFixed(0)} cm off-centre`); } } },
+});
+function setWedge(a) { WD.scored = false; WD.a = Math.max(4, Math.min(60, a)); WD.x = 0; WD.v = 0; WD.out = false; WD.held = 0; WD.obs = ''; build(); }
+function setAngle(deg) { if (LD.slip) return; LD.th = Math.max(30, Math.min(88, deg)) * D2R; LD.fallen = false; LD.om = 0; }
+function preset() {
+  if (mode === 2) { LD.wall = false; setAngle(75.5); P.mp = 80; W.setParam('mp', 80); LD.s = 0; MU[2] = .4; sl.value = .4; W.toast('4 m ladder at 75.5° (1 out : 4 up), 80 kg climber'); }
+  else { setMode(0); J.li = 1; MU[0] = .15; sl.value = .15; W.setParam('W', 5900); W.toast('Tr 16×4, d_m 14 mm, α 5.2° · 1200 kg car at one side ≈ 5.9 kN · μ 0.15'); }
+}
+
+// ---------- keyboard ----------
+MODES.forEach((m, i) => W.key(String(i + 1), m, () => setMode(i)));
+W.key('Space', 'crank / push the door / climb / pull (hold)', on => { act = on; if (on && mode === 2 && LD.fallen) setMode(2); }, true);
+W.key('ArrowUp', 'steeper: thread, wedge, ladder · handle further out', () => adj(1));
+W.key('ArrowDown', 'shallower', () => adj(-1));
+W.key('ArrowLeft', 'climber down a rung / drawer: push it back in', () => { if (mode === 2 && !LD.slip) LD.s = Math.max(0, LD.s - LD.L / 14); if (mode === 3) { DR.x = Math.max(0, DR.x - .05); DR.jam = false; } });
+W.key('ArrowRight', 'climber up a rung', () => { if (mode === 2 && !LD.slip && !LD.fallen) LD.s = Math.min(LD.L * .9, LD.s + LD.L / 14); });
+W.key('w', 'ladder: wall friction on/off', () => { LD.wall = !LD.wall; W.toast(LD.wall ? `wall friction μ_w = ${P.mw}` : 'smooth wall'); });
+W.key('l', 'let go / lower: jack releases, climber steps off', () => { act = false; if (mode === 0) J.rel = 0; if (mode === 2) LD.s = 0; });
+W.key('p', 'preset: real jack thread / 75° ladder', preset);
+W.key('n', 'start this one again', () => setMode(mode));
+function adj(d) {
+  if (mode === 0) { J.li = Math.max(0, Math.min(LEADS.length - 1, J.li + d)); W.toast(`lead ${LEADS[J.li]} mm · α = ${(Math.atan(tanA()) / D2R).toFixed(1)}°`); }
+  else if (mode === 1) setWedge(WD.a + d * 2);
+  else if (mode === 2) setAngle(LD.th / D2R + d);
+  else { const opts = DR.ex, i = Math.max(0, Math.min(opts.length - 1, opts.indexOf(DR.e) + d)); DR.e = opts[i]; DR.jam = false; DR.obs = ''; }
+}
+
+// ---------- idle ----------
+let idleNext = 0; const idleMu = new Drift(.05, .8, 5, 15);
+function idle(dt) {
+  idleMu.update(dt); MU[mode] = idleMu.v; sl.value = idleMu.v;
+  if (W.t > idleNext) { idleNext = W.t + rnd(7, 16); const r = Math.random(); if (r < .35) setMode(Math.floor(Math.random() * 4)); else if (r < .6) adj(Math.random() < .5 ? 1 : -1); else { act = true; setTimeout(() => act = false, rnd(1500, 5000)); } if (mode === 2 && (LD.fallen || LD.s > 3)) setMode(2); }
+}
+
+// ---------- loop ----------
+setMode(0);
+W.run(dt => {
+  if (W.idle) idle(dt);
+  W.t += dt; const R = step(dt); pose(); const m = mu();
+  hot.style.left = Math.min(1, R.need) * 100 + '%'; hot.style.display = R.need > 0 && R.need <= 1 ? '' : 'none';
+  let gl = '', tlx = '', chk = '';
+  if (mode === 0) {
+    const a = Math.atan(tanA()), lock = tanA() <= m;
+    gl = `lift the car 20 cm, let go: it must hold · faster thread = more points (efficiency) · lead ${LEADS[J.li]} mm`;
+    tlx = `μ ${m.toFixed(2)} · tan α ${tanA().toFixed(3)} → ${lock ? 'self-locking' : 'back-drives'} · car up ${(J.y * 100).toFixed(1)} cm`;
+    chk = `screw: d_m = ${DM * 1000} mm, lead ${LEADS[J.li]} mm → tan α = lead/(π d_m) = ${tanA().toFixed(4)} (α = ${(a / D2R).toFixed(2)}°)\nμ = ${m.toFixed(3)} (φ = ${(Math.atan(m) / D2R).toFixed(2)}°), load W = ${P.W} N\nraise torque W r_m tan(α+φ) = ${J.Tup.toFixed(2)} N·m → ${(J.Tup / .32).toFixed(1)} N at the 32 cm crank\nlower torque W r_m tan(φ−α) = ${J.Tdn.toFixed(2)} N·m ${J.Tdn < 0 ? '(negative: it lowers by itself)' : '(must be applied to lower)'}\nefficiency η = tan α / tan(α+φ) = ${(J.eta * 100).toFixed(1)} % ${J.eta < .5 ? '< 50 %' : '≥ 50 %'}\npredicted: ${lock ? 'locks' : 'back-drives'} · observed after release: ${J.obs || '—'} ${J.obs ? ((J.obs === 'holds') === lock ? '✓' : '✗') : ''}\ninspector: holding friction needed tan α = ${tanA().toFixed(3)} of μ = ${m.toFixed(3)} → utilisation ${(tanA() / Math.max(1e-6, m) * 100).toFixed(0)} % · ${lock ? 'pass' : 'FAIL'}`;
+  } else if (mode === 1) {
+    const lock = WD.a * D2R <= 2 * Math.atan(m);
+    gl = `hold the door with the steepest wedge you can · ${WD.a}° · push with space`;
+    tlx = `μ ${m.toFixed(2)} · wedge ${WD.a}° · limit 2·atan μ = ${(2 * Math.atan(m) / D2R).toFixed(1)}° → ${lock ? 'holds' : 'slips out'} · door push ${WD.push.toFixed(0)} N`;
+    chk = `wedge angle α = ${WD.a}°, μ = ${m.toFixed(3)} on both faces (φ = ${(Math.atan(m) / D2R).toFixed(2)}°)\ntwo contact forces must be collinear and each inside its friction cone ⇒ α ≤ 2φ = ${(2 * Math.atan(m) / D2R).toFixed(2)}°  (tan(α/2) = ${Math.tan(WD.a * D2R / 2).toFixed(3)} vs μ)\npredicted: ${lock ? 'holds' : 'ejected'} · observed: ${WD.obs || '—'} ${WD.obs ? ((WD.obs === 'holds') === lock ? '✓' : '✗') : ''}\n(one-face wedge, e.g. glued to the floor: tan α ≤ μ → ${(Math.atan(m) / D2R).toFixed(1)}°)\ninspector: wedge angle ${WD.a}° of allowed ${(2 * Math.atan(m) / D2R).toFixed(1)}° → ${(WD.a / (2 * Math.atan(m) / D2R) * 100).toFixed(0)} % · ${lock ? 'pass' : 'FAIL'}`;
+  } else if (mode === 2) {
+    const Rr = ladderNeed(), th = LD.th / D2R, empty = Math.atan(1 / (2 * m)) / D2R, Lr = LD.L, mp = P.mp, sTop = LD.L * .9;
+    const thTop = Math.atan((LD.ml / 2 + mp * sTop / Lr) / (m * (LD.ml + mp))) / D2R;
+    gl = `climb as high as you can before it slips · angle ${th.toFixed(1)}° · height ${(LD.s * Math.sin(LD.th)).toFixed(2)} m`;
+    tlx = `μ ${m.toFixed(2)} · needs ${Rr.need.toFixed(3)} · ${LD.wall ? 'wall μ_w ' + P.mw : 'smooth wall'} · ${LD.obs || '—'}`;
+    chk = `ladder L = ${Lr} m, ${LD.ml} kg, climber ${mp} kg at s = ${LD.s.toFixed(2)} m, θ = ${th.toFixed(2)}°\nN_wall = ${Rr.Nw.toFixed(1)} N, N_floor = ${Rr.Nf.toFixed(1)} N, friction needed F/N = ${Rr.need.toFixed(4)} vs μ = ${m.toFixed(3)}\nempty ladder (smooth wall) slips below tan θ = 1/(2μ): θ = ${empty.toFixed(2)}°\nwith climber on the top rung: θ_min = ${thTop.toFixed(2)}°\npredicted now: ${Rr.back ? 'tips back' : Rr.need > m ? 'slides' : 'holds'} · observed: ${LD.obs || '—'}\ninspector (75° rule: 1 out per 4 up = 75.5°): ${Math.abs(th - 75.5) < 2 ? 'angle ok' : 'angle off'} · friction utilisation ${(Rr.need / Math.max(1e-6, m) * 100).toFixed(0)} % · ${Rr.need <= m && !Rr.back ? 'pass' : 'FAIL'}`;
+  } else {
+    const l = DR.depth - DR.x, lim = DR.e ? l / (2 * DR.e) : Infinity, jamAt = DR.depth - 2 * m * DR.e;
+    gl = `open the drawer all the way · handle ${(DR.e * 100).toFixed(0)} cm off-centre · space pulls`;
+    tlx = `μ ${m.toFixed(2)} · engaged ${(l * 100).toFixed(1)} cm · jams when 2μe ≥ ℓ ${DR.e ? '(at ' + Math.max(0, jamAt * 100).toFixed(1) + ' cm left)' : '(never: centred)'} · ${DR.obs || '—'}`;
+    chk = `drawer: engaged length ℓ = ${(l * 100).toFixed(1)} cm, pull offset e = ${(DR.e * 100).toFixed(0)} cm, μ = ${m.toFixed(3)}\ncocked: corner forces N = F e/ℓ, friction 2μN = F · (2μe/ℓ) = F · ${(2 * m * DR.e / l).toFixed(3)}\n⇒ moves only if 2μe/ℓ < 1 → jams once ℓ ≤ 2μe = ${(2 * m * DR.e * 100).toFixed(1)} cm (pulled ${(Math.max(0, DR.depth - 2 * m * DR.e) * 100).toFixed(1)} cm out)\nlimit μ for this ℓ: ℓ/(2e) = ${isFinite(lim) ? lim.toFixed(3) : '∞'}\npredicted: ${2 * m * DR.e >= l ? 'jammed' : 'slides'} · observed: ${DR.obs || '—'}`;
+  }
+  goal(gl); tl.textContent = tlx; W.record({ t: W.t, need: Math.min(2, R.need), mu: m, x: R.x });
+  if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) W.check(chk);
+});
+</script></body></html>

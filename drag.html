@@ -133,6 +133,25 @@ W.addBtn('best', 'search the best angle for quadratic drag', () => {   // brute-
   best = [bestA, bestR, P.vt, P.wind]; W.setParam('ang', bestA); W.toast(`best angle ≈ ${bestA}°`); launch();
 });
 
+// ---------- keyboard ----------
+W.key('Space', 'throw again', () => { launch(); tone(160, 60, .25, .25, 'triangle'); });
+TYPES.forEach((ty, i) => W.key(String(i + 1), `ball: ${ty.n}`, () => setType(i)));
+W.key('b', 'search the best angle for quadratic drag', () => document.querySelectorAll('button').forEach(b => { if (b.textContent === 'best') b.click(); }));
+W.key('t', 'place a target at a new distance', () => { const x = X0 + 2 + rnd(6, 44); tgt = x; target.position.x = x; target.visible = true; target.material.color.set(0xa8f0b0); W.toast(`target at ${(x - X0).toFixed(1)} m — hit it with the orange ball`); });
+W.key('s', 'sound on / off', () => sb.click());
+let aimT = null;
+const aimKey = (k, d) => on => {   // hold: aim like pulling the band; release fires
+  clearInterval(aimT); aimT = null;
+  if (!on) { aiming = false; arc.visible = false; launch(); tone(160, 60, .25, .25, 'triangle'); return; }
+  aiming = true; arc.visible = true;
+  const step = () => { const lim = k === 'ang' ? [5, 85] : [5, 30]; W.setParam(k, +Math.max(lim[0], Math.min(lim[1], P[k] + d)).toFixed(1)); aimCannon(); drawArc(); };
+  step(); aimT = setInterval(step, 50);
+};
+W.key('ArrowUp', 'aim higher (let go to fire)', aimKey('ang', .5), true);
+W.key('ArrowDown', 'aim lower (let go to fire)', aimKey('ang', -.5), true);
+W.key('ArrowRight', 'more speed (let go to fire)', aimKey('v0', .2), true);
+W.key('ArrowLeft', 'less speed (let go to fire)', aimKey('v0', -.2), true);
+
 // ---------- loop ----------
 let idleT = 0;
 W.run(dt => {

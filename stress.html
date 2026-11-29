@@ -1,0 +1,278 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1000" step="1" value="0"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Stress & Strain', line: 'drag a specimen from the rack into the grips · drag the crosshead up, hold space or use the slider · hold u to unload · 1–6 swap',
+  eq: '$$\\sigma=\\frac F{A_0},\\qquad \\varepsilon=\\frac{\\Delta L}{L_0},\\qquad \\sigma=E\\varepsilon\\quad(\\sigma<f_y)$$$$\\text{unloading: }\\sigma=E(\\varepsilon-\\varepsilon_p),\\qquad \\varepsilon_p=\\varepsilon_h-\\sigma_h/E$$$$\\text{rubber (neo-Hooke, nominal): }\\sigma=\\tfrac E3\\left(\\lambda-\\lambda^{-2}\\right),\\ \\lambda=1+\\varepsilon$$$$\\text{true: }\\sigma_t=\\sigma(1+\\varepsilon),\\ \\varepsilon_t=\\ln(1+\\varepsilon);\\qquad \\text{necking (Considère): }\\frac{d\\sigma_t}{d\\varepsilon_t}=\\sigma_t\\ \\Leftrightarrow\\ \\frac{d\\sigma}{d\\varepsilon}=0$$',
+  notes: '<b>in the world</b> · every batch of reinforcing steel, every bolt grade and every plastic resin is accepted on a tensile test like this one: a bar is gripped, pulled at a slow fixed rate, and the force–extension record becomes the σ–ε curve. Rebar is checked for yield strength, the ratio k = R<sub>m</sub>/R<sub>e</sub> and the elongation at maximum force A<sub>gt</sub>, because ductility is what lets a concrete frame bend instead of shatter in an earthquake. Preset P: rebar B500B, Ø12 mm, E = 200 GPa, f<sub>yk</sub> = 500 MPa; the inspector applies EN 1992-1-1 annex C (R<sub>e</sub> ≥ 500 MPa, k ≥ 1.08, A<sub>gt</sub> ≥ 5 %). Each bar gets its own real-looking scatter.<br>Model: the loading envelope is a closed-form engineering curve per material (linear elastic → yield plateau for rebar → parabolic hardening to the ultimate point, zero slope there so Considère holds exactly → scripted engineering-stress drop while the neck forms → fracture). Unloading is linear with slope E, leaving the permanent set. Nylon shows a yield drop and cold drawing: the neck runs along the strip at constant load, drawn material at λ ≈ 3. Rubber is neo-Hookean (no strain crystallisation, so the real upturn before break is missing). The specimen drawing conserves volume: radius ∝ 1/√λ per slice.',
+  params: { rate: { v: 30, min: 5, max: 100, step: 5, label: 'pull rate', unit: '%/s' } },
+  plots: [{ label: 'engineering σ (MPa) vs ε', keys: ['eps', 'sig'], xy: true }, { label: 'engineering σ and true σ_t (MPa)', keys: ['sig', 'sigt'] }],
+  cam: [1.25, 1.35, 2.7], target: [0, .85, 0], integrator: null,
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'stress', DISC = { set: 'unloaded, it stays longer: permanent set', plateau: 'rebar flows at constant load: the yield plateau', neck: 'a neck forms past the ultimate point', draw: 'nylon cold-draws: the neck walks along the strip', band: 'a rubber band at 600 %', warm: 'a stretched band warms up', brittle: 'chalk snaps with no warning', flaw: 'a hidden flaw breaks it early', reject: 'a bar the inspector rejects' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+function crack() { if (!soundOn || !actx) return; const n = actx.sampleRate * .18, b = actx.createBuffer(1, n, actx.sampleRate), d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (n * .08)); const s = actx.createBufferSource(), g = actx.createGain(); g.gain.value = .25; s.buffer = b; s.connect(g).connect(actx.destination); s.start(); }
+
+// ---------- specimens ----------
+const SP = [
+  { key: 'band', name: 'rubber band', kind: 'rubber', E: 1.5e6, A: 1.5e-6, lb: 7, L0: 80, Lv: .12, vr: .009, col: 0xc8643a },
+  { key: 'piano', name: 'piano wire Ø0.5 mm', kind: 'metal', E: 205e9, fy: 1800e6, fu: 2100e6, eu: .025, ef: .035, d: .5, L0: 200, Lv: .5, vr: .006, col: 0xd4d8e0 },
+  { key: 'copper', name: 'copper wire Ø1 mm, annealed', kind: 'metal', E: 117e9, fy: 70e6, fu: 220e6, eu: .32, ef: .42, d: 1, L0: 200, Lv: .45, vr: .008, col: 0xc87a4a },
+  { key: 'nylon', name: 'nylon 6 strip 2 × 2 mm', kind: 'nylon', E: 3e9, fy: 75e6, fd: 55e6, ed: 2, fb: 85e6, ef: 2.5, A: 4e-6, L0: 50, Lv: .24, vr: .014, col: 0xe8e4d8 },
+  { key: 'chalk', name: 'stick of chalk Ø10 mm', kind: 'brittle', E: 6e9, ft: 1.8e6, d: 10, L0: 60, Lv: .3, vr: .03, col: 0xf4f0e8 },
+  { key: 'rebar', name: 'rebar B500B Ø12', kind: 'metal', E: 200e9, fy: 550e6, fu: 640e6, esh: .02, eu: .09, ef: .15, d: 12, L0: 120, Lv: .5, vr: .02, col: 0x7a5a48, fyk: 500e6 },
+];
+SP.forEach(s => { if (!s.A) s.A = Math.PI * (s.d / 1000) ** 2 / 4; });
+function env(s, e) {
+  if (s.kind === 'rubber') { const l = 1 + e; return s.E / 3 * (l - 1 / (l * l)); }
+  if (s.kind === 'brittle') return s.E * e;
+  if (s.kind === 'nylon') {
+    const ey = .05;
+    if (e <= ey) return s.fy * (1 - (1 - e / ey) ** 2);
+    if (e <= .1) return s.fd + (s.fy - s.fd) * (.5 + .5 * Math.cos(Math.PI * (e - ey) / .05));
+    if (e <= s.ed) return s.fd;
+    return s.fd + (s.fb - s.fd) * ((e - s.ed) / (s.ef - s.ed)) ** 2;
+  }
+  const ey = s.fy / s.E, esh = s.esh || ey;
+  if (e <= ey) return s.E * e;
+  if (e <= esh) return s.fy;
+  if (e <= s.eu) return s.fu - (s.fu - s.fy) * ((s.eu - e) / (s.eu - esh)) ** 2;
+  return s.fu * (1 - .35 * Math.min(1, (e - s.eu) / (s.ef - s.eu)) ** 1.6);
+}
+const efail = s => s.kind === 'rubber' ? s.lb - 1 : s.kind === 'brittle' ? s.ft / s.E : s.ef;
+const eyld = s => s.kind === 'nylon' ? .05 : s.fy ? s.fy / s.E : efail(s);
+let si = 1, S = null, emax = 1, speak = 1, flawE = Infinity;
+let e = 0, et = 0, eh = 0, sh = 0, sig = 0, broken = false, brk = 0, trace = [], called = false, isPreset = false, lastTick = 0, warmed = false;
+
+// ---------- scene ----------
+W.floor.material.color.set(0x16151c); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: .4, roughness: .45, ...o });
+const mach = new THREE.Group(); W.scene.add(mach);
+const box = (w, h, d, c, x, y, z, o) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), M_(c, o)); m.position.set(x, y, z); m.castShadow = m.receiveShadow = true; mach.add(m); return m; };
+box(.95, .2, .45, 0x2a3240, 0, .1, 0);
+for (const x of [-.34, .34]) { const c = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, 1.65, 16), M_(0xb8bcc8, { metalness: .8, roughness: .2 })); c.position.set(x, 1.02, 0); c.castShadow = true; mach.add(c); }
+box(.82, .08, .2, 0x2a3240, 0, 1.86, 0);
+box(.06, .2, .06, 0x55606e, 0, .3, 0); const gripB = box(.15, .1, .1, 0x8a94a4, 0, .4, 0, { metalness: .7 });
+const cross = new THREE.Group(); mach.add(cross);
+const cb = new THREE.Mesh(new THREE.BoxGeometry(.8, .1, .18), M_(0x4a6a9a, { roughness: .35 })); cb.position.y = .1; cb.castShadow = true; cross.add(cb);
+const gt = new THREE.Mesh(new THREE.BoxGeometry(.15, .1, .1), M_(0x8a94a4, { metalness: .7 })); cross.add(gt);
+const handle = new THREE.Mesh(new THREE.TorusGeometry(.05, .012, 8, 20), M_(0xf5e6c0, { metalness: .2, emissive: 0x3a3420 })); handle.position.set(.46, .1, 0); handle.rotation.y = Math.PI / 2; cross.add(handle);
+cross.traverse(m => m.userData.cross = true);
+const segN = 40, segGeo = new THREE.CylinderGeometry(1, 1, 1, 14), segs = [];
+const specG = new THREE.Group(); mach.add(specG);
+for (let i = 0; i < segN; i++) { const m = new THREE.Mesh(segGeo, M_(0xffffff)); m.castShadow = true; specG.add(m); segs.push(m); }
+// screen
+const scv = document.createElement('canvas'); scv.width = 640; scv.height = 480; const sg = scv.getContext('2d'); const stex = new THREE.CanvasTexture(scv); stex.colorSpace = THREE.SRGBColorSpace;
+const scr = new THREE.Mesh(new THREE.PlaneGeometry(.96, .72), new THREE.MeshBasicMaterial({ map: stex })); scr.position.set(-1.05, 1.05, .1); scr.rotation.y = .45; W.scene.add(scr);
+const scf = new THREE.Mesh(new THREE.BoxGeometry(1.02, .78, .03), M_(0x1a1a22)); scf.position.copy(scr.position); scf.rotation.y = .45; scf.translateZ(-.02); W.scene.add(scf);
+// rack of specimens
+const rack = new THREE.Group(); W.scene.add(rack); rack.position.set(1.05, 0, .1);
+const shelf = new THREE.Mesh(new THREE.BoxGeometry(.5, .04, .9), M_(0x5a3a24, { metalness: 0, roughness: .8 })); shelf.position.y = .6; shelf.receiveShadow = true; rack.add(shelf);
+for (const z of [-.4, .4]) { const lg = new THREE.Mesh(new THREE.BoxGeometry(.04, .6, .04), M_(0x5a3a24, { metalness: 0 })); lg.position.set(0, .3, z); rack.add(lg); }
+const items = SP.map((s, i) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(Math.max(.008, s.vr * .7), Math.max(.008, s.vr * .7), .34, 12), M_(s.col, { metalness: s.kind === 'metal' ? .7 : 0 })); m.rotation.x = Math.PI / 2; m.rotation.z = Math.PI / 2; m.userData.si = i; m.userData.home = new THREE.Vector3(0, .64, -.35 + i * .14); m.position.copy(m.userData.home); m.castShadow = true; rack.add(m); return m; });
+
+// ---------- state ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+const toU = x => Math.sqrt(Math.max(0, x) / emax) * 1000, fromU = u => (u / 1000) ** 2 * emax;
+function setTicks() {
+  ticksEl.innerHTML = ''; const pts = [[eyld(S), 1]]; if (S.esh) pts.push([S.esh, 0]); if (S.eu) pts.push([S.eu, 0]); if (S.kind === 'nylon') pts.push([S.ed, 0]);
+  for (const [x, hot] of pts) { const i = document.createElement('i'); if (hot) i.className = 'hot'; i.style.left = toU(x) / 10 + '%'; ticksEl.appendChild(i); }
+}
+function fresh() {
+  S = { ...SP[si] }; isPreset = isPreset && S.key === 'rebar';
+  if (S.key === 'rebar') { S.fy = rnd(515, 590) * 1e6; S.fu = S.fy * rnd(1.12, 1.2); S.eu = rnd(.07, .11); S.ef = S.eu + rnd(.04, .07); if (Math.random() < .1) { S.fu = S.fy * rnd(1.04, 1.07); S.eu = rnd(.03, .045); S.ef = S.eu + .02; S.lowDuct = true; } }
+  flawE = Infinity; if (S.kind !== 'rubber' && Math.random() < 1 / 12) flawE = S.kind === 'brittle' ? efail(S) * rnd(.3, .7) : rnd(eyld(S) * 1.3, (S.eu || .3) * .6);
+  emax = efail(S) * 1.05; speak = 0; for (let k = 0; k <= 400; k++) speak = Math.max(speak, env(S, efail(S) * k / 400));
+  e = et = eh = sh = sig = 0; broken = false; trace = [[0, 0]]; called = false; warmed = false; brk = Math.floor(segN / 2 + rnd(-6, 6));
+  segs.forEach(m => { m.material.color.set(S.col); m.material.metalness = S.kind === 'metal' ? .75 : 0; m.material.roughness = S.kind === 'brittle' ? .95 : .35; m.visible = true; });
+  sl.value = 0; setTicks(); newTarget(); W.clear(); drawScreen();
+}
+function load(i) { si = i; isPreset = false; fresh(); W.toast(SP[i].name + ' · in the grips'); blip(180, .15, .08, 'triangle'); }
+
+// ---------- game ----------
+let tgt = null, holdT = 0, nextT = 0;
+function newTarget() {
+  holdT = 0; if (broken) { tgt = null; return; }
+  if ((S.kind === 'metal' || S.kind === 'nylon') && Math.random() < .4) {
+    const lo = S.kind === 'nylon' ? .3 : eyld(S) * 2 + .002, hi = S.kind === 'nylon' ? 1.5 : S.eu * .6;
+    tgt = { type: 'set', v: Math.max(lo, rnd(lo, hi)) };
+  } else tgt = { type: 'stress', v: rnd(.3, .92) * speak };
+}
+
+// ---------- stress state ----------
+function stressAt(x) {
+  if (x >= eh) { eh = x; sh = env(S, x); return sh; }
+  if (S.kind === 'rubber') return env(S, x);
+  return Math.max(0, sh - S.E * (eh - x));
+}
+const eperm = () => S.kind === 'rubber' ? 0 : Math.max(0, eh - sh / S.E);
+function breakNow(why) {
+  broken = true; tgt = null; crack(); blip(S.kind === 'brittle' ? 2200 : 900, .08, .07, 'square');
+  sig = 0; trace.push([e, 0]); W.toast(why); if (why.startsWith('flaw')) found('flaw'); if (S.kind === 'brittle') found('brittle');
+  if (S.key === 'rebar') { const k = S.fu / S.fy, ok = S.fy >= 500e6 && k >= 1.08 && S.eu >= .05; if (!ok && eh >= S.eu) found('reject'); }
+  nextT = performance.now() + 1500;
+}
+
+// ---------- pointer ----------
+let drg = null, flying = null;
+W.drag(() => [cross, ...items], {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, 0, 1), -h.point.z),
+  start: (h, ev) => { const o = h.object; if (o.userData.cross) drg = { cross: true, off: h.point.y - cross.position.y }; else if (o.userData.si !== undefined) { drg = { item: o }; flying = o; } },
+  move: p => {
+    if (!drg) return;
+    if (drg.cross) { if (broken) return; const L = p.y - drg.off - .45; et = Math.max(eperm(), Math.min(emax, L / S.Lv - 1)); sl.value = toU(et); }
+    else { const loc = rack.worldToLocal(p.clone()); drg.item.position.set(loc.x, Math.max(.2, loc.y), drg.item.userData.home.z * .3); }
+  },
+  end: () => {
+    const d = drg; drg = null; if (!d || !d.item) return;
+    const wp = d.item.getWorldPosition(new THREE.Vector3()); flying = null;
+    if (Math.hypot(wp.x, wp.y - .8) < .55) load(d.item.userData.si); else W.toast('drop it between the grips');
+    d.item.position.copy(d.item.userData.home);
+  },
+});
+sl.oninput = () => { if (broken) return; et = Math.max(eperm(), fromU(+sl.value)); };
+sl.onchange = () => { const pts = [eyld(S), S.esh, S.eu].filter(Boolean); for (const x of pts) if (Math.abs(toU(x) - +sl.value) < 15) { sl.value = toU(x); et = x; blip(520, .06); } };
+
+// ---------- keyboard ----------
+SP.forEach((s, i) => W.key(String(i + 1), s.name, () => load(i)));
+let pull = false, unl = false;
+W.key('Space', 'pull (crosshead up)', on => { pull = on; if (on && broken) fresh(); }, true);
+W.key('u', 'unload (crosshead down)', on => { unl = on; }, true);
+W.key('ArrowUp', 'nudge up', () => { if (broken) return; et = Math.min(emax, et + (eh < eyld(S) ? eyld(S) / 10 : emax / 200)); sl.value = toU(et); });
+W.key('ArrowDown', 'nudge down', () => { et = Math.max(eperm(), et - (et < eyld(S) * 1.2 ? eyld(S) / 10 : emax / 200)); sl.value = toU(et); });
+W.key('Enter', 'call the yield point', () => {
+  if (broken || called) return; const ey = eyld(S), r = e / ey;
+  if (S.kind === 'rubber' || S.kind === 'brittle') { W.toast('no yield point here'); return; }
+  if (r > .97 && r < 1.08) { called = true; win(15, `yield called at ${(sig / 1e6).toFixed(0)} MPa`); } else W.toast(`ε/ε_y ${r.toFixed(2)} · ${r < 1 ? 'still elastic' : 'already past'}`);
+});
+W.key('g', 'a new target', () => { newTarget(); W.toast('new target'); });
+W.key('n', 'a fresh specimen', () => fresh());
+W.key('p', 'preset: rebar B500B Ø12 acceptance test', () => { si = 5; fresh(); isPreset = true; W.toast('rebar B500B Ø12 · f_yk 500 MPa · E 200 GPa · A 113 mm²'); });
+
+// ---------- screen ----------
+function drawScreen() {
+  const w = 640, h = 480, g = sg, x0 = 70, y0 = 420, ww = 540, hh = 370; g.fillStyle = '#0b0d12'; g.fillRect(0, 0, w, h);
+  const xm = emax, ym = speak * 1.15, X = x => x0 + x / xm * ww, Y = y => y0 - y / ym * hh;
+  g.strokeStyle = '#ffffff22'; g.lineWidth = 1; g.font = '15px sans-serif'; g.fillStyle = '#8d8aa8';
+  for (let k = 0; k <= 4; k++) { const yy = Y(ym * k / 4.6); g.beginPath(); g.moveTo(x0, yy); g.lineTo(x0 + ww, yy); g.stroke(); g.fillText((ym * k / 4.6 / 1e6).toPrecision(3), 6, yy + 5); }
+  for (let k = 1; k <= 4; k++) { const xx = X(xm * k / 4); g.fillText((xm * k / 4 * 100).toPrecision(3) + '%', xx - 20, y0 + 22); }
+  g.fillText('σ MPa', 8, 22); g.fillText('ε', x0 + ww - 10, y0 + 44 > h ? h - 4 : y0 + 44);
+  g.fillStyle = '#f5e6c0'; g.font = '16px sans-serif'; g.fillText(S.name, x0 + 10, 28);
+  if (tgt) { g.strokeStyle = '#ff6a4a99'; g.setLineDash([6, 6]); g.beginPath(); if (tgt.type === 'stress') { g.moveTo(x0, Y(tgt.v)); g.lineTo(x0 + ww, Y(tgt.v)); } else { g.moveTo(X(tgt.v), y0); g.lineTo(X(tgt.v), y0 - hh); } g.stroke(); g.setLineDash([]); }
+  g.strokeStyle = '#8fb8ff'; g.lineWidth = 2.5; g.beginPath(); trace.forEach(([a, b], i) => i ? g.lineTo(X(a), Y(b)) : g.moveTo(X(a), Y(b))); g.stroke();
+  g.fillStyle = broken ? '#ff6a4a' : '#f5e6c0'; g.beginPath(); g.arc(X(e), Y(sig), 6, 0, 7); g.fill();
+  if (broken) { g.fillStyle = '#ff6a4a'; g.font = '18px sans-serif'; g.fillText('fracture', X(e) - 70, Y(sig) - 12); }
+  stex.needsUpdate = true;
+}
+
+// ---------- specimen shape ----------
+function lambdas() {
+  const L = new Array(segN).fill(1 + eh), c = brk;
+  if (S.kind === 'metal' && eh > S.eu) { const w = [], sgm = 1.6; let sw = 0; for (let i = 0; i < segN; i++) { w[i] = Math.exp(-(((i - c) / sgm) ** 2)); sw += w[i]; } for (let i = 0; i < segN; i++) L[i] = 1 + S.eu + (eh - S.eu) * segN * w[i] / sw; }
+  if (S.kind === 'nylon' && eh > .1) { const f = Math.min(1, (Math.min(eh, S.ed) - .1) / (S.ed - .1)), half = f * segN / 2; for (let i = 0; i < segN; i++) { const d = Math.abs(i + .5 - c) - half; L[i] = d < -.5 ? 3 : d > .5 ? 1.1 : 1.1 + 1.9 * (.5 - d); } }
+  const target = broken ? 1 + eperm() : 1 + e; let s = 0; L.forEach(v => s += v);
+  const corr = target - (S.kind === 'rubber' && broken ? 0 : 0) - s / segN; for (let i = 0; i < segN; i++) L[i] = Math.max(1, L[i] + corr);
+  return L;
+}
+function placeSpecimen() {
+  const L = lambdas(), seg = S.Lv / segN; let y = .45; const ys = [];
+  for (let i = 0; i < segN; i++) { ys.push(y); y += seg * L[i]; }
+  const topY = .45 + S.Lv * (1 + e);
+  if (broken) { // top half hangs from the upper grip
+    let yt = topY; for (let i = segN - 1; i >= brk; i--) { yt -= seg * L[i]; ys[i] = yt; }
+  }
+  for (let i = 0; i < segN; i++) { const r = S.vr / Math.sqrt(L[i]) * (S.key === 'band' ? 1 : 1); segs[i].scale.set(r, seg * L[i] * (broken && (i === brk || i === brk - 1) ? .5 : 1), S.key === 'band' ? r * .6 : r); segs[i].position.set(0, ys[i] + segs[i].scale.y / 2 + (broken && i === brk ? seg * L[i] * .5 : 0), 0); }
+  cross.position.y = topY + .05;
+}
+
+// ---------- loop ----------
+const idleE = new Drift(0, .8, 5, 14); let idleNext = 0, tAcc = 0;
+fresh();
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { if (broken || W.t > idleNext) { idleNext = W.t + rnd(15, 30); load(Math.floor(Math.random() * SP.length)); } et = Math.max(eperm(), idleE.update(dt) * emax * .9); sl.value = toU(et); }
+  if (broken && performance.now() > nextT && !W.idle) { /* wait for n / space */ }
+  if (!broken) {
+    const rate = P.rate / 100 * emax;
+    if (pull) { et = Math.min(emax, et + rate * dt); sl.value = toU(et); }
+    if (unl) { et = Math.max(eperm(), et - rate * dt); sl.value = toU(et); }
+    const vmax = emax * .4 * dt, de = Math.max(-vmax, Math.min(vmax, et - e)); const prevS = sig;
+    e = Math.max(eperm(), e + de); sig = stressAt(e);
+    if (Math.abs(de) > 1e-12) { trace.push([e, sig]); if (trace.length > 3000) trace.splice(1, 1); W.record({ t: W.t, eps: e, sig: sig / 1e6, sigt: sig * (1 + e) / 1e6, F: sig * S.A }); }
+    if (Math.abs(sig - lastTick) > speak * .03) { lastTick = sig; blip(160 + 700 * sig / speak, .03, .02, 'triangle'); }
+    // events
+    if (e >= flawE && eh >= flawE) breakNow(`flaw · an inclusion let go at ${(sig / 1e6).toFixed(0)} MPa`);
+    else if (e >= efail(S)) breakNow(S.kind === 'brittle' ? 'snap · chalk has no plastic reserve' : S.kind === 'rubber' ? 'snap · the band lets go' : `fracture at ε = ${(e * 100).toFixed(1)} %`);
+    if (S.key === 'rebar' && e > eyld(S) * 1.5 && e < S.esh * .9) found('plateau');
+    if (S.kind === 'metal' && eh > S.eu + (S.ef - S.eu) * .3) found('neck');
+    if (S.kind === 'nylon' && eh > .6) found('draw');
+    if (S.kind === 'rubber' && e >= 6) found('band');
+    if (S.kind === 'rubber' && e > 3.5 && !warmed) { warmed = true; found('warm'); }
+    if (S.kind !== 'rubber' && eperm() > .002 && sig < .03 * speak && eh > eyld(S) * 1.5) found('set');
+    // game
+    if (tgt) {
+      let ok = false;
+      if (tgt.type === 'stress') ok = Math.abs(sig - tgt.v) < .02 * tgt.v;
+      else ok = sig < .03 * speak && eh > eyld(S) && Math.abs(eperm() - tgt.v) < .1 * tgt.v;
+      holdT = ok ? holdT + dt : 0;
+      if (holdT > 1) { if (tgt.type === 'stress') win(eh > eyld(S) * 1.02 && sig < sh ? 20 : 10, `held ${(sig / 1e6).toPrecision(3)} MPa`); else win(25, `permanent set ${(eperm() * 100).toFixed(2)} %`); tgt = null; setTimeout(() => { if (!broken) newTarget(); }, 1200); }
+    }
+  }
+  placeSpecimen();
+  if ((tAcc += dt) > .05) { tAcc = 0; drawScreen(); }
+  // readouts
+  const F = sig * S.A, Fs = F > 2000 ? (F / 1000).toFixed(2) + ' kN' : F.toFixed(1) + ' N';
+  const ref = S.fyk || S.fy || S.ft || speak, util = sig / ref;
+  const tg = tgt ? (tgt.type === 'stress' ? `bring σ to ${(tgt.v / 1e6).toPrecision(3)} MPa and hold 1 s` : `leave a permanent set of ${(tgt.v * 100).toFixed(2)} % (pull past yield, then unload)`) : broken ? 'broken · n or space for a fresh one' : 'g for a target';
+  goal(`${S.name} · ${tg}`);
+  tl.textContent = `ε ${(e * 100).toFixed(e < .01 ? 3 : 1)} % · σ ${(sig / 1e6).toPrecision(3)} MPa · F ${Fs} · ${S.kind === 'rubber' ? 'λ/λ_b ' + ((1 + e) / S.lb).toFixed(2) : (S.fyk ? 'σ/f_yk ' : 'σ/f_y ') + util.toFixed(2)}${broken ? ' · broken' : util < 1 || S.kind === 'rubber' ? ' · elastic' : ' · plastic'}`;
+  if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) {
+    const ey = eyld(S); let num = 0, den = 0; for (const [a, b] of trace) if (a > 0 && a < .8 * ey) { num += a * b; den += a * a; }
+    const Efit = den ? num / den : NaN, Eini = S.kind === 'nylon' ? 2 * S.fy / .05 : S.E;
+    let reg = '';
+    if (S.kind === 'rubber') { const l = 1 + e; reg = `neo-Hooke: E/3 (λ − λ⁻²) = ${(S.E / 3 * (l - 1 / l / l) / 1e6).toFixed(4)} MPa, model ${(sig / 1e6).toFixed(4)} MPa`; }
+    else if (e >= eh - 1e-12 && e <= ey && S.kind !== 'nylon') reg = `Hooke: E·ε = ${(S.E * e / 1e6).toFixed(3)} MPa, model ${(sig / 1e6).toFixed(3)} MPa ${Math.abs(S.E * e - sig) <= 1e-9 * S.E * ey + 1e-3 ? '✓' : ''}`;
+    else reg = `unloading line: E(ε − ε_p) = ${(S.E * (e - eperm()) / 1e6).toFixed(3)} MPa, ε_p = ${(eperm() * 100).toFixed(3)} %, model ${(sig / 1e6).toFixed(3)} MPa`;
+    let con = '';
+    if (S.kind === 'metal') { const hh = 1e-6, st = x => env(S, x) * (1 + x), lt = x => Math.log(1 + x), sl2 = (st(S.eu) - st(S.eu - hh)) / (lt(S.eu) - lt(S.eu - hh)); con = `\nConsidère at ε_u = ${(S.eu * 100).toFixed(1)} %: dσ_t/dε_t = ${(sl2 / 1e6).toFixed(1)} MPa vs σ_t = ${(st(S.eu) / 1e6).toFixed(1)} MPa  ratio ${(sl2 / st(S.eu)).toFixed(4)} ${Math.abs(sl2 / st(S.eu) - 1) < .01 ? '✓' : ''}`; }
+    let ins = '';
+    if (S.key === 'rebar') {
+      const k = S.fu / S.fy, done = broken && eh >= S.eu;
+      ins = `\ninspector (EN 1992-1-1 annex C, B500B): σ/f_yk = ${(sig / 500e6).toFixed(2)}` + (done ? `\n  R_e = ${(S.fy / 1e6).toFixed(0)} MPa ${S.fy >= 500e6 ? 'pass' : 'FAIL'} · k = R_m/R_e = ${k.toFixed(3)} ${k >= 1.08 ? 'pass' : 'FAIL'} · A_gt = ${(S.eu * 100).toFixed(1)} % ${S.eu >= .05 ? 'pass' : 'FAIL'}\n  → bar ${S.fy >= 500e6 && k >= 1.08 && S.eu >= .05 ? 'accepted' : 'REJECTED'}` : ' · R_e, k, A_gt reported after fracture') + `\n  yield force f_yk·A = ${(500e6 * S.A / 1000).toFixed(1)} kN`;
+    }
+    W.check(`${S.name}: E = ${(S.E / 1e9).toPrecision(3)} GPa, A₀ = ${(S.A * 1e6).toFixed(3)} mm², L₀ = ${S.L0} mm\nε = ${(e * 100).toFixed(4)} %, ΔL = ${(e * S.L0).toFixed(3)} mm, σ = ${(sig / 1e6).toFixed(3)} MPa, F = σA₀ = ${Fs}\n${reg}\nfitted slope of the trace (ε < 0.8 ε_y): ${isFinite(Efit) ? (Efit / 1e9).toPrecision(4) + ' GPa vs ' + (Eini / 1e9).toPrecision(4) + ' GPa  ratio ' + (Efit / Eini).toFixed(4) + (Math.abs(Efit / Eini - 1) < .02 ? ' ✓' : '') : '— (pull a little first)'}\ntrue stress σ(1+ε) = ${(sig * (1 + e) / 1e6).toFixed(2)} MPa, true strain ln(1+ε) = ${Math.log(1 + e).toFixed(5)}${con}${ins}`);
+  }
+});
+</script></body></html>

@@ -66,6 +66,21 @@ function blip(f, dur, vol, type = 'sine') {
 }
 const mb = W.addBtn('motor', 'let the motor pull again', () => { motor = true; hand = false; });
 
+// ---------- keyboard ----------
+W.key('m', 'motor pulls again', () => { motor = true; hand = false; });
+W.key('s', 'sound on / off', () => snd.click());
+SURF.forEach((s, i) => W.key(String(i + 1), `surface: ${s.name}`, () => setSurf(i)));
+W.key('b', 'stack a 0.5 kg weight on the block', () => { W.setParam('m', P.m >= 3.75 ? 1 : +(P.m + .5).toFixed(2)); drawStack(); peaks.length = 0; slides.length = 0; W.toast(`${P.m} kg · N = ${(P.m * G).toFixed(1)} N`); });
+let pullT = null;
+const pullKey = dir => on => {   // hold: drag the green handle by hand at ~1.2 m/s
+  clearInterval(pullT); pullT = null;
+  if (!on) { hand = false; return; }
+  if (!hand) { hand = true; motor = false; xhT = xh; }
+  pullT = setInterval(() => { xhT = Math.max(x + .4, Math.min(6.5, xhT + dir * .02)); }, 16);
+};
+W.key(['Space', 'ArrowRight'], 'pull the handle by hand', pullKey(1), true);
+W.key('ArrowLeft', 'push the handle back', pullKey(-1), true);
+
 // ---------- pointer ----------
 const tagOf = o => { while (o && !o.userData.tag) o = o.parent; return o ? o.userData : {}; };
 let grab = null, p0 = null, moved = false;

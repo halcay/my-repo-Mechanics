@@ -1,0 +1,302 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#9fd0ff}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#9fd0ff55}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#cfe6ff;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".002" value=".1"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, PATM = 101325;
+const W = world({
+  title: 'Siphon', line: '1–4 pick a vessel · drag the inlet, the crest and the outlet · click an end (or space) to suck the hose full · click the hose (k) to pinch · enter serves the glass',
+  eq: '$$v=\\sqrt{\\frac{2gH}{K}},\\quad K=1+K_{in}+f\\frac{L}{D},\\quad Q=\\tfrac{\\pi}{4}D^2v$$$$L\\,\\dot v=gH-\\tfrac12K\\,v|v|\\quad(\\text{start-up})$$$$p_c=p_{atm}-\\rho g\\,(z_c-z_s)-\\big(1+K_{in}+f\\tfrac{L_1}{D}\\big)\\tfrac12\\rho v^2\\;>\\;p_v$$$$z_c-z_s<\\frac{p_{atm}-p_v}{\\rho g}\\approx10.1\\text{ m (water, no flow)}$$$$t_{drain}=\\frac{2A}{a}\\sqrt{\\frac{K}{2g}}\\left(\\sqrt{H_0}-\\sqrt{H_1}\\right)$$',
+  notes: '<b>in the world</b> · draining a fish tank or a pond, racking wine off its lees, fuel siphoning, siphon spillways on dams, the toilet cistern (the flush is a siphon started by a slug of water), the Tantalus or Pythagorean cup, intermittent springs, irrigation siphons over canal banks. Preset P: a pond of 2000 m² drained over a 1 m dam crest with a 150 mm pipe; the inspector line limits the crest vacuum to ≈ 7 m of water (absolute crest pressure ≥ 30 kPa), the usual design limit because dissolved air comes out well before the vapour pressure is reached.<br>H is the drop from the source surface to the outlet (or to the receiver surface once the outlet is under it). Losses: exit 1, entry and bends K_in, pipe friction f L/D with a constant Darcy f (approximate; real f depends on Reynolds number and roughness; tiny hoses can be laminar). L comes from the drawn hose path. The hose is treated as rigid and full, the flow as quasi one-dimensional; the start-up uses the rigid-column equation. The column breaks when the inlet uncovers, when the flow reverses out of a free outlet, or when the crest pressure drops below the vapour pressure (water 2.3 kPa, wine ≈ 5 kPa). Vessel volumes are exact prisms/cylinders; the pond area is a number, only part of it is drawn.',
+  params: { D: { v: 12, min: 2, max: 200, step: 1, label: 'hose Ø', unit: 'mm' }, f: { v: .03, min: .01, max: .08, step: .002, label: 'friction f' }, Kin: { v: .8, min: 0, max: 5, step: .1, label: 'entry + bends' } },
+  plots: [{ label: 'flow Q (L/s) and head H (m)', keys: ['Q', 'H'] }, { label: 'crest pressure and vapour pressure (kPa abs)', keys: ['pc', 'pv'] }],
+  cam: [.3, 1.1, 1.9], target: [.25, .7, 0], integrator: null,
+  onParam: () => { measure = null; },
+  reset: () => setObj(oi),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'siphon', DISC = { barometric: 'past ~10 m the water column tears: vapour at the crest', gulp: 'the inlet sucks air and the siphon stops', level: 'outlet under water: flow stops when the levels match', reverse: 'outlet lifted above the surface: it runs backwards', tantalus: 'the greedy cup empties itself completely', pulse: 'a steady tap, a pulsing siphon (intermittent spring)', outgas: 'dissolved air comes out at the crest (rare)', empty: 'drained to the last centimetre' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- vessels ----------
+// x0..x1: inner width at z = 0 plane; A: real free-surface area; base: inner bottom y; Hm: inner height
+const OBJ = [
+  { key: 'tank', name: 'fish tank, 54 L', shape: 'box', x0: -.3, x1: .3, dz: .3, A: .18, base: .76, Hm: .35, fill: .30, D: 12, rho: 1000, pv: 2340, col: 0x4a90d0, s: .6, Qin: 1e-4,
+    rec: { name: 'bucket', x: .78, base: .01, r: .15, h: .3 }, I: [-.1, .79], O: [.78, .25], crest: .05, warp: 1, cam: [.35, 1.05, 2.0], tgt: [.3, .6, 0] },
+  { key: 'bottle', name: 'wine bottle', shape: 'cyl', x0: -.036, x1: .036, A: Math.PI * .036 ** 2, base: .77, Hm: .27, fill: .22, D: 5, rho: 990, pv: 5000, col: 0x6a0f2a, s: .3, Qin: 1e-5,
+    rec: { name: 'wine glass', x: .36, base: .5, r: .042, h: .09 }, I: [0, .79], O: [.36, .55], crest: .08, warp: 1, cam: [.12, .85, .95], tgt: [.12, .68, 0] },
+  { key: 'cup', name: 'tantalus cup', shape: 'cyl', x0: -.04, x1: .04, A: Math.PI * .04 ** 2, base: .77, Hm: .12, fill: .02, D: 6, rho: 1000, pv: 2340, col: 0x4a90d0, s: .22, Qin: 1.5e-5, fixed: true,
+    rec: { name: 'bowl', x: 0, base: .56, r: .1, h: .06 }, I: [-.012, .774], O: [.012, .68], crest: .07, warp: 1, cam: [.0, .85, .55], tgt: [0, .74, 0] },
+  { key: 'pond', name: 'pond over a dam', shape: 'box', x0: -9, x1: -.6, dz: 8, A: 2000, base: .5, Hm: 4.5, fill: 3.5, D: 150, rho: 1000, pv: 2340, col: 0x3a7a8a, s: 8, Qin: .05,
+    rec: null, I: [-3, 1.5], O: [5, .3], crest: .3, warp: 1000, cam: [1, 6, 18], tgt: [0, 2.5, 0], pond: true },
+];
+let oi = 0, O = OBJ[0];
+
+// ---------- scene ----------
+W.floor.material.color.set(0x15141c); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const glassM = () => new THREE.MeshPhysicalMaterial({ color: 0xcfe6ff, transparent: true, opacity: .16, roughness: .05, metalness: 0, side: THREE.DoubleSide, depthWrite: false });
+let gr = null, srcW, recW, recLine, hoseOuter, hoseInner, hI, hC, hO, stream, pour, bubbleM, fishM;
+let I = new THREE.Vector3(), Ov = new THREE.Vector3(), crestY = 1, zs = 1, zr = 0, v = 0, primed = false, pinched = false, fillF = 0, pouring = false;
+let curve = null, Lh = 1, L1 = .5, yc = 1, warp = 1, simT = 0, target = .6, pulses = 0, measure = null, bubble = null, wasLevel = false;
+const vessel = (shape, x0, x1, dz, h, col) => {
+  const geo = shape === 'box' ? new THREE.BoxGeometry(x1 - x0, 1, dz) : new THREE.CylinderGeometry((x1 - x0) / 2, (x1 - x0) / 2, 1, 32);
+  const glass = new THREE.Mesh(geo, glassM()); glass.scale.y = h; glass.position.set((x0 + x1) / 2, h / 2, 0);
+  const water = new THREE.Mesh(geo.clone(), new THREE.MeshPhysicalMaterial({ color: col, transparent: true, opacity: .7, roughness: .1 }));
+  water.position.x = (x0 + x1) / 2; water.userData.h = 'src'; return { glass, water };
+};
+function build() {
+  if (gr) W.scene.remove(gr); gr = new THREE.Group(); W.scene.add(gr);
+  const s = O.s;
+  if (O.pond) {
+    const bank = new THREE.Mesh(new THREE.BoxGeometry(9, O.base, 9), M_(0x3a3428)); bank.position.set(-4.8, O.base / 2, 0); gr.add(bank);
+    const sh = new THREE.Shape(); sh.moveTo(-.9, 0); sh.lineTo(-.6, O.base + O.Hm); sh.lineTo(.4, O.base + O.Hm); sh.lineTo(3.4, 0); sh.lineTo(-.9, 0);
+    const dam = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: 9, bevelEnabled: false }), M_(0x6a6458)); dam.position.z = -4.5; dam.castShadow = dam.receiveShadow = true; gr.add(dam);
+    const river = new THREE.Mesh(new THREE.BoxGeometry(8, .05, 3), M_(0x2a5a6a, { roughness: .2 })); river.position.set(7, .03, 0); gr.add(river);
+  } else if (O.key !== 'cup') {
+    const table = new THREE.Mesh(new THREE.BoxGeometry(O.key === 'tank' ? .9 : .5, .04, O.key === 'tank' ? .5 : .35), M_(0x5a3a24)); table.position.set(O.key === 'cup' ? 0 : (O.x0 + O.x1) / 2, O.base - .02 - (O.key === 'tank' ? .01 : 0), 0); table.receiveShadow = table.castShadow = true; gr.add(table);
+    for (const dx of [-1, 1]) { const leg = new THREE.Mesh(new THREE.BoxGeometry(.03, O.base - .04, .03), M_(0x4a2e1c)); leg.position.set(table.position.x + dx * (table.geometry.parameters.width / 2 - .03), (O.base - .04) / 2, 0); gr.add(leg); }
+  }
+  srcW = vessel(O.shape, O.x0, O.x1, O.dz || 0, O.Hm, O.col);
+  if (O.pond) { srcW.glass.visible = false; srcW.water.material.opacity = .85; }
+  srcW.glass.position.y += O.base; gr.add(srcW.glass, srcW.water);
+  if (O.key === 'bottle') { const neck = new THREE.Mesh(new THREE.CylinderGeometry(.013, .036, .06, 24, 1, true), glassM()); neck.position.y = O.base + O.Hm + .03; gr.add(neck); }
+  if (O.key === 'cup') { const stem = new THREE.Mesh(new THREE.CylinderGeometry(.016, .016, O.base - O.rec.base - O.rec.h, 12), glassM()); stem.position.y = (O.base + O.rec.base + O.rec.h) / 2; gr.add(stem);
+    const fig = new THREE.Mesh(new THREE.CylinderGeometry(.01, .012, .1, 12), M_(0xd8c8a0)); fig.position.set(0, O.base + .05, 0); gr.add(fig); }
+  if (O.rec) {
+    recW = vessel('cyl', O.rec.x - O.rec.r, O.rec.x + O.rec.r, 0, O.rec.h, O.col); recW.glass.position.y += O.rec.base; gr.add(recW.glass, recW.water);
+    if (O.rec.base > .2) { const st = new THREE.Mesh(new THREE.CylinderGeometry(O.rec.r * 1.2, O.rec.r * 1.4, O.rec.base, 20), M_(0x3a3a44)); st.position.set(O.rec.x, O.rec.base / 2, 0); gr.add(st); }
+    recLine = new THREE.Mesh(new THREE.TorusGeometry(O.rec.r * 1.01, Math.max(.0015, O.rec.r * .02), 6, 40), new THREE.MeshBasicMaterial({ color: 0xffd27a })); recLine.rotation.x = Math.PI / 2; recLine.position.x = O.rec.x; gr.add(recLine);
+  } else recW = null;
+  const hm = (c, r) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), M_(c, { emissive: c, emissiveIntensity: .25 })); gr.add(m); return m; };
+  hI = hm(0x9fd0ff, .022 * s); hI.userData.h = 'I'; hC = hm(0xffd27a, .022 * s); hC.userData.h = 'C'; hO = hm(0xa8f0b0, .022 * s); hO.userData.h = 'O';
+  [hI, hO].forEach(m => m.visible = !O.fixed);
+  stream = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 1, 10), new THREE.MeshPhysicalMaterial({ color: O.col, transparent: true, opacity: .6 })); gr.add(stream);
+  pour = stream.clone(); pour.material = stream.material; gr.add(pour);
+  bubbleM = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: .55 })); bubbleM.visible = false; gr.add(bubbleM);
+  fishM = null;
+  if (O.key === 'tank') { fishM = new THREE.Group(); const b = new THREE.Mesh(new THREE.SphereGeometry(.018, 12, 8), M_(0xff8a3a)); b.scale.set(1.6, .8, .6); fishM.add(b); const t = new THREE.Mesh(new THREE.ConeGeometry(.012, .02, 4), M_(0xff8a3a)); t.rotation.z = Math.PI / 2; t.position.x = -.035; fishM.add(t); gr.add(fishM); }
+  hoseOuter = hoseInner = null; rebuildHose();
+  W.controls.target.set(...O.tgt); W.camera.position.set(...O.cam);
+}
+const visR = () => Math.max(P.D / 2000, O.s * .006);
+function rebuildHose() {
+  const s = O.s, b = .05 * s;
+  let pts;
+  if (O.fixed) pts = [I.clone(), new THREE.Vector3(I.x, crestY - .006, 0), new THREE.Vector3(0, crestY, 0), new THREE.Vector3(Ov.x, crestY - .006, 0), new THREE.Vector3(Ov.x, O.base - .002, 0), Ov.clone()];
+  else {
+    const xc = O.x1 + .012 * s; pts = [I.clone()];
+    if (crestY - b - I.y > .003 * s) pts.push(new THREE.Vector3(I.x, crestY - b, 0));
+    pts.push(new THREE.Vector3((I.x + xc) / 2, crestY - b * .15, 0), new THREE.Vector3(xc, crestY, 0), new THREE.Vector3((xc + Ov.x) / 2, crestY - b * .15, 0));
+    if (crestY - b - Ov.y > .003 * s) pts.push(new THREE.Vector3(Ov.x, crestY - b, 0));
+    pts.push(Ov.clone());
+  }
+  curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+  const sp = curve.getSpacedPoints(160); Lh = curve.getLength(); let im = 0; sp.forEach((p, i) => { if (p.y > sp[im].y) im = i; }); yc = sp[im].y; L1 = Lh * im / 160;
+  if (hoseOuter) { gr.remove(hoseOuter, hoseInner); hoseOuter.geometry.dispose(); hoseInner.geometry.dispose(); }
+  const r = visR();
+  hoseOuter = new THREE.Mesh(new THREE.TubeGeometry(curve, 160, r, 10), new THREE.MeshPhysicalMaterial({ color: 0xdde8f0, transparent: true, opacity: .3, roughness: .2, depthWrite: false })); hoseOuter.userData.h = 'hose';
+  hoseInner = new THREE.Mesh(new THREE.TubeGeometry(curve, 160, r * .72, 8), new THREE.MeshStandardMaterial({ color: O.col, roughness: .2 }));
+  gr.add(hoseOuter, hoseInner); hI.position.copy(I); hO.position.copy(Ov); hC.position.set(O.fixed ? 0 : O.x1 + .012 * O.s, crestY + (O.fixed ? 0 : .03 * O.s), 0);
+}
+const crestRange = () => O.fixed ? [O.base + .02, O.base + O.Hm + .006] : [O.base + O.Hm + .02 * O.s, O.base + O.Hm + 12];
+const crestFromSl = u => { const [a, b] = crestRange(); return O.fixed ? a + (b - a) * u : a + (b - a) * u * u; };
+const slFromCrest = y => { const [a, b] = crestRange(), k = Math.max(0, Math.min(1, (y - a) / (b - a))); return O.fixed ? k : Math.sqrt(k); };
+
+// ---------- hydraulics ----------
+const area = () => Math.PI * (P.D / 1000) ** 2 / 4;
+const Ktot = () => 1 + P.Kin + P.f * Lh / (P.D / 1000);
+const overRec = () => O.rec && Math.abs(Ov.x - O.rec.x) < O.rec.r * .9 && Ov.y < O.rec.base + O.rec.h + .3 * O.s;
+const submerged = () => overRec() && Ov.y < zr;
+const head = () => zs - (submerged() ? zr : Ov.y);
+const crestP = vv => PATM - O.rho * g * (yc - zs) - (1 + P.Kin + P.f * L1 / (P.D / 1000)) * .5 * O.rho * vv * vv;
+const maxLift = () => (PATM - O.pv) / (O.rho * g);
+function prime(auto) {
+  if (primed) return;
+  if (I.y > zs - visR()) { if (!auto) W.toast('the inlet is out of the liquid'); return; }
+  if (crestP(0) < O.pv) { W.toast(`cannot fill it: the crest is ${(yc - zs).toFixed(1)} m up, more than ${maxLift().toFixed(1)} m`); found('barometric'); blip(140, .3, .06, 'square'); return; }
+  primed = true; v = 0; fillF = Math.max(fillF, .01); blip(auto ? 700 : 520, .15);
+  measure = !pouring && !submerged() && head() > 0 ? { t0: simT, H0: head(), K: Ktot(), A: O.A, a: area() } : null;
+  if (O.fixed) W.toast('it starts by itself');
+}
+function brk(why) {
+  if (!primed) return; primed = false; v = 0; bubble = null; blip(170, .2, .07, 'square');
+  if (why === 'gulp') { W.toast('air at the inlet · it stops'); found('gulp');
+    if (measure) { const H1 = head(); measure.done = { t: simT - measure.t0, pred: 2 * measure.A / measure.a * Math.sqrt(measure.K / (2 * g)) * (Math.sqrt(measure.H0) - Math.sqrt(Math.max(0, H1))), H0: measure.H0, H1 }; lastMeasure = measure.done; }
+    if (O.fixed) { pulses++; if (zs - O.base < .01) found('tantalus'); if (pulses >= 3) found('pulse'); }
+    if (!O.fixed && zs - O.base < Math.max(.01, .03 * O.Hm) && I.y - O.base < .03 * O.Hm + .01) found('empty');
+  } else if (why === 'reverse') { W.toast('outlet above the surface: it ran back'); found('reverse'); }
+  else if (why === 'cav') { W.toast(`the column tears at the crest: ${(crestP(v) / 1000).toFixed(1)} kPa`); found('barometric'); }
+  else if (why === 'bubble') W.toast('an air pocket at the crest broke it');
+  measure = null;
+}
+let lastMeasure = null;
+function step(h) {
+  if (primed && !pinched) {
+    const H = head(), K = Ktot() + (bubble ? 6 * Math.sin(Math.PI * Math.min(1, bubble.t / 3)) : 0);
+    v += h * (g * H - K * v * Math.abs(v) / 2) / Lh;
+  } else v = 0;
+  const Q = primed ? v * area() : 0, Qin = pouring ? O.Qin : 0;
+  zs += h * (Qin - Q) / O.A;
+  if (O.rec && overRec() && primed) zr += h * Q / (Math.PI * O.rec.r ** 2);
+  if (zs < O.base) zs = O.base;
+  if (zs > O.base + O.Hm) { zs = O.base + O.Hm; if (!spillT) { W.toast(O.fixed ? 'the cup overflows: crest above the rim' : 'it overflows'); spillT = 2; } }
+  if (O.rec) { if (zr < O.rec.base) zr = O.rec.base; if (zr > O.rec.base + O.rec.h) { zr = O.rec.base + O.rec.h; if (!spillT) { W.toast(`the ${O.rec.name} overflows`); spillT = 2; } } }
+  simT += h;
+  if (primed) {
+    if (I.y > zs - .4 * visR()) brk('gulp');
+    else if (v < -.02 && !submerged()) brk('reverse');
+    else if (crestP(v) < O.pv) brk('cav');
+  }
+  if (O.fixed && !primed && zs >= yc) prime(true);
+}
+let spillT = 0;
+
+// ---------- slider: crest height ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() { ticksEl.innerHTML = ''; for (let k = 1; k < 10; k++) { const i = document.createElement('i'); i.style.left = k * 10 + '%'; ticksEl.appendChild(i); } if (!O.fixed) { const h = document.createElement('i'); h.className = 'hot'; h.style.left = slFromCrest(O.base + O.fill + maxLift()) * 100 + '%'; ticksEl.appendChild(h); } }
+sl.oninput = () => { crestY = crestFromSl(+sl.value); measure = null; rebuildHose(); };
+
+// ---------- objects ----------
+function setObj(i) {
+  oi = i; O = OBJ[i]; W.setParam('D', O.D); zs = O.base + O.fill; zr = O.rec ? O.rec.base : 0; v = 0; primed = pinched = false; fillF = 0; pulses = 0; measure = null; bubble = null; pouring = false;
+  I.set(O.I[0], O.I[1], 0); Ov.set(O.O[0], O.O[1], 0); crestY = O.fixed ? O.base + O.crest : O.base + O.Hm + O.crest;
+  warp = O.warp; target = rnd(.4, .85); simT = 0; build(); sl.value = slFromCrest(crestY); setTicks(); W.clear();
+  W.toast(O.name + (warp > 1 ? ` · time ×${warp}` : ''));
+}
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => [hI, hC, hO, hoseOuter, srcW.water].filter(m => m && m.visible), {
+  start: (h, e) => { drg = { k: h.object.userData.h, sx: e.clientX, sy: e.clientY, moved: 0 }; },
+  move: (p, h, e) => {
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.moved < 5) return;
+    const s = O.s, k = drg.k; measure = null;
+    if (k === 'I' && !O.fixed) { I.x = Math.max(O.x0 + .02 * s, Math.min(O.x1 - .02 * s, p.x)); I.y = Math.max(O.base + .006 * s, Math.min(crestY - .03 * s, p.y)); }
+    else if (k === 'O' && !O.fixed) {
+      Ov.x = Math.max(O.x1 + .05 * s, p.x); Ov.y = Math.max(.01, Math.min(crestY - .03 * s, p.y));
+      if (O.rec && Math.abs(Ov.x - O.rec.x) < O.rec.r * 1.6 && Ov.y < O.rec.base + O.rec.h + .1 * s) { if (Ov.x !== O.rec.x) blip(880, .04, .03); Ov.x = O.rec.x; Ov.y = Math.max(O.rec.base + .01 * s, Ov.y); }
+    } else if (k === 'C') { const [a, b] = crestRange(); crestY = Math.max(a, Math.min(b, p.y)); sl.value = slFromCrest(crestY); }
+    else return;
+    rebuildHose();
+  },
+  end: () => { const d = drg; drg = null; if (!d || d.moved >= 5) return; if (d.k === 'hose') togglePinch(); else if (d.k === 'src') togglePour(); else if (d.k === 'I' || d.k === 'O') prime(); },
+});
+function togglePour() { pouring = !pouring; measure = null; blip(pouring ? 600 : 400, .06); W.toast(pouring ? 'tap on' : 'tap off'); }
+function togglePinch() { pinched = !pinched; blip(pinched ? 300 : 450, .08); W.toast(pinched ? 'pinched' : 'released'); if (pinched) measure = null; }
+
+// ---------- keyboard ----------
+OBJ.forEach((o, i) => W.key(String(i + 1), o.name, () => setObj(i)));
+W.key('Space', 'suck the hose full (prime)', () => prime());
+W.key('k', 'pinch / release the hose', togglePinch);
+W.key('f', 'tap on / off (or click the liquid)', togglePour);
+W.key('Enter', 'serve the glass (score)', serve);
+W.key('t', 'time ×1 / ×10 / ×100 / ×1000', () => { const L = [1, 10, 100, 1000]; warp = L[(L.indexOf(warp) + 1) % L.length]; W.toast('time ×' + warp); });
+W.key('i', 'inlet up', () => nudge('I', 0, 1)); W.key('j', 'inlet down', () => nudge('I', 0, -1));
+W.key('o', 'outlet up', () => nudge('O', 0, 1)); W.key('l', 'outlet down', () => nudge('O', 0, -1));
+W.key(',', 'outlet left', () => nudge('O', -1, 0)); W.key('.', 'outlet right', () => nudge('O', 1, 0));
+W.key('a', 'refill the source', () => { zs = O.base + O.fill; W.toast('refilled'); });
+W.key('p', 'preset: pond over a dam, Ø150 mm', () => setObj(3));
+function nudge(k, dx, dy) {
+  if (O.fixed) return; const s = O.s * .02; measure = null;
+  if (k === 'I') { I.y = Math.max(O.base + .006 * O.s, Math.min(crestY - .03 * O.s, I.y + dy * s)); }
+  else { Ov.x = Math.max(O.x1 + .05 * O.s, Ov.x + dx * s * 2); Ov.y = Math.max(.01, Math.min(crestY - .03 * O.s, Ov.y + dy * s)); if (O.rec && Math.abs(Ov.x - O.rec.x) < O.rec.r * 1.6) Ov.x = O.rec.x; }
+  rebuildHose();
+}
+function serve() {
+  if (!O.rec) { W.toast('no glass here'); return; }
+  const f = (zr - O.rec.base) / O.rec.h, err = Math.abs(f - target);
+  if (f < .05) { W.toast(`the ${O.rec.name} is empty`); return; }
+  if (err < .03 && !(primed && !pinched && Math.abs(v) > .01)) win(Math.round(25 * (1 - err / .03)) + 5, `filled to ${(f * 100).toFixed(0)} % (line ${(target * 100).toFixed(0)} %)`);
+  else W.toast(err < .03 ? 'still running · pinch or stop it first' : `${(f * 100).toFixed(0)} % · the line was ${(target * 100).toFixed(0)} %`);
+  if (err < .03 && primed && !pinched && Math.abs(v) > .01) return;
+  zr = O.rec.base; target = rnd(.4, .85);
+}
+
+// ---------- idle ----------
+const idleO = new Drift(0, 1, 5, 14); let idleNext = 0;
+
+// ---------- loop ----------
+const tmpV = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+const setCyl = (m, a, b, r) => { tmpV.subVectors(b, a); const L = tmpV.length(); m.position.copy(a).addScaledVector(tmpV, .5); m.scale.set(r, Math.max(1e-4, L), r); m.quaternion.setFromUnitVectors(UP, tmpV.normalize()); };
+let gurgle = 0, rowT = 0;
+setObj(0);
+W.run(dt => {
+  if (W.idle) {
+    if (performance.now() / 1000 > idleNext) { idleNext = performance.now() / 1000 + rnd(8, 18); if (!primed) { if (O.fixed) pouring = true; else prime(true); } if (zs - O.base < .2 * O.Hm) zs = O.base + O.fill; }
+    if (!O.fixed && O.rec) { Ov.y = O.rec.base + .02 * O.s + idleO.update(dt) * (O.base - O.rec.base); rebuildHose(); }
+  }
+  spillT = Math.max(0, spillT - dt);
+  // physics with adaptive substeps
+  let left = dt * warp, n = 0;
+  while (left > 1e-9 && n < 4000) { const hm = Math.min(.05, .2 * Lh / (Ktot() * Math.abs(v) + .05), left); step(hm); left -= hm; n++; }
+  // rare: dissolved air comes out at the crest
+  if (primed && !pinched && Math.abs(v) > .05 && !bubble && Math.random() < dt / 240 * (crestP(v) < 50e3 ? 4 : 1)) { bubble = { t: 0 }; }
+  if (bubble) { bubble.t += dt; if (bubble.t > 3) { if (crestP(v) < 40e3) brk('bubble'); else { W.toast('a bubble of air went over the crest'); found('outgas'); } bubble = null; } }
+  // visuals
+  fillF = primed ? Math.min(1, fillF + dt * 2) : Math.max(0, fillF - dt * 1.5);
+  hoseInner.visible = fillF > 0; hoseInner.geometry.setDrawRange(0, Math.floor(hoseInner.geometry.index.count * fillF / 3) * 3);
+  hoseInner.material.color.set(pinched ? 0x888899 : O.col);
+  const hw = zs - O.base; srcW.water.scale.y = Math.max(1e-4, hw); srcW.water.position.y = O.base + hw / 2;
+  if (O.rec) { const hr = zr - O.rec.base; recW.water.scale.y = Math.max(1e-4, hr); recW.water.position.y = O.rec.base + hr / 2; recW.water.visible = hr > 1e-4; recLine.position.y = O.rec.base + target * O.rec.h; }
+  const Q = primed ? v * area() : 0, r = visR();
+  stream.visible = Q > 0 && fillF > .95 && !submerged();
+  if (stream.visible) { const yb = overRec() ? zr : 0; setCyl(stream, Ov, new THREE.Vector3(Ov.x, yb, 0), r * Math.min(.8, .3 + Math.abs(v) * .3)); }
+  pour.visible = pouring; if (pouring) setCyl(pour, new THREE.Vector3((O.x0 + O.x1) / 2 + (O.fixed ? .02 : 0), O.base + O.Hm + .15 * O.s, 0), new THREE.Vector3((O.x0 + O.x1) / 2 + (O.fixed ? .02 : 0), zs, 0), r * .8);
+  bubbleM.visible = !!bubble; if (bubble) { const k = Math.sin(Math.PI * Math.min(1, bubble.t / 3)); bubbleM.position.set(O.fixed ? 0 : O.x1 + .012 * O.s, yc, 0); bubbleM.scale.setScalar(r * (.4 + .9 * k)); }
+  if (fishM) { const tt = performance.now() / 1000; fishM.position.set(-.12 + .14 * Math.sin(tt * .3), Math.min(zs - .03, O.base + .12 + .05 * Math.sin(tt * .5)), .05 * Math.cos(tt * .3)); fishM.rotation.y = Math.cos(tt * .3) > 0 ? Math.PI : 0; fishM.visible = zs - O.base > .05; }
+  if (soundOn && Q > 0 && (gurgle -= dt) < 0) { gurgle = rnd(.05, .3) / Math.min(4, 1 + Math.abs(v)); blip(rnd(120, 260), .05, .02); }
+  // level reached
+  const lv = primed && submerged() && Math.abs(head()) < .002 * O.s; if (lv && !wasLevel) found('level'); wasLevel = lv;
+  // readouts
+  const H = head(), pc = crestP(v), qs = Math.abs(Q) >= 1e-3 ? `${(Q * 1000).toFixed(1)} L/s` : `${(Q * 1e6).toFixed(1)} mL/s`;
+  tl.textContent = `crest ${(yc - zs).toFixed(yc - zs > 2 ? 1 : 3)} m above the surface · ${primed ? (pinched ? 'pinched' : qs) : 'empty hose'} · crest ${pc < O.pv ? 'below vapour pressure' : (pc / 1000).toFixed(1) + ' kPa'}${warp > 1 ? ' · ×' + warp : ''}`;
+  goal(O.fixed ? `turn the tap on (f) and watch the cup · pulses ${pulses}` : O.rec ? `fill the ${O.rec.name} to the yellow line, then enter` : `drain the pond · ${(simT / 3600).toFixed(1)} h`);
+  if ((rowT += dt) > .1) { rowT = 0; W.record({ t: +simT.toFixed(3), Q: Q * 1000, H, pc: pc / 1000, pv: O.pv / 1000 }); }
+  if (Math.floor(simT * 4 / warp) !== Math.floor((simT - dt * warp) * 4 / warp)) {
+    const K = Ktot(), vs = H > 0 ? Math.sqrt(2 * g * H / K) : 0, a = area();
+    const H1 = I.y + .4 * visR() - (submerged() ? zr : Ov.y), td = H > 0 && H1 > 0 && !submerged() ? 2 * O.A / a * Math.sqrt(K / (2 * g)) * (Math.sqrt(H) - Math.sqrt(Math.max(0, Math.min(H, H1)))) : NaN;
+    const loss1 = 1 + P.Kin + P.f * L1 / (P.D / 1000), liftFlow = maxLift() - loss1 * vs * vs / (2 * g), pcS = crestP(vs);
+    const util = (PATM - pcS) / (PATM - 30e3), hm = t => t > 7200 ? (t / 3600).toFixed(2) + ' h' : t > 120 ? (t / 60).toFixed(1) + ' min' : t.toFixed(1) + ' s';
+    W.check(`${O.name}: A = ${O.A.toPrecision(3)} m², hose Ø ${P.D} mm, L = ${Lh.toFixed(3)} m (crest at ${L1.toFixed(3)} m), ρ = ${O.rho}, p_v = ${(O.pv / 1000).toFixed(1)} kPa
+K = 1 + ${P.Kin} + f·L/D = ${K.toFixed(2)}
+head H = ${H.toFixed(4)} m
+steady v = √(2gH/K) = ${vs.toFixed(4)} m/s  ·  sim v = ${v.toFixed(4)} m/s${primed && vs > 0 && !pinched ? `  ratio ${(v / vs).toFixed(4)} ${Math.abs(v / vs - 1) < .005 ? '✓' : '(settling)'}` : ''}
+Q = ${(vs * a * 1000).toFixed(3)} L/s steady
+crest: z_c − z_s = ${(yc - zs).toFixed(3)} m, p_c (steady) = ${(pcS / 1000).toFixed(2)} kPa abs
+static lift limit (p_atm − p_v)/ρg = ${maxLift().toFixed(2)} m · with this flow ${liftFlow.toFixed(2)} m
+drain to the inlet (closed form, outlet free) = ${isNaN(td) ? '—' : hm(td)}
+${lastMeasure ? `last full drain: sim ${hm(lastMeasure.t)} vs formula ${hm(lastMeasure.pred)}  ratio ${(lastMeasure.t / lastMeasure.pred).toFixed(4)} (start-up inertia adds a little)` : 'last full drain: — (prime with the outlet free and leave it alone)'}
+inspector: crest vacuum ${((PATM - pcS) / (O.rho * g)).toFixed(2)} m of liquid, limit 7 m (p_c ≥ 30 kPa)
+  utilisation ${(util * 100).toFixed(0)} % · cavitation ${pcS > O.pv ? 'no' : 'YES'} · ${util <= 1 && pcS > O.pv ? 'pass' : 'FAIL'}`);
+  }
+});
+</script></body></html>

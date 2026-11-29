@@ -85,6 +85,15 @@ W.drag(() => [railHit, ...bobHits], {
 const phase0b = () => P.B * Math.sin(phase);
 const railB = () => hand ? hand.b : P.B * Math.sin(phase);
 
+// ---------- keyboard ----------
+let ksel = 6;
+const kpick = d => { bobs[ksel].scale.setScalar(1); ksel = cl(ksel + d, 0, N - 1); bobs[ksel].scale.setScalar(1.6); W.toast(`pendulum ${ksel + 1} · L = ${L[ksel].toFixed(2)} m · ω = ${w[ksel].toFixed(2)} rad/s`); };
+W.key('ArrowLeft', 'select shorter pendulum', () => kpick(-1));
+W.key('ArrowRight', 'select longer pendulum', () => kpick(1));
+W.key('Space', 'shake at the selected pendulum’s pace', () => { glide = w[ksel]; W.toast(`shaking at pendulum ${ksel + 1} · ω = ${w[ksel].toFixed(2)} rad/s`); });
+W.key('p', 'pull the selected bob aside and release', () => { S[ksel] = [railB() + .3 * L[ksel], 0]; tSince = 0; });
+W.key('s', 'sound on/off', () => snd.onclick());
+
 const drive = new Drift(1.8, 6.5, 6, 18);
 let lastW = P.W, lastZ = P.z, lastB = P.B, win = 0;
 W.run(dt => {

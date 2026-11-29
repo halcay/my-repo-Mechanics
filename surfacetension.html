@@ -1,0 +1,423 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="10" step=".05" value="0"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+// ---------- constants (SI) ----------
+const RHO = 1000, G = 9.81, MU = 1e-3, G0 = .072, GC = .028, BSZ = .0074, ASZ = .157;   // γ in N/m, c in mg/L
+const gam = c => Math.max(GC, G0 - BSZ * Math.log(1 + c / ASZ));                       // Szyszkowski, floored at γ_cmc
+const doseFor = gf => gf >= G0 ? 0 : gf <= GC ? Infinity : ASZ * (Math.exp((G0 - gf) / BSZ) - 1) / 10;   // drops/L giving γ = gf
+const XS = (() => { let x = 1.2; for (let i = 0; i < 30; i++) x -= (x * Math.tanh(x) - 1) / (Math.tanh(x) + x / Math.cosh(x) ** 2); return x; })();
+const HR_MAX = 2 * XS / Math.cosh(XS);   // 1.3255…
+
+const W = world({
+  title: 'Surface Tension', line: '1–5 pick a scene · drag things onto the water, gently · s adds a drop of soap · space does the main thing · enter calls it',
+  eq: '$$F_{max}=\\gamma\\,L_c\\quad(\\text{vertical pull, }L_c=\\text{contact line}),\\qquad \\text{floats if }\\ mg-F_b\\le\\gamma L_c$$$$\\gamma(c)=\\gamma_0-RT\\Gamma_\\infty\\ln\\!\\Big(1+\\frac ca\\Big)\\ \\ge\\gamma_{cmc}\\qquad(\\text{Szyszkowski})$$$$\\ell_c=\\sqrt{\\frac{\\gamma}{\\rho g}},\\qquad h_{puddle}=2\\ell_c\\sin\\frac{\\theta}{2},\\qquad V_{drop}=\\frac{2\\pi r\\gamma f}{\\rho g}\\ \\ (\\text{Tate},\\ f\\approx0.6)$$$$F_{boat}=(\\gamma_{water}-\\gamma_{soap})\\,w,\\qquad F_{drag}=0.664\\sqrt{\\rho\\mu L}\\,b\\,v^{3/2}$$$$r(z)=a\\cosh\\frac za,\\quad R=a\\cosh\\frac h{2a}\\ \\Rightarrow\\ \\frac hR\\le\\frac{2x^*}{\\cosh x^*}=1.3255,\\ \\ x^*\\tanh x^*=1$$$$\\text{film colour: }\\ R(\\lambda)\\propto\\sin^2\\frac{2\\pi n t}{\\lambda}$$',
+  notes: '<b>in the world</b> · water striders and pond skaters, detergent run-off drowning pond insects, wetting agents in crop sprays and paints, why washing-up liquid lets water get into grease, the classroom drops-on-a-coin count, soap films as minimal-surface computers (tent roofs were form-found with them). Preset P: a water strider of 10 mg standing on 44 mm of leg (wetted on both sides, so L_c = 88 mm) on clean water, γ = 72 mN/m: F_max = γL_c = 6.3 mN ≈ 650 mg of load. The inspector line gives the utilisation and the soap dose at which it would go under. 1 drop of dish soap per litre ≈ 10 mg/L of surfactant.<br><b>approximate</b> · the capillary force is taken at its vertical maximum γL_c (no contact-angle limit, and meniscus buoyancy — Keller\'s theorem — is ignored, so flat objects like foil or coins are under-predicted); wires get the buoyancy of half their own volume. Breaking through on impact is a scripted threshold (util + (v/0.45 m/s)² > 1). The surfactant curve is one fitted Szyszkowski law for a generic dish soap (γ_cmc = 28 mN/m reached near 6 drops/L), spread evenly. Soap boat: Blasius laminar drag on one face of the card, the boat releases its soap over ≈ 2.5 s into the 1.1 L dish, rotation damping is a rough fit. Coin dome: a flat puddle πR²h pinned at the rim with edge angle 100° (clean) down to 60° (soapy). Film thickness follows an invented drainage law; burst timing is random. Exact: the catenoid limit 1.3255, Goldschmidt 1.055 and the film area formula.',
+  params: { mass: { v: 10, min: 2, max: 40, step: 1, label: 'insect mass', unit: 'mg' }, lc: { v: 44, min: 5, max: 120, step: 1, label: 'leg on water', unit: 'mm' }, rice: { v: 25, min: 10, max: 40, step: 1, label: 'rice grain', unit: 'mg' }, wire: { v: 1, min: .4, max: 2, step: .05, label: 'wire Ø', unit: 'mm' }, tip: { v: 1.2, min: .5, max: 3, step: .1, label: 'dropper tip r', unit: 'mm' } },
+  plots: [{ label: 'γ (mN/m) and utilisation (%)', keys: ['gamma', 'util'] }],
+  cam: [.12, .2, .3], target: [0, .045, 0], integrator: null,
+  onParam: k => { if (k === 'wire') buildFloat(); },
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'surfacetension', DISC = { soapsink: 'one drop of soap and it sinks', gentle: 'dropped too hard: it breaks through', tissue: 'the tissue trick', nail: 'too thick to float', pepper: 'pepper flees from soap', twice: 'the same water will not drive it twice', spin: 'an off-centre notch: it spins', overload: 'the strider goes under', soapcoin: 'soapy drops: a lower dome, smaller drops', goldschmidt: 'past 1.055 two discs would be smaller — the film holds anyway', collapse: 'past 1.3255 the catenoid cannot exist', black: 'black film: thinner than a quarter wavelength', satellite: 'a satellite bubble (rare)' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg, extra = {}) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, ...extra, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine', f2) { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; if (f2) o.frequency.exponentialRampToValueAtTime(f2, actx.currentTime + d); gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+const plip = () => blip(rnd(700, 900), .09, .05, 'sine', 1600);
+const thud = () => blip(140, .25, .07, 'triangle', 60);
+const pop = () => blip(2400, .05, .06, 'square', 600);
+
+// ---------- scene ----------
+W.floor.material.color.set(0x1a1820); W.grid.visible = false;
+const V3 = THREE.Vector3, M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const YT = .02, RD = .12, YW = YT + .025;
+const desk = new THREE.Mesh(new THREE.BoxGeometry(1.0, .02, .5), M_(0x5a3a24)); desk.position.y = .01; desk.receiveShadow = true; W.scene.add(desk);
+const dish = new THREE.Mesh(new THREE.CylinderGeometry(RD + .003, RD + .003, .03, 72, 1, true), new THREE.MeshPhysicalMaterial({ color: 0xcfe8ff, transparent: true, opacity: .16, roughness: .05, side: THREE.DoubleSide })); dish.position.y = YT + .015; W.scene.add(dish);
+const dishB = new THREE.Mesh(new THREE.CircleGeometry(RD + .003, 72), M_(0x8aa0b0, { transparent: true, opacity: .4 })); dishB.rotation.x = -Math.PI / 2; dishB.position.y = YT + .0005; W.scene.add(dishB);
+const wg = new THREE.RingGeometry(1e-4, RD, 128, 48), wpos = wg.attributes.position, w0 = Float32Array.from(wpos.array);
+const waterMat = new THREE.MeshPhysicalMaterial({ color: 0x4f88b8, transparent: true, opacity: .55, roughness: .06, side: THREE.DoubleSide });
+const water = new THREE.Mesh(wg, waterMat); water.rotation.x = -Math.PI / 2; water.position.y = YW; W.scene.add(water);
+let dents = [], ripples = [];
+const segD = (x, z, a, b) => { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1e-12; const s = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2)); return Math.hypot(x - a[0] - s * dx, z - a[1] - s * dz); };
+const ripple = (x, z, A) => { ripples.push({ x, z, t0: W.t, A }); if (ripples.length > 8) ripples.shift(); };
+function updWater(t) {
+  const a = wpos.array;
+  for (let i = 0; i < wpos.count; i++) {
+    const X = w0[i * 3], Z = -w0[i * 3 + 1]; let h = 0;
+    for (const d of dents) { let q = Infinity; const p = d.pts; if (p.length === 1) q = Math.hypot(X - p[0][0], Z - p[0][1]); else for (let k = 0; k < p.length - 1; k++) q = Math.min(q, segD(X, Z, p[k], p[k + 1])); if (q < d.l * 6) h -= d.d * Math.exp(-q / d.l); }
+    for (const r of ripples) { const age = t - r.t0, fr = .12 * age, rr = Math.hypot(X - r.x, Z - r.z); if (rr < fr) h += r.A * Math.exp(-age * 1.5) * Math.sin(500 * (rr - fr)) * Math.exp(-(fr - rr) * 40); }
+    a[i * 3 + 2] = h;
+  }
+  wpos.needsUpdate = true; wg.computeVertexNormals();
+}
+
+// ---------- pepper ----------
+const NPEP = 400, pepG = new THREE.BufferGeometry(), pepP = new Float32Array(NPEP * 3), pepV = new Float32Array(NPEP * 2);
+pepG.setAttribute('position', new THREE.BufferAttribute(pepP, 3));
+const pepper = new THREE.Points(pepG, new THREE.PointsMaterial({ color: 0x1a1410, size: .0018 })); pepper.visible = false; W.scene.add(pepper);
+function sprinkle() { for (let i = 0; i < NPEP; i++) { const r = Math.sqrt(Math.random()) * (RD - .006), f = Math.random() * 6.283; pepP.set([r * Math.cos(f), YW + .0004, r * Math.sin(f)], i * 3); pepV[i * 2] = pepV[i * 2 + 1] = 0; } pepG.attributes.position.needsUpdate = true; pepper.visible = true; }
+function pepperKick(px, pz) { if (!pepper.visible) return; for (let i = 0; i < NPEP; i++) { const dx = pepP[i * 3] - px, dz = pepP[i * 3 + 2] - pz, r = Math.hypot(dx, dz) + 1e-4, k = .35 * Math.exp(-r / .05); pepV[i * 2] += dx / r * k; pepV[i * 2 + 1] += dz / r * k; } found('pepper'); }
+function stepPepper(dt) { if (!pepper.visible) return; const d = Math.exp(-2.5 * dt); for (let i = 0; i < NPEP; i++) { let x = pepP[i * 3] + pepV[i * 2] * dt, z = pepP[i * 3 + 2] + pepV[i * 2 + 1] * dt; const r = Math.hypot(x, z), m = RD - .003; if (r > m) { x *= m / r; z *= m / r; } pepP[i * 3] = x; pepP[i * 3 + 2] = z; pepV[i * 2] *= d; pepV[i * 2 + 1] *= d; } pepG.attributes.position.needsUpdate = true; }
+
+// ---------- state ----------
+let mode = 1, dose = 0, gamma = G0, soapT = -9;
+const lcap = () => Math.sqrt(gamma / (RHO * G));
+const groups = [0, 1, 2, 3, 4, 5].map(() => { const g = new THREE.Group(); W.scene.add(g); return g; });
+
+// ---------- 1: floating things ----------
+function clipPts() {
+  const Q = [], line = (a, b) => { const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.5); for (let i = 0; i < n; i++) { const s = i / n; Q.push([a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s]); } };
+  const arc = (c, r, f0, f1) => { const n = Math.ceil(Math.abs(f1 - f0) * r); for (let i = 0; i < n; i++) { const f = f0 + (f1 - f0) * i / n; Q.push([c[0] + r * Math.cos(f), c[1] + r * Math.sin(f)]); } };
+  line([8, -1], [-12, -1]); arc([-12, .5], 1.5, -Math.PI / 2, -1.5 * Math.PI); line([-12, 2], [13, 2]); arc([13, -.5], 2.5, Math.PI / 2, -Math.PI / 2); line([13, -3], [-14, -3]); arc([-14, .5], 3.5, -Math.PI / 2, -1.5 * Math.PI); line([-14, 4], [6, 4]); Q.push([6, 4]);
+  return Q.map(([x, z]) => [x / 1000, z / 1000 - .0005]);
+}
+const CLIP = clipPts(), CLIPLEN = CLIP.reduce((s, p, i) => i ? s + Math.hypot(p[0] - CLIP[i - 1][0], p[1] - CLIP[i - 1][1]) : 0, 0);
+const FL = [{ key: 'needle', name: 'darning needle', len: .04 }, { key: 'clip', name: 'paper clip' }, { key: 'nail', name: 'small nail', len: .03, dfix: 2 }];
+let fi = 1, fo = { mesh: null, x: 0, z: .17, y: YT, yaw: .3, st: 'table', vy: 0, hh: .02, tissue: null, soapAtFloat: false };
+let hoverSpeed = 0;
+function flProps(o = FL[fi]) { const d = (o.dfix || P.wire) / 1000, r = d / 2, Lw = o.key === 'clip' ? CLIPLEN : o.len; return { d, Lw, Wt: 7850 * Math.PI * r * r * Lw * G, Fb: RHO * G * Math.PI * r * r / 2 * Lw, Lc: 2 * Lw + (o.key === 'clip' ? 0 : Math.PI * d) }; }
+const localPts = () => { const o = FL[fi]; return o.key === 'clip' ? CLIP : [[-o.len / 2, 0], [o.len / 2, 0]]; };
+const worldPts = () => { const c = Math.cos(fo.yaw), s = Math.sin(fo.yaw); return localPts().map(([lx, lz]) => [fo.x + lx * c + lz * s, fo.z - lx * s + lz * c]); };
+function buildFloat() {
+  if (fo.mesh) groups[1].remove(fo.mesh);
+  const o = FL[fi], p = flProps(), rv = Math.max(p.d / 2, .0006), mat = M_(o.key === 'clip' ? 0xd8dce4 : 0xb8bcc8, { metalness: .85, roughness: .25 });
+  let m;
+  if (o.key === 'clip') m = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(CLIP.map(q => new V3(q[0], 0, q[1]))), 400, rv, 6), mat);
+  else { m = new THREE.Group(); const c = new THREE.Mesh(new THREE.CylinderGeometry(rv, rv, o.len, 10), mat); c.rotation.z = Math.PI / 2; m.add(c);
+    if (o.key === 'nail') { const h = new THREE.Mesh(new THREE.CylinderGeometry(.002, .002, .0006, 16), mat); h.rotation.z = Math.PI / 2; h.position.x = o.len / 2; m.add(h); }
+    else { const e = new THREE.Mesh(new THREE.TorusGeometry(.0008, .00025, 6, 12), mat); e.rotation.x = Math.PI / 2; e.position.x = o.len / 2 - .002; m.add(e); } }
+  m.traverse(q => { q.castShadow = true; q.userData.fl = true; }); groups[1].add(m); fo.mesh = m;
+}
+const tissueM = new THREE.Mesh(new THREE.PlaneGeometry(.055, .055), new THREE.MeshStandardMaterial({ color: 0xf4f2ea, transparent: true, opacity: .9, side: THREE.DoubleSide, roughness: 1 })); tissueM.rotation.x = -Math.PI / 2; tissueM.visible = false; groups[1].add(tissueM);
+function floatReset() { fo.st = 'table'; fo.x = 0; fo.z = .17; fo.yaw = rnd(-.4, .4); fo.vy = 0; fo.tissue = null; tissueM.visible = false; buildFloat(); }
+function sinkIt(why) { fo.st = 'sink'; thud(); ripple(fo.x, fo.z, .0008); if (why) found(why); W.toast(why === 'gentle' ? 'it broke through · lower it slowly' : FL[fi].key === 'nail' ? 'too heavy for the surface' : 'it sinks'); }
+function stepFloat(dt) {
+  const p = flProps(), u = (p.Wt - p.Fb) / (gamma * p.Lc), lc = lcap();
+  if (fo.st === 'held') { hoverSpeed *= Math.exp(-dt * 6); const tgt = hoverSpeed > .05 ? .02 : .0004; fo.hh += Math.sign(tgt - fo.hh) * Math.min(Math.abs(tgt - fo.hh), (tgt > fo.hh ? .08 : .01) * dt); fo.y = YW + fo.hh + p.d / 2; }
+  else if (fo.st === 'fall') {
+    fo.vy -= G * dt; fo.y += fo.vy * dt; const onW = Math.hypot(fo.x, fo.z) < RD - .01, surf = (onW ? YW : YT) + p.d / 2;
+    if (fo.y <= surf) { fo.y = surf; if (!onW) fo.st = 'table'; else { const v = -fo.vy; ripple(fo.x, fo.z, Math.min(.0012, v * .002)); plip();
+      if (fo.tissue) { fo.st = 'float'; } else if (u + (v / .45) ** 2 > 1) sinkIt(u < 1 ? 'gentle' : FL[fi].key === 'nail' ? 'nail' : null); else { fo.st = 'float'; fo.soapAtFloat = dose; W.toast(`floats · ${(u * 100).toFixed(0)} % of what the surface can hold`); } } }
+  } else if (fo.st === 'float') {
+    if (fo.tissue) { fo.tissue.t += dt; const k = fo.tissue.t / 3; tissueM.position.set(fo.x, YW + .0002 - Math.max(0, k - .7) * .03, fo.z); tissueM.material.opacity = Math.max(0, .9 - Math.max(0, k - .6) * 1.5); if (k > 1.3) { tissueM.visible = false; fo.tissue = null; if (u <= 1) found('tissue'); } }
+    if (u > 1 && !fo.tissue) sinkIt(dose > fo.soapAtFloat ? 'soapsink' : FL[fi].key === 'nail' ? 'nail' : null);
+  } else if (fo.st === 'sink') fo.y = Math.max(YT + p.d / 2 + .0006, fo.y - .05 * dt);
+  else if (fo.st === 'table') fo.y = YT + p.d / 2;
+  if (fo.st === 'float') { const d = Math.min(1, u) * 1.4 * lc; if (mode === 1) dents.push({ pts: worldPts(), d, l: lc * .7 }); fo.y = YW - d + p.d / 2; }
+  fo.mesh.position.set(fo.x, fo.y, fo.z); fo.mesh.rotation.y = fo.yaw;
+  return u;
+}
+function gentle(tissue) {
+  if (mode !== 1) return; if (fo.st === 'float') { floatReset(); }
+  fo.x = rnd(-.02, .02); fo.z = rnd(-.02, .02); fo.hh = .0004; fo.y = YW + .0004 + flProps().d / 2; fo.vy = 0; fo.st = 'fall';
+  if (tissue) { fo.tissue = { t: 0 }; tissueM.visible = true; tissueM.material.opacity = .9; tissueM.position.set(fo.x, YW + .0002, fo.z); W.toast('on a scrap of tissue · wait for it to soak'); }
+}
+
+// ---------- 2: soap boat ----------
+const FIN = .08, NOTCH = .004;
+const boat = { x: -.085, z: 0, psi: 0, v: 0, w: 0, res: 0, run: false, t: 0, done: false, off: 0, vmax: 0, m: 300 * 1e-3 * (.033 * .02) * 1, mesh: null };
+boat.I = boat.m * (.033 ** 2 + .02 ** 2) / 12;
+function buildBoat() {
+  if (boat.mesh) groups[2].remove(boat.mesh);
+  const s = new THREE.Shape(), o = boat.off;
+  s.moveTo(-.015, -.01); s.lineTo(.012, -.01); s.lineTo(.018, 0); s.lineTo(.012, .01); s.lineTo(-.015, .01); s.lineTo(-.015, o + NOTCH / 2); s.lineTo(-.006, o + NOTCH / 2); s.lineTo(-.006, o - NOTCH / 2); s.lineTo(-.015, o - NOTCH / 2); s.lineTo(-.015, -.01);
+  const g = new THREE.ExtrudeGeometry(s, { depth: .0006, bevelEnabled: false }); g.rotateX(-Math.PI / 2);
+  const m = new THREE.Mesh(g, M_(0xe0a050)); m.castShadow = true; m.userData.boat = true;
+  const sail = new THREE.Mesh(new THREE.PlaneGeometry(.008, .009), M_(0xf0ece0, { side: THREE.DoubleSide })); sail.position.set(.002, .0055, 0); sail.userData.boat = true; m.add(sail);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(.0003, .0003, .012, 6), M_(0x6a4a2a)); mast.position.set(.002, .006, .0001); m.add(mast);
+  groups[2].add(m); boat.mesh = m;
+}
+const finish = new THREE.Mesh(new THREE.BoxGeometry(.0012, .0008, .16), new THREE.MeshBasicMaterial({ color: 0xff6a4a })); finish.position.set(FIN, YW + .0004, 0); groups[2].add(finish);
+const startL = new THREE.Mesh(new THREE.BoxGeometry(.0008, .0006, .16), new THREE.MeshBasicMaterial({ color: 0x8fb8ff })); startL.position.set(-.07, YW + .0003, 0); groups[2].add(startL);
+const slick = new THREE.Mesh(new THREE.CircleGeometry(1, 40), new THREE.MeshBasicMaterial({ color: 0xc8f0ff, transparent: true, opacity: 0, depthWrite: false })); slick.rotation.x = -Math.PI / 2; groups[2].add(slick);
+function boatHome() { Object.assign(boat, { x: -.085, z: 0, psi: 0, v: 0, w: 0, res: 0, run: false, t: 0, done: false, vmax: 0 }); slick.material.opacity = 0; }
+function boatGo() {
+  if (mode !== 2) return; if (boat.run && boat.res > 0) return;
+  if (boat.done || boat.x > -.07) boatHome();
+  boat.res = 10; boat.run = true; boat.t = 0; boat.g0 = gamma; slick.position.set(boat.x - .015, YW + .0003, boat.z); slick.scale.setScalar(.004); slick.material.opacity = .25;
+  pepperKick(boat.x - .015, boat.z); plip(); W.toast(gamma - GC < .02 ? 'the water is already soapy' : 'a touch of soap in the notch');
+  if (gamma - GC < .02) found('twice');
+}
+function stepBoat(dt) {
+  const b = boat; if (!b.run) { b.mesh.position.set(b.x, YW + .0002, b.z); b.mesh.rotation.y = b.psi; return (gamma - GC) / (G0 - GC); }
+  const n = Math.ceil(dt / .001), h = dt / n, cd = .664 * Math.sqrt(RHO * MU * .03) * .02; let F = 0;
+  for (let k = 0; k < n; k++) {
+    const rel = b.res > 0 ? Math.min(b.res, b.res / 2.5 * h + .4 * h) : 0; b.res -= rel; dose = Math.min(10, dose + rel / 10 / 1.13); gamma = gam(10 * dose);
+    F = b.res > .05 ? Math.max(0, gamma - GC) * NOTCH : 0;
+    b.v += (F - cd * Math.pow(Math.abs(b.v), 1.5) * Math.sign(b.v)) / b.m * h;
+    b.w += (F * b.off * 1.0 - 2e-7 * b.w) / b.I * h; b.psi += b.w * h;
+    b.x += b.v * Math.cos(b.psi) * h; b.z -= b.v * Math.sin(b.psi) * h;
+    const r = Math.hypot(b.x, b.z), rm = RD - .02; if (r > rm) { b.x *= rm / r; b.z *= rm / r; b.v *= .3; b.psi += Math.PI * .6; blip(300, .05, .03); }
+  }
+  b.t += dt; b.vmax = Math.max(b.vmax, b.v); b.F = F;
+  const sc = Math.min(.11, .004 + b.t * .05); slick.scale.setScalar(sc); slick.material.opacity = Math.max(0, .25 - b.t * .04);
+  if (Math.abs(b.w) > 2) found('spin');
+  if (!b.done && b.x > FIN && Math.abs(b.z) < .08) { b.done = true; const pts = Math.max(1, Math.round(30 - 15 * b.t)); const o = loadJ('mech-score')[PAGE]; const prev = o && typeof o === 'object' && o.boatT || 99; win(pts, `across in ${b.t.toFixed(2)} s`, { boatT: Math.min(prev, +b.t.toFixed(2)) }); }
+  if (b.res <= .05 && Math.abs(b.v) < .002) b.run = false;
+  b.mesh.position.set(b.x, YW + .0002, b.z); b.mesh.rotation.y = b.psi;
+  return b.res > 0 ? 1 : 0;
+}
+
+// ---------- 3: water strider ----------
+const st = { x: 0, z: 0, yaw: 0, sink: 0, state: 'ok', grains: [] }, legs = [];
+const body = new THREE.Mesh(new THREE.SphereGeometry(.0028, 16, 10), M_(0x2a2420, { roughness: .4 })); body.scale.set(2.4, .7, 1); body.castShadow = true; body.userData.strider = true;
+const head = new THREE.Mesh(new THREE.SphereGeometry(.0013, 10, 8), M_(0x2a2420)); head.position.x = .0068; head.userData.strider = true; body.add(head);
+const sgrp = new THREE.Group(); sgrp.add(body); groups[3].add(sgrp);
+const hit = new THREE.Mesh(new THREE.SphereGeometry(.012, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); hit.userData.strider = true; sgrp.add(hit);
+const LEG = [[[.004, 0, .0015], [.008, .004, .004], [.011, -.004, .004], 0], [[0, 0, .0015], [.002, .006, .008], [.012, -.004, .02], 1], [[-.002, 0, .0015], [-.004, .005, .007], [-.02, -.004, .016], 1]];
+for (const [r, k, tp, wet] of LEG) for (const sg of [1, -1]) { const a = W.rod(0x2a2420, .00025), b = W.rod(0x2a2420, .0002); groups[3].add(a, b); legs.push({ r: [r[0], r[1], r[2] * sg], k: [k[0], k[1], k[2] * sg], t: [tp[0], tp[1], tp[2] * sg], wet, a, b }); }
+const riceG = new THREE.SphereGeometry(.001, 10, 6), riceM = M_(0xf4efe0, { roughness: .5 });
+const sDrift = [new Drift(-.03, .03, 3, 8), new Drift(-.03, .03, 3, 8)];
+function striderFresh() { st.grains.forEach(g => groups[3].remove(g.m)); st.grains = []; st.state = 'ok'; st.sink = 0; }
+const riceSum = () => st.grains.reduce((s, g) => s + g.mg, 0);
+const strFmax = () => gamma * 2 * P.lc / 1000;
+function addGrain() {
+  if (mode !== 3) return; if (st.state !== 'ok') { striderFresh(); return; }
+  const i = st.grains.length, m = new THREE.Mesh(riceG, riceM); m.scale.set(3, 1, 1.2); m.castShadow = true; m.rotation.y = rnd(0, 3);
+  const g = { m, mg: P.rice * rnd(.8, 1.2), lo: [rnd(-.004, .004), .0022 + .0016 * Math.floor(i / 3), rnd(-.0025, .0025)], v: new V3() }; groups[3].add(m); st.grains.push(g); blip(1500, .04, .03);
+}
+function stepStrider(dt) {
+  const lc = lcap(), Wt = (P.mass + riceSum()) * 1e-6 * G, u = Wt / strFmax();
+  if (st.state === 'ok' && u > 1) { st.state = 'sunk'; thud(); ripple(st.x, st.z, .001); found('overload'); W.toast(dose > .3 && (P.mass + riceSum()) * 1e-6 * G < G0 * 2 * P.lc / 1000 ? 'soap took the surface away' : `under at ${st.grains.length} grains`); st.grains.forEach(g => g.v.set(rnd(-.03, .03), 0, rnd(-.03, .03))); }
+  if (st.state === 'ok' && !W.idleLock) { st.x = sDrift[0].update(dt * .4); st.z = sDrift[1].update(dt * .4); }
+  if (st.state === 'sunk') st.sink = Math.min(.018, st.sink + dt * .02);
+  const d = st.state === 'ok' ? Math.min(1, u) * 1.4 * lc : 0, y0 = YW + .004 - d * .8 - st.sink;
+  sgrp.position.set(st.x, y0, st.z);
+  const T = q => new V3(st.x + q[0], y0 + q[1], st.z + q[2]);
+  for (const L of legs) { const tp = [...L.t]; tp[1] = (YW - d * .9 - st.sink) - y0; W.setRod(L.a, T(L.r), T(L.k)); W.setRod(L.b, T(L.k), T(tp)); if (L.wet && st.state === 'ok') { const k = T(L.k), e = T(tp); dents.push({ pts: [[k.x + (e.x - k.x) * .4, k.z + (e.z - k.z) * .4], [e.x, e.z]], d, l: lc * .7 }); } }
+  for (const g of st.grains) { if (st.state === 'ok') g.m.position.set(st.x + g.lo[0], y0 + g.lo[1], st.z + g.lo[2]); else { g.m.position.addScaledVector(g.v, dt); g.m.position.y = Math.max(YT + .001, g.m.position.y - dt * .03); g.v.multiplyScalar(Math.exp(-dt * 2)); } }
+  return u;
+}
+function callStrider() {
+  if (mode !== 3 || st.state !== 'ok') return; const room = strFmax() / G * 1e6 - P.mass - riceSum();
+  if (room < P.rice) { win(st.grains.length + 3, `${st.grains.length} grains · ${room.toFixed(0)} mg left — one more would sink it`); striderFresh(); }
+  else W.toast(`still room for ${room.toFixed(0)} mg · about ${Math.floor(room / P.rice)} grains`);
+}
+
+// ---------- 4: drops on a coin ----------
+const CX = .22, RC = .0115, TC = .002, YC = YT + TC;
+const coinM = new THREE.Mesh(new THREE.CylinderGeometry(RC, RC, TC, 48), M_(0xc89a5a, { metalness: .8, roughness: .3 })); coinM.position.set(CX, YT + TC / 2, 0); coinM.castShadow = true; groups[4].add(coinM);
+const rim = new THREE.Mesh(new THREE.TorusGeometry(RC - .0004, .00035, 6, 48), M_(0xb08040, { metalness: .8, roughness: .3 })); rim.rotation.x = Math.PI / 2; rim.position.set(CX, YC, 0); groups[4].add(rim);
+const dropper = new THREE.Group(); const glass = new THREE.Mesh(new THREE.CylinderGeometry(.0035, .0012, .05, 16), new THREE.MeshPhysicalMaterial({ color: 0xdff0ff, transparent: true, opacity: .35, roughness: .05 })); glass.position.y = .025; dropper.add(glass);
+const bulb = new THREE.Mesh(new THREE.SphereGeometry(.0055, 16, 12), M_(0xb03040)); bulb.scale.y = 1.4; bulb.position.y = .055; dropper.add(bulb); dropper.position.set(CX, YT + .03, 0); dropper.traverse(q => q.userData.dropper = true); groups[4].add(dropper);
+const domeMat = new THREE.MeshPhysicalMaterial({ color: 0x9fd4ff, transparent: true, opacity: .8, roughness: .03, emissive: 0x16324a });
+let dome = null, coin = { V: 0, n: 0, state: 'ok', falling: [], spill: 0 };
+const puddle = new THREE.Mesh(new THREE.CircleGeometry(1, 40), domeMat); puddle.rotation.x = -Math.PI / 2; puddle.position.set(CX, YT + .0003, 0); puddle.visible = false; groups[4].add(puddle);
+const vDrop = () => 2 * Math.PI * (P.tip / 1000) * gamma * .6 / (RHO * G);
+const thMax = () => (60 + 40 * (gamma - GC) / (G0 - GC)) * Math.PI / 180;
+const hMax = () => 2 * lcap() * Math.sin(thMax() / 2);
+const nMax = () => Math.PI * RC * RC * hMax() / vDrop();
+let domeH = -1;
+function buildDome(h) {
+  if (Math.abs(h - domeH) < 2e-6) return; domeH = h; if (dome) { groups[4].remove(dome); dome.geometry.dispose(); }
+  if (h <= 0) { dome = null; return; }
+  const w = Math.min(RC * .9, lcap() * 1.1), pts = [];
+  for (let i = 0; i <= 40; i++) { const r = RC * i / 40; const z = r < RC - w ? h : h * Math.sqrt(Math.max(0, 1 - ((r - (RC - w)) / w) ** 2)); pts.push(new THREE.Vector2(r, z)); }
+  pts.push(new THREE.Vector2(RC, 0)); pts.reverse();
+  dome = new THREE.Mesh(new THREE.LatheGeometry(pts.reverse().map(p => p), 48), domeMat); dome.position.set(CX, YC, 0); groups[4].add(dome);
+}
+function coinFresh() { coin = { V: 0, n: 0, state: 'ok', falling: [], spill: 0 }; puddle.visible = false; domeH = -1; buildDome(0); }
+function addDrop() {
+  if (mode !== 4) return; if (coin.state !== 'ok') { coinFresh(); return; }
+  const v = vDrop() * rnd(.95, 1.05), r = Math.cbrt(3 * v / (4 * Math.PI)), m = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 8), domeMat); m.position.set(CX, YT + .03 - r, 0); groups[4].add(m); coin.falling.push({ m, v, vy: 0 });
+  bulb.scale.set(.9, 1.2, .9); setTimeout(() => bulb.scale.set(1, 1.4, 1), 120);
+}
+function stepCoin(dt) {
+  const A = Math.PI * RC * RC, hm = hMax();
+  for (const f of coin.falling.slice()) { f.vy -= G * dt; f.m.position.y += f.vy * dt; if (f.m.position.y < YC + Math.max(0, domeH)) { groups[4].remove(f.m); coin.falling.splice(coin.falling.indexOf(f), 1); if (coin.state !== 'ok') continue; coin.V += f.v; coin.n++; plip();
+    if (coin.V / A > hm) { coin.state = 'spill'; coin.spill = 0; puddle.visible = true; blip(220, .35, .06, 'sawtooth', 90); W.toast(`spilled at drop ${coin.n} · the model says about ${nMax().toFixed(0)}`); if (gamma < .045 && coin.n > 15) found('soapcoin'); } } }
+  if (coin.state === 'spill') { coin.spill = Math.min(1, coin.spill + dt * 2); puddle.scale.setScalar(.012 + coin.spill * .022); buildDome(hm * (1 - coin.spill * .6)); }
+  else buildDome(Math.min(coin.V / A, hm));
+  return coin.V / A / hm;
+}
+function callCoin() {
+  if (mode !== 4 || coin.state !== 'ok' || !coin.n) return;
+  const left = (Math.PI * RC * RC * hMax() - coin.V) / vDrop();
+  const pts = coin.n + (left < 1.5 ? 10 : 0);
+  win(pts, `${coin.n} drops${left < 1.5 ? ' · right at the edge' : ` · room for about ${left.toFixed(0)} more`}`);
+  if (gamma < .045 && coin.n > 15) found('soapcoin'); coinFresh();
+}
+
+// ---------- 5: soap film between two rings ----------
+const FX = -.3, FY = YT + .06, RR = .035;
+const ringM = M_(0x9aa0b0, { metalness: .8, roughness: .3 });
+const ringL = new THREE.Mesh(new THREE.TorusGeometry(RR, .0011, 8, 64), ringM), ringR = ringL.clone(); ringL.rotation.y = ringR.rotation.y = Math.PI / 2; ringR.userData.ring = true;
+const standL = W.rod(0x6a6a78, .0012), standR = W.rod(0x6a6a78, .0012); groups[5].add(ringL, ringR, standL, standR);
+const handle = new THREE.Mesh(new THREE.SphereGeometry(.004, 12, 8), M_(0xf5e6c0)); handle.userData.ring = true; groups[5].add(handle);
+const filmMat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .9, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
+let film = { state: 'cat', age: 0, acc: 0, pinch: 0, bub: null }, hR = .8, filmMesh = null, discs = [];
+for (let i = 0; i < 2; i++) { const d = new THREE.Mesh(new THREE.CircleGeometry(RR, 48), filmMat.clone()); d.material.vertexColors = false; d.rotation.y = Math.PI / 2; d.visible = false; groups[5].add(d); discs.push(d); }
+function solveCat(hr) { const q = 2 / hr; if (hr > HR_MAX) return null; let lo = 1e-6, hi = XS; for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (Math.cosh(m) / m > q) lo = m; else hi = m; } const u = (lo + hi) / 2, h = hr * RR; return { u, a: h / (2 * u), h }; }
+const tFilm = () => 15 + 1100 * Math.exp(-film.age / 18);
+function filmColor(t) { const n = 1.33; return [650, 530, 450].map(l => Math.sin(2 * Math.PI * n * t / l) ** 2 * .4); }
+let lastFilmBuild = -1;
+function buildFilm() {
+  if (filmMesh) { groups[5].remove(filmMesh); filmMesh.geometry.dispose(); filmMesh = null; }
+  if (film.state !== 'cat') return;
+  const c = solveCat(hR); if (!c) return; const a = c.a * (1 - film.pinch) + 0, h = c.h, pts = [];
+  for (let i = 0; i <= 40; i++) { const z = -h / 2 + h * i / 40; let r = c.a * Math.cosh(z / c.a); if (film.pinch) r = Math.max(1e-4, r - (c.a) * film.pinch * Math.exp(-((z / (h * .3)) ** 2))); pts.push(new THREE.Vector2(r, z)); }
+  const g = new THREE.LatheGeometry(pts, 64); g.rotateZ(-Math.PI / 2);
+  const pos = g.attributes.position, col = new Float32Array(pos.count * 3), tb = tFilm();
+  for (let i = 0; i < pos.count; i++) { const v = pos.getY(i); const t = tb * (1 + .9 * (-v / RR)); const cc = filmColor(t); col.set(cc, i * 3); }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  filmMesh = new THREE.Mesh(g, filmMat); filmMesh.position.set(FX, FY, 0); groups[5].add(filmMesh);
+}
+function dip() {
+  if (mode !== 5) return; film = { state: hR <= HR_MAX ? 'cat' : 'discs', age: 0, acc: 0, pinch: 0, bub: film.bub }; plip(); W.toast(film.state === 'cat' ? 'dipped · a fresh film' : 'too far apart for a catenoid · two flat films');
+}
+function burst(kind) {
+  if (film.state === 'none') return;
+  if (film.acc > .3) win(Math.max(1, Math.round(film.acc * 10)), `held it past 1.055 for a while (${film.acc.toFixed(1)})`); film.acc = 0;
+  if (kind === 'limit') { film.state = 'pinch'; film.pinch = 0; W.toast(`h/R = ${hR.toFixed(4)} · no catenoid past ${HR_MAX.toFixed(4)}`); found('collapse'); }
+  else { film.state = 'none'; pop(); W.toast('popped'); }
+}
+function stepFilm(dt) {
+  const hh = hR * RR; ringL.position.set(FX - hh / 2, FY, 0); ringR.position.set(FX + hh / 2, FY, 0); handle.position.set(FX + hh / 2, FY + RR + .004, 0);
+  W.setRod(standL, new V3(FX - hh / 2, YT, 0), new V3(FX - hh / 2, FY - RR, 0)); W.setRod(standR, new V3(FX + hh / 2, YT, 0), new V3(FX + hh / 2, FY - RR, 0));
+  film.age += dt; const tb = tFilm();
+  if (film.state === 'cat') {
+    if (hR > HR_MAX) burst('limit');
+    else { if (hR > 1.055) { film.acc += (hR - 1.055) / (HR_MAX - 1.055) * dt; if (film.age > 1) found('goldschmidt'); }
+      const lam = .008 + .8 * Math.max(0, (hR - 1.2) / (HR_MAX - 1.2)) ** 2 + (tb * .1 < 25 ? .12 : 0); if (tb * .1 < 25) found('black');
+      if (Math.random() < lam * dt) burst('random'); }
+  }
+  if (film.state === 'pinch') { film.pinch = Math.min(1, film.pinch + dt * 6); if (film.pinch >= 1) { film.state = 'discs'; pop(); if (Math.random() < 1 / 6) { const b = new THREE.Mesh(new THREE.SphereGeometry(.0035, 16, 12), new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: .25, roughness: 0, iridescence: 1 })); b.position.set(FX, FY, 0); groups[5].add(b); film.bub = b; found('satellite'); } } }
+  if (film.bub) { film.bub.position.y -= dt * .006; film.bub.position.x += Math.sin(W.t * 2) * dt * .002; if (film.bub.position.y < YT + .004) { groups[5].remove(film.bub); film.bub = null; pop(); } }
+  if (film.state === 'discs' && film.age > 6 && Math.random() < .05 * dt) { film.state = 'none'; pop(); }
+  if (W.t - lastFilmBuild > .08 || film.state === 'pinch') { lastFilmBuild = W.t; buildFilm(); }
+  discs.forEach((d, i) => { d.visible = film.state === 'discs'; d.position.set(FX + (i ? 1 : -1) * hh / 2, FY, 0); const c = filmColor(tb); d.material.color.setRGB(...c); });
+  const c = solveCat(Math.min(hR, HR_MAX)); return c ? hR / HR_MAX : 1;
+}
+
+// ---------- modes ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+const CAM = { 1: [[0, YW, .03], [.04, .22, .3]], 2: [[0, YW, 0], [-.02, .2, .22]], 3: [[0, YW, 0], [.04, .05, .09]], 4: [[CX, YT + .01, 0], [.03, .05, .09]], 5: [[FX, FY, 0], [.04, .03, .2]] };
+const NAMES = { 1: 'float a wire', 2: 'soap boat', 3: 'water strider', 4: 'drops on a coin', 5: 'soap film' };
+function setTicks() {
+  ticksEl.innerHTML = ''; const tk = (v, hot) => { const i = document.createElement('i'); if (hot) i.className = 'hot'; i.style.left = Math.max(0, Math.min(1, (v - +sl.min) / (+sl.max - +sl.min))) * 100 + '%'; ticksEl.appendChild(i); };
+  if (mode === 5) { tk(1.055); tk(HR_MAX, true); return; }
+  for (let v = 1; v < 10; v++) tk(v); tk(doseFor(GC + 1e-6) , false);
+  let gf = 0; if (mode === 1) { const p = flProps(); gf = (p.Wt - p.Fb) / p.Lc; } else if (mode === 3) gf = (P.mass + riceSum()) * 1e-6 * G / (2 * P.lc / 1000);
+  if (gf > GC && gf < G0) tk(doseFor(gf), true);
+}
+function setMode(m) {
+  mode = m; groups.forEach((g, i) => g.visible = i === m);
+  if (m === 5) { sl.min = .2; sl.max = 1.5; sl.step = .001; sl.value = hR; } else { sl.min = 0; sl.max = 10; sl.step = .05; sl.value = dose; }
+  const [t, o] = CAM[m]; W.controls.target.set(...t); W.camera.position.set(t[0] + o[0], t[1] + o[1], t[2] + o[2]);
+  pepper.visible = pepper.visible && m <= 2; setTicks(); W.toast(NAMES[m]); W.clear();
+}
+sl.oninput = () => { if (mode === 5) hR = +sl.value; else { dose = +sl.value; } };
+sl.onchange = () => setTicks();
+function soap() {
+  if (mode === 5) { W.toast('the film is already soap'); return; }
+  dose = Math.min(10, dose + .5); sl.value = dose; soapT = W.t; plip();
+  const px = mode === 2 ? boat.x - .012 : mode === 3 ? st.x + .02 : mode === 4 ? CX : 0, pz = mode === 2 ? boat.z : 0;
+  ripple(px, pz, .0004); pepperKick(px, pz); W.toast(`a drop of soap · γ → ${(gam(10 * dose) * 1000).toFixed(0)} mN/m`); setTicks();
+}
+function fresh() { dose = 0; if (mode !== 5) sl.value = 0; gamma = G0; floatReset(); boatHome(); striderFresh(); coinFresh(); film = { state: 'cat', age: 0, acc: 0, pinch: 0, bub: null }; pepper.visible = false; setTicks(); }
+
+// ---------- pointer ----------
+let drg = null, lastMv = null;
+const pick = () => mode === 1 ? (fo.mesh ? [fo.mesh] : []) : mode === 2 ? [boat.mesh] : mode === 3 ? [sgrp] : mode === 4 ? [dropper, coinM] : mode === 5 ? [ringR, handle] : [];
+W.drag(pick, {
+  plane: () => mode === 5 ? new THREE.Plane(new V3(0, 0, 1), 0) : new THREE.Plane(new V3(0, 1, 0), -YW),
+  start: (h, e) => { drg = { sx: e.clientX, sy: e.clientY, moved: 0, ox: h.point.x - (mode === 2 ? boat.x : fo.x), oz: h.point.z - (mode === 2 ? boat.z : fo.z) };
+    if (mode === 1 && fo.st !== 'sink') { if (fo.st === 'table') fo.hh = .02; else fo.hh = Math.max(.0004, fo.y - YW); fo.st = 'held'; fo.tissue = null; tissueM.visible = false; hoverSpeed = 0; lastMv = null; } },
+  move: (p, h, e) => { if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy));
+    if (mode === 1 && fo.st === 'held') { const now = performance.now(); if (lastMv) { const sp = Math.hypot(p.x - lastMv.x, p.z - lastMv.z) / Math.max(.001, (now - lastMv.t) / 1000); hoverSpeed = Math.max(hoverSpeed * .7, sp); } lastMv = { x: p.x, z: p.z, t: now }; fo.x = p.x - drg.ox; fo.z = p.z - drg.oz; }
+    else if (mode === 2 && !boat.run && drg.moved > 4) { boat.x = Math.max(-.09, Math.min(.09, p.x - drg.ox)); boat.z = Math.max(-.07, Math.min(.07, p.z - drg.oz)); boat.done = false; }
+    else if (mode === 5 && drg.moved > 2) { hR = Math.max(.2, Math.min(1.5, 2 * (p.x - FX) / RR)); hR = Math.abs(hR - 1.055) < .006 ? 1.055 : hR; sl.value = hR; } },
+  end: () => { const d = drg; drg = null; if (!d) return;
+    if (mode === 1 && fo.st === 'held') { fo.st = 'fall'; fo.vy = 0; if (fo.hh > .012) W.toast(`dropped from ${(fo.hh * 1000).toFixed(0)} mm`); }
+    else if (d.moved < 5) { if (mode === 2) boatGo(); else if (mode === 3) addGrain(); else if (mode === 4) addDrop(); else if (mode === 5 && film.state !== 'cat') dip(); } },
+});
+
+// ---------- keyboard ----------
+[1, 2, 3, 4, 5].forEach(m => W.key(String(m), NAMES[m], () => setMode(m)));
+W.key('s', 'a drop of dish soap', soap);
+W.key('w', 'fresh clean water', () => { fresh(); W.toast('fresh water · γ = 72 mN/m'); });
+W.key('Space', 'main action: lower gently / soap the boat / add rice / add a drop / dip the rings', () => [, () => gentle(false), boatGo, addGrain, addDrop, dip][mode]());
+W.key('Enter', 'call it: strider full / stop dropping', () => mode === 3 ? callStrider() : mode === 4 ? callCoin() : mode === 2 ? boatGo() : null);
+W.key('n', 'next thing to float · or start over', () => { if (mode === 1) { fi = (fi + 1) % FL.length; floatReset(); setTicks(); W.toast(FL[fi].name); } else if (mode === 3) striderFresh(); else if (mode === 4) coinFresh(); else if (mode === 5) dip(); else boatHome(); });
+W.key('t', 'the tissue trick', () => gentle(true));
+W.key('k', 'sprinkle pepper', () => { if (mode > 2) setMode(1); sprinkle(); W.toast('pepper on the water · now s'); });
+W.key('o', 'boat: off-centre notch', () => { boat.off = boat.off ? 0 : .004; buildBoat(); W.toast(boat.off ? 'notch moved off-centre' : 'notch centred'); });
+W.key('p', 'preset: water strider, 10 mg on 44 mm of leg', () => { P.mass = 10; P.lc = 44; W.setParam('mass', 10); W.setParam('lc', 44); fresh(); setMode(3); W.toast('10 mg strider · 44 mm of leg · clean water'); });
+
+// ---------- idle ----------
+let idleNext = 0;
+function idleStep() {
+  if (W.t < idleNext) return; idleNext = W.t + rnd(4, 9);
+  if (Math.random() < .2) { setMode(1 + Math.floor(Math.random() * 5)); if (Math.random() < .5) fresh(); return; }
+  if (mode === 1) { if (fo.st === 'float' && Math.random() < .5) soap(); else { floatReset(); gentle(Math.random() < .3); } }
+  else if (mode === 2) { if (Math.random() < .3) fresh(); boatGo(); }
+  else if (mode === 3) addGrain(); else if (mode === 4) addDrop();
+  else { hR = rnd(.5, 1.32); sl.value = hR; if (film.state !== 'cat') dip(); }
+}
+
+// ---------- loop ----------
+buildBoat(); fresh(); setMode(1);
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) idleStep();
+  gamma = gam(10 * dose); dents = [];
+  const u = [, stepFloat, stepBoat, stepStrider, stepCoin, stepFilm][mode](dt);
+  if (mode !== 1) stepFloat(0); stepPepper(dt);
+  if (mode !== 5) updWater(W.t);
+  if (mode !== 5 && document.activeElement !== sl && Math.abs(+sl.value - dose) > .02) sl.value = dose;
+  const g = gamma * 1000, lc = lcap();
+  W.record({ t: W.t, gamma: g, util: u * 100 });
+  // bottom line + goal
+  if (mode === 1) { const p = flProps(); tl.textContent = `soap ${dose.toFixed(2)} drops/L · γ ${g.toFixed(1)} mN/m · ${FL[fi].name} ${(u * 100).toFixed(0)} %${fo.st === 'held' ? ` · ${(fo.hh * 1000).toFixed(1)} mm above` : ' · ' + fo.st}`;
+    goal(`float the ${FL[fi].name} · drag it in and hold still to lower it · t for tissue · n for the next thing`); }
+  else if (mode === 2) { tl.textContent = `soap ${dose.toFixed(2)} drops/L · γ ${g.toFixed(1)} · Δγ ${(Math.max(0, gamma - GC) * 1000).toFixed(1)} mN/m · ${(boat.v * 100).toFixed(1)} cm/s`; goal(`soap boat · click it (or space) and race to the red line · w for fresh water`); }
+  else if (mode === 3) { const room = strFmax() / G * 1e6 - P.mass - riceSum(); tl.textContent = `soap ${dose.toFixed(2)} drops/L · γ ${g.toFixed(1)} · load ${(P.mass + riceSum()).toFixed(0)} mg of ${(strFmax() / G * 1e6).toFixed(0)} mg`; goal(`load rice on the strider (click) · enter when one more grain would sink it${st.state === 'ok' ? ` · ${st.grains.length} grains` : ' · sunk (n)'}`); }
+  else if (mode === 4) { tl.textContent = `soap ${dose.toFixed(2)} drops/L · drop ${(vDrop() * 1e6).toFixed(3)} mL · ${coin.n} drops · dome ${(Math.min(coin.V / (Math.PI * RC * RC), hMax()) * 1000).toFixed(2)} of ${(hMax() * 1000).toFixed(2)} mm`; goal(`drops on a coin · click the dropper · enter to stop before it spills${coin.state !== 'ok' ? ' · spilled (n)' : ''}`); }
+  else { const c = solveCat(hR); tl.textContent = `rings h/R ${hR.toFixed(3)} · ${film.state === 'cat' && c ? `neck ${(c.a / RR).toFixed(3)} R` : film.state} · film ≈ ${tFilm().toFixed(0)} nm`; goal(`soap film · pull the ring apart · hold it past 1.055 as long as it lasts · space to dip`); }
+  if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) check(u, lc);
+});
+
+function check(u, lc) {
+  const g = gamma * 1000; let s = `γ = ${g.toFixed(2)} mN/m (soap ${dose.toFixed(2)} drops/L ≈ ${(10 * dose).toFixed(1)} mg/L; Szyszkowski γ₀ − ${BSZ * 1000} ln(1 + c/${ASZ}) ≥ ${GC * 1000})\nℓ_c = √(γ/ρg) = ${(lc * 1000).toFixed(3)} mm\n`;
+  if (mode === 1) { const p = flProps(), rmax = Math.sqrt(2 * gamma / (Math.PI * G * (7850 - RHO / 2)));
+    s += `${FL[fi].name}: Ø ${(p.d * 1000).toFixed(2)} mm, wire ${(p.Lw * 1000).toFixed(1)} mm, steel 7850 kg/m³\nweight mg = ${(p.Wt * 1000).toFixed(3)} mN, buoyancy (half volume) ${(p.Fb * 1000).toFixed(3)} mN\ncontact line L_c = ${(p.Lc * 1000).toFixed(1)} mm → F_max = γL_c = ${(gamma * p.Lc * 1000).toFixed(3)} mN\nutilisation (mg − F_b)/γL_c = ${(u * 100).toFixed(1)} % · ${u <= 1 ? 'can float' : 'sinks'}\nlong-wire limit Ø_max = 2√(2γ/πg(ρ_s − ρ/2)) = ${(2 * rmax * 1000).toFixed(3)} mm\nsinks at soap ≥ ${(() => { const d = doseFor((p.Wt - p.Fb) / p.Lc); return isFinite(d) ? d.toFixed(2) + ' drops/L' : 'never (stays afloat even at the cmc)'; })()}`; }
+  else if (mode === 2) { const cd = .664 * Math.sqrt(RHO * MU * .03) * .02, F = Math.max(0, gamma - GC) * NOTCH, vt = Math.pow(F / cd, 2 / 3);
+    s += `card boat 33 × 20 mm, ${(boat.m * 1000).toFixed(3)} g, notch w = ${NOTCH * 1000} mm\nthrust (γ − γ_cmc) w = ${(F * 1e6).toFixed(1)} µN on the present water\nterminal speed (F/(0.664√(ρμL) b))^(2/3) = ${(vt * 100).toFixed(2)} cm/s\nrun: peak ${(boat.vmax * 100).toFixed(2)} cm/s${boat.done ? `, crossed in ${boat.t.toFixed(2)} s` : ''} · soap left in the notch ${boat.res.toFixed(1)} mg`; }
+  else if (mode === 3) { const Fm = strFmax(), Wt = (P.mass + riceSum()) * 1e-6 * G, gf = Wt / (2 * P.lc / 1000), df = doseFor(gf);
+    s += `inspector · insect ${P.mass} mg + rice ${riceSum().toFixed(0)} mg (${st.grains.length} grains)\nlegs on water ${P.lc} mm, both sides wetted: L_c = ${2 * P.lc} mm\nF_max = γL_c = ${(Fm * 1000).toFixed(3)} mN (= ${(Fm / G * 1e6).toFixed(0)} mg)\nload ${(Wt * 1000).toFixed(4)} mN → utilisation ${(u * 100).toFixed(1)} % · ${u <= 1 ? 'pass' : 'FAIL'}\nsafety factor on the bare insect ${(Fm / (P.mass * 1e-6 * G)).toFixed(1)}\nsoap dose that sinks it: ${isFinite(df) ? df.toFixed(2) + ' drops/L (γ = ' + (gf * 1000).toFixed(1) + ' mN/m)' : 'none — still holds at the cmc'}`; }
+  else if (mode === 4) { const vd = vDrop(), hm = hMax();
+    s += `coin R = ${RC * 1000} mm · edge angle θ = ${(thMax() * 180 / Math.PI).toFixed(0)}°\ndome h_max = 2ℓ_c sin(θ/2) = ${(hm * 1000).toFixed(3)} mm, V_max = πR²h = ${(Math.PI * RC * RC * hm * 1e6).toFixed(3)} mL\ndrop (Tate, r = ${P.tip} mm, f = 0.6) = ${(vd * 1e6).toFixed(4)} mL\nN_max = V_max / V_drop = ${nMax().toFixed(1)} · so far ${coin.n} (each drop ±5 %)`; }
+  else { const c = solveCat(Math.min(hR, HR_MAX)), h = hR * RR; s = `rings R = ${RR * 1000} mm, gap h = ${(h * 1000).toFixed(2)} mm, h/R = ${hR.toFixed(4)}\n`;
+    if (c && hR <= HR_MAX) { const A = Math.PI * c.a * (h + c.a * Math.sinh(h / c.a)); s += `catenoid a = ${(c.a * 1000).toFixed(3)} mm (R = a cosh(h/2a): ${(c.a * Math.cosh(h / 2 / c.a) * 1000).toFixed(3)} ✓)\narea πa(h + a sinh(h/a)) = ${(A * 1e4).toFixed(3)} cm² vs two discs 2πR² = ${(2 * Math.PI * RR * RR * 1e4).toFixed(3)} cm²${A > 2 * Math.PI * RR * RR ? ' (metastable)' : ''}\n`; }
+    s += `limit: x* tanh x* = 1 → x* = ${XS.toFixed(5)}, h/R_max = 2x*/cosh x* = ${HR_MAX.toFixed(5)}\nGoldschmidt (equal areas) h/R = 1.0554\nfilm ≈ ${tFilm().toFixed(0)} nm at the middle (drawn colours: sin²(2πnt/λ), n = 1.33)`; }
+  W.check(s);
+}
+</script></body></html>

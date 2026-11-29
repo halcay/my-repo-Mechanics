@@ -221,6 +221,7 @@ W.run(dt => {
   goal(CH());
   if (soundOn && hum) { hum.o.frequency.setTargetAtTime(80 + rps * 6, actx.currentTime, .05); hum.g.gain.setTargetAtTime(mode === 'spin' ? .012 + tilt(y) * .05 : 0, actx.currentTime, .08); }
   if ((plotT += dt) > .05 && mode === 'spin') { plotT = 0; W.record({ t: W.t, w3: y[6], wc: OMC, th: tilt(y) * 180 / Math.PI, E: energy(y) }); }
+  if (mode !== 'spin' && W.t < 1e-9 && !chkT) W.check(`top at rest — pull the string (drag from the top, or hold space)\nsleeping needs ω² > 4MgℓI₁/I₃²: ω_c = ${Math.sqrt(4 * M * G * LC * I1 / (I3 * I3)).toFixed(1)} rad/s`);
   if ((chkT += dt) > .25 && mode === 'spin') { chkT = 0;
     const th = tilt(y), E = energy(y), eE = (E + Ediss - Ejig - E0) / Math.abs(E0 || 1), eL = (Lvert(y) - Lyf - Ljig - Ly0) / (Math.abs(Ly0) || 1e-9), e3 = (I3 * y[6] - L30 - L3f) / (Math.abs(L30) || 1e-9);
     const c = Math.cos(th), h = I3 * y[6], k = M * G * LC, disc = h * h - 4 * I1 * c * k, slow = disc > 0 ? (h - Math.sign(h) * Math.sqrt(disc)) / (2 * I1 * c) : NaN;

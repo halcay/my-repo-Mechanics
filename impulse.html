@@ -107,6 +107,23 @@ el.addEventListener('pointerup', e => {
 // ---------- buttons ----------
 W.addBtn('▶', 'drop again', drop);
 
+// ---------- keyboard ----------
+W.key('Space', 'drop again', drop);
+ITEMS.forEach((ty, k) => W.key(String(k + 1), `drop a ${ty.n}`, () => setItem(k)));
+const padKey = i => () => { sp[i] = (sp[i] + 1) % SURF.length; styleRow(i); W.toast(`${i ? 'right' : 'left'} pad: ${SURF[sp[i]].n}`); tone(300, 200, .06, .08); drop(); };
+W.key('a', 'change the left pad', padKey(0));
+W.key('d', 'change the right pad', padKey(1));
+W.key('s', 'sound on / off', () => sb.click());
+let liftT = null;
+const liftKey = d => on => {   // hold: lift / lower both objects, release drops them
+  clearInterval(liftT); liftT = null;
+  if (!on) { if (holding) { drop(); W.toast(`drop from ${P.h.toFixed(2)} m`); } return; }
+  const step = () => { W.setParam('h', +Math.max(.1, Math.min(3, P.h + d)).toFixed(2)); syncH(); hold(); };
+  step(); liftT = setInterval(step, 30);
+};
+W.key('ArrowUp', 'lift higher (let go to drop)', liftKey(.02), true);
+W.key('ArrowDown', 'lower (let go to drop)', liftKey(-.02), true);
+
 // ---------- graph ----------
 function drawGraph() {
   const w = gc.width, h = gc.height, L = 64, R = 16, T = 30, B = 40; gx.clearRect(0, 0, w, h);

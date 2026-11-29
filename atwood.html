@@ -89,6 +89,28 @@ for (let m = .5; m <= 3.001; m += .25) { const i = document.createElement('i'); 
 const bal = document.createElement('i'); bal.className = 'hot'; ticks.appendChild(bal);
 sl.oninput = () => { let m = +sl.value; if (Math.abs(m - P.m1) < .025) m = P.m1; setMass(1, m); reset(y[0]); };
 
+// ---------- keyboard ----------
+let sel = 1;   // selected weight: 0 left, 1 right
+const nm = s => s ? 'right (orange)' : 'left (blue)';
+const dropNow = () => reset(acc() >= 0 ? -1.6 : 1.6);
+W.key(['Space', 'd'], 'drop: raise the heavier side and release', dropNow);
+W.key('1', 'select the left weight', () => { sel = 0; W.toast('selected: ' + nm(0)); });
+W.key('2', 'select the right weight', () => { sel = 1; W.toast('selected: ' + nm(1)); });
+W.key('w', 'hang a washer on the selected weight', () => { setMass(sel, [P.m1, P.m2][sel] + WASH); reset(y[0]); blip(1500, .06, .08, 'triangle'); });
+W.key('q', 'take a washer off the selected weight', () => { setMass(sel, [P.m1, P.m2][sel] - WASH); reset(y[0]); blip(1100, .06, .08, 'triangle'); });
+W.key('p', 'heavy / light pulley', () => { W.setParam('M', P.M > 1 ? 0 : HEAVY); drawPulley(); reset(y[0]); W.toast(P.M > 1 ? `heavy pulley · ${HEAVY} kg disc` : 'light pulley · massless'); });
+W.key('s', 'sound on / off', () => snd.click());
+let liftT = null;
+const liftKey = d => on => {   // hold: move the selected weight by hand, release to let go
+  clearInterval(liftT); liftT = null;
+  if (!on) { if (drag >= 0) { drag = -1; reset(y[0]); blip(880, .05, .06, 'square'); } return; }
+  drag = sel; running = false;
+  const step = () => { const s = y[0] + (sel ? -d : d) * .03; y = [Math.max(-SMAX, Math.min(SMAX, s)), 0]; };
+  step(); liftT = setInterval(step, 16);
+};
+W.key('ArrowUp', 'lift the selected weight (let go to release)', liftKey(1), true);
+W.key('ArrowDown', 'lower the selected weight (let go to release)', liftKey(-1), true);
+
 const swEl = document.getElementById('sw'), swT = document.getElementById('swt');
 let idleT = 0;
 W.run(dt => {

@@ -1,0 +1,301 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+.sn{position:fixed;z-index:3;left:20px;top:190px;width:230px;height:150px;opacity:.8;pointer-events:none;border:1px solid #ffffff14;border-radius:6px;background:#06060b88}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}.sn{width:160px;height:105px;top:auto;bottom:140px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".001" value=".5"><span id="tl">—</span></div>
+<canvas class="sn" id="sn" width="460" height="300"></canvas>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Fatigue', line: '1 paper clip · 2 rotating-beam lab · 3 bicycle crank · drag the clip leg back and forth until it snaps · space flexes it · a / d bend · enter starts a new target',
+  eq: '$$\\text{strain–life: }\\ \\varepsilon_a=\\frac{\\sigma_f\'}{E}(2N_f)^b+\\varepsilon_f\'(2N_f)^c\\qquad \\varepsilon_a=\\frac{r\\,\\Delta\\theta}{2\\,\\ell_h}$$$$\\text{Basquin: }\\ \\sigma_a=\\sigma_f\'(2N_f)^b\\;\\Rightarrow\\;N_f=\\tfrac12\\Big(\\frac{\\sigma_a}{\\sigma_f\'}\\Big)^{1/b},\\quad N_f=\\infty\\ \\text{if}\\ \\sigma_a\\le S_e\\ (\\text{steel})$$$$\\text{Miner: }\\ D=\\sum_i\\frac{n_i}{N_{f,i}}\\ \\ge 1\\ \\Rightarrow\\ \\text{failure}$$$$\\text{Goodman: }\\ \\frac{\\sigma_a}{S_e}+\\frac{\\sigma_m}{S_u}=1\\;\\Rightarrow\\;\\sigma_{ar}=\\frac{\\sigma_a}{1-\\sigma_m/S_u}$$',
+  notes: '<b>in the world</b> · bicycle cranks and handlebars, rail and truck axles (Versailles 1842 made fatigue a subject), aircraft skins counted in pressurisation cycles (Comet 1954), bolts, springs, welded brackets, a paper clip bent by hand. The fracture face keeps a diary: smooth beach marks where the crack paused at each change of load, a rough final zone where the rest tore at once — bigger when the stress was higher.<br>Preset P: an aluminium 6061-T6 crank, 170 mm arm, 30 × 15 mm section (Z = 2.25 cm³), fatigue notch factor K_f, pedal force from 0 to F once per revolution, so σ_a = σ_m = K_f F L / 2Z. 190 crank revolutions per km (2.1 m wheel, gear 2.5). The inspector compares life with a 50 000 km design target.<br>Clip: steel wire r = 0.5 mm, plastic hinge length ℓ_h = 10 mm (how tightly the fingers bend it), σ_f′ = 900 MPa, b = −0.09, ε_f′ = 0.5, c = −0.6. Each reversal closes a half-cycle (range counted from the previous reversal), each half-cycle adds 1/(2N_f) to D. Every clip carries a lognormal scatter factor on the critical D (σ_log = 0.12). Lab materials: steel 1045 (S_u 600, σ_f′ 900 MPa, S_e 300 MPa with b fixed so the Basquin line meets S_e at 10⁶ cycles) and aluminium 6061-T6 (S_u 310, σ_f′ 420 MPa, b = −0.07, no endurance limit). Values are indicative textbook figures, not a design data sheet.',
+  params: { lh: { v: 10, min: 4, max: 25, step: .5, label: 'hinge length ℓ_h', unit: 'mm' }, kf: { v: 2, min: 1, max: 3.5, step: .1, label: 'crank K_f', unit: '' }, speed: { v: 1, min: .2, max: 4, step: .1, label: 'lab / ride speed', unit: '×' } },
+  plots: [{ label: 'damage D (Miner)', keys: ['D'], range: [0, 1.2] }, { label: 'clip angle (deg) · lab σ_a (MPa) · crank F/10 (N)', keys: ['x'] }],
+  cam: [.05, .1, .3], target: [0, .07, 0], integrator: null,
+  reset: () => setMode(mode),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'fatigue', DISC = { snap: 'a paper clip snapped', gentle: 'small bends: over a hundred cycles', warm: 'fast bending warms the hinge', runoff: 'steel below the endurance limit: runoff', nolimit: 'aluminium broke past 10⁸ cycles', beach: 'three or more beach marks', goodman: 'the mean stress made the difference', flaw: 'an inclusion: it went early' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- material laws ----------
+const CLIP = { E: 200e9, sf: 900e6, b: -.09, ef: .5, c: -.6, r: .5e-3 };
+const MAT = {
+  steel: { name: 'steel 1045', Su: 600e6, sf: 900e6, Se: 300e6, b: Math.log(300 / 900) / Math.log(2e6), col: 0x9aa4b0 },
+  alu: { name: 'aluminium 6061-T6', Su: 310e6, sf: 420e6, Se: 0, b: -.07, col: 0xc8ccd2 },
+};
+const Nbas = (sa, m) => sa <= m.Se ? Infinity : .5 * Math.pow(sa / m.sf, 1 / m.b);
+function Nclip(ea) { // solve strain-life for N_f (bisection in log 2N)
+  if (ea <= 0) return Infinity; const f = x => CLIP.sf / CLIP.E * Math.pow(x, CLIP.b) + CLIP.ef * Math.pow(x, CLIP.c) - ea;
+  let lo = 0, hi = 14; if (f(1) <= 0) return .5; for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; f(Math.pow(10, m)) > 0 ? lo = m : hi = m; } return Math.pow(10, (lo + hi) / 2) / 2;
+}
+const eaOf = rangeDeg => CLIP.r * rangeDeg * Math.PI / 180 / (P.lh / 1000) / 2;
+const scatter = () => { const g = Math.sqrt(-2 * Math.log(Math.random() + 1e-12)) * Math.cos(2 * Math.PI * Math.random()); return Math.pow(10, .12 * g); };
+const CR = { L: .17, Z: 2.25e-6, revKm: 1000 / (2.1 * 2.5), target: 5e4, m: MAT.alu };
+
+// ---------- scene ----------
+W.floor.material.color.set(0x1a1820); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const cyl = (par, a, b, r, mat) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 1, 10), mat); m.castShadow = true; par.add(m); W.setRod(m, a, b); return m; };
+const V = (x, y, z = 0) => new THREE.Vector3(x, y, z);
+function camAt(t, c) { W.controls.target.set(...t); const k = Math.max(1, 1.4 / W.camera.aspect); W.camera.position.set(t[0] + (c[0] - t[0]) * k, t[1] + (c[1] - t[1]) * k, t[2] + (c[2] - t[2]) * k); }
+let gr = null, mode = 'clip';
+// clip
+const H = V(0, .06), NS = 10, steelM = M_(0xd0d4dc, { metalness: .8, roughness: .3, emissive: 0x000000 });
+let arcSegs = [], leg = null, lower = null;
+let th = 0, lastPeak = 0, ext = 0, dir = 0, halfs = 0, D = 0, Scr = 1, snapped = false, legV = null, legW = 0, flaw = false, revT = [], heat = 0, target = 12, minEa = 1;
+// lab
+let labMat = 'steel', sa = 250e6, running = false, logn = 0, nL = 0, labD = 0, labS = 1, broke = false, spin = 0, marks = [], labPts = [], halves = [], bucket = null, saPrev = sa;
+// crank
+let F = 1200, km = 0, crD = 0, crS = 1, crBroke = false, crArm = null, pedal = null, Fprev = F, crRot = 0;
+// fracture face
+let face = null, faceT = 0;
+
+function makeFace(markD, finalFrac, label) {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
+  g.fillStyle = '#5a5e66'; g.beginPath(); g.arc(128, 128, 120, 0, 7); g.fill(); g.save(); g.beginPath(); g.arc(128, 128, 120, 0, 7); g.clip();
+  for (let i = 0; i < 2200; i++) { g.fillStyle = `rgba(${150 + Math.random() * 80 | 0},${150 + Math.random() * 80 | 0},${160 + Math.random() * 80 | 0},.5)`; g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2); }
+  const Rf = 240 * (1 - finalFrac); // fatigue zone grows from the bottom edge point
+  g.fillStyle = '#9aa0aa'; g.beginPath(); g.arc(128, 248, Rf, 0, 7); g.fill();
+  g.lineWidth = 2; markD.forEach(d => { g.strokeStyle = '#6a7078'; g.beginPath(); g.arc(128, 248, Math.max(6, Rf * Math.min(1, d)), Math.PI, 2 * Math.PI); g.stroke(); });
+  for (let k = 0; k < 12; k++) { g.strokeStyle = '#ffffff22'; g.lineWidth = 1; g.beginPath(); g.moveTo(128, 248); const a = Math.PI + k / 11 * Math.PI; g.lineTo(128 + Math.cos(a) * Rf, 248 + Math.sin(a) * Rf); g.stroke(); }
+  g.restore(); g.fillStyle = '#ff6a4a'; g.beginPath(); g.arc(128, 246, 4, 0, 7); g.fill();
+  if (face) W.scene.remove(face);
+  face = new THREE.Mesh(new THREE.CircleGeometry(1, 48), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: 0 }));
+  face.userData.face = true; W.scene.add(face); faceT = 0; W.toast(label);
+  if (markD.length >= 3) found('beach');
+}
+
+function clearScene() { leg = bucket = pedal = null; if (gr) W.scene.remove(gr); gr = new THREE.Group(); W.scene.add(gr); if (face) { W.scene.remove(face); face = null; } }
+function buildClip() {
+  clearScene(); snapped = false; th = lastPeak = ext = 0; dir = 0; halfs = 0; D = 0; legV = null; revT = []; heat = 0;
+  flaw = Math.random() < 1 / 30; Scr = scatter() * (flaw ? .2 : 1); minEa = 1;
+  const desk = new THREE.Mesh(new THREE.BoxGeometry(.3, .02, .18), M_(0x5a3a24)); desk.position.y = .01; desk.receiveShadow = true; gr.add(desk);
+  const jawM = M_(0x3a4a5a, { metalness: .6 });
+  [-1, 1].forEach(s => { const j = new THREE.Mesh(new THREE.BoxGeometry(.012, .04, .03), jawM); j.position.set(s * .0065, .04, 0); j.castShadow = true; gr.add(j); });
+  lower = new THREE.Group(); gr.add(lower); cyl(lower, V(0, .022), H, CLIP.r, steelM);
+  arcSegs = []; for (let i = 0; i < NS; i++) arcSegs.push(cyl(gr, V(0, 0), V(0, 1e-3), CLIP.r, steelM));
+  leg = new THREE.Group(); gr.add(leg);
+  const lm = M_(0xd0d4dc, { metalness: .8, roughness: .3 }), R = .0045;
+  cyl(leg, V(0, 0), V(0, .04), CLIP.r, lm);
+  const tor = new THREE.Mesh(new THREE.TorusGeometry(R, CLIP.r, 8, 20, Math.PI), lm); tor.position.set(R, .04, 0); leg.add(tor);
+  cyl(leg, V(2 * R, .04), V(2 * R, .012), CLIP.r, lm);
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(.018, .02, .014), new THREE.MeshBasicMaterial({ visible: false })); grip.position.set(R, .03, 0); grip.userData.leg = true; leg.add(grip);
+  leg.traverse(m => m.userData.leg = true);
+  camAt([0, .07, 0], [.05, .1, .3]);
+  target = 6 + Math.floor(Math.random() * 20);
+}
+function buildLab() {
+  clearScene(); running = false; logn = 0; nL = 0; labD = 0; labS = scatter(); broke = false; marks = []; halves = []; saPrev = sa;
+  const base = new THREE.Mesh(new THREE.BoxGeometry(.5, .04, .16), M_(0x30343c, { metalness: .4 })); base.position.y = .02; gr.add(base);
+  [-.17, .17].forEach(x => { const b = new THREE.Mesh(new THREE.BoxGeometry(.04, .2, .06), M_(0x4a5a6a, { metalness: .5 })); b.position.set(x, .14, 0); b.castShadow = true; gr.add(b); });
+  const mm = M_(MAT[labMat].col, { metalness: .85, roughness: .25 });
+  [-1, 1].forEach(s => { const h = new THREE.Group(); h.position.set(0, .22, 0); gr.add(h); const prof = [V(.0035, 0), V(.0035, .006), V(.006, .025), V(.006, .2)].map(p => new THREE.Vector2(p.x, p.y));
+    const m = new THREE.Mesh(new THREE.LatheGeometry(prof, 20), mm); m.rotation.z = s * -Math.PI / 2; m.castShadow = true; h.add(m); halves.push(h); });
+  bucket = new THREE.Group(); const bm = M_(0x6a6a70, { metalness: .5 }); const bb = new THREE.Mesh(new THREE.CylinderGeometry(.03, .025, .05, 18), bm); bucket.add(bb);
+  const hook = new THREE.Mesh(new THREE.CylinderGeometry(.0015, .0015, 1, 6), bm); hook.userData.hook = true; bucket.add(hook);
+  bucket.traverse(m => m.userData.bucket = true); gr.add(bucket);
+  camAt([0, .17, 0], [.08, .26, .55]);
+}
+function buildCrank() {
+  clearScene(); km = 0; crD = 0; crS = scatter(); crBroke = false; marks = []; running = false; Fprev = F;
+  const frame = new THREE.Mesh(new THREE.CylinderGeometry(.022, .022, .09, 20), M_(0x2a2a30, { metalness: .5 })); frame.rotation.x = Math.PI / 2; frame.position.set(0, .3, 0); gr.add(frame);
+  const tube = cyl(gr, V(0, .3, -.03), V(-.25, .55, -.03), .016, M_(0x8a3a3a, { metalness: .4 }));
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(.09, .004, 8, 48), M_(0x888890, { metalness: .8 })); ring.position.set(0, .3, -.05); gr.add(ring);
+  crArm = new THREE.Group(); crArm.position.set(0, .3, .05); gr.add(crArm);
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(CR.L, .03, .015), M_(0xc8ccd2, { metalness: .85, roughness: .25 })); arm.position.x = CR.L / 2; arm.castShadow = true; crArm.add(arm);
+  pedal = new THREE.Group(); pedal.position.set(CR.L, 0, .045); crArm.add(pedal);
+  const pb = new THREE.Mesh(new THREE.BoxGeometry(.1, .012, .07), M_(0x222226)); pedal.add(pb); const shoe = new THREE.Mesh(new THREE.BoxGeometry(.11, .04, .05), M_(0x3a5a8a)); shoe.position.y = .03; pedal.add(shoe);
+  pedal.traverse(m => m.userData.pedal = true);
+  camAt([.06, .3, 0], [.15, .42, .75]);
+}
+
+// ---------- slider ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+const SL = {
+  clip: { min: 5, max: 100, step: 1, ticks: [15, 30, 45, 60, 75, 90], get: () => amp, set: v => amp = v },
+  lab: { min: 40, max: 600, step: 5, ticks: [100, 200, 300, 400, 500], get: () => sa / 1e6, set: v => { sa = v * 1e6; } },
+  crank: { min: 200, max: 2500, step: 10, ticks: [500, 1000, 1500, 2000], get: () => F, set: v => F = v },
+};
+let amp = 45;
+function setTicks() { const s = SL[mode]; sl.min = s.min; sl.max = s.max; sl.step = s.step; sl.value = s.get(); ticksEl.innerHTML = '';
+  s.ticks.forEach(v => { const i = document.createElement('i'); i.style.left = (v - s.min) / (s.max - s.min) * 100 + '%'; ticksEl.appendChild(i); });
+  const hot = mode === 'lab' && MAT[labMat].Se ? MAT[labMat].Se / 1e6 : null; if (hot) { const i = document.createElement('i'); i.className = 'hot'; i.style.left = (hot - s.min) / (s.max - s.min) * 100 + '%'; ticksEl.appendChild(i); } }
+sl.oninput = () => SL[mode].set(+sl.value);
+sl.onchange = () => { const s = SL[mode], step = (s.max - s.min) / 20, r = Math.round(+sl.value / step) * step; if (Math.abs(r - +sl.value) < step * .15) { sl.value = r; s.set(r); blip(500, .04); } blockMark(); };
+function blockMark() { if (mode === 'lab' && running && Math.abs(sa - saPrev) > 1e6) { marks.push(labD / labS); saPrev = sa; } if (mode === 'crank' && running && Math.abs(F - Fprev) > 5) { marks.push(crD / crS); Fprev = F; } }
+
+function setMode(m) { mode = m; if (m === 'clip') buildClip(); else if (m === 'lab') buildLab(); else buildCrank(); setTicks(); W.clear(); }
+
+// ---------- clip mechanics ----------
+function setTheta(t) {
+  if (snapped) return; t = Math.max(-1.92, Math.min(1.92, t)); const old = th; th = t;
+  const deg = th * 180 / Math.PI;
+  if (dir === 0) { if (Math.abs(deg - lastPeak) > 1) { dir = Math.sign(deg - lastPeak); ext = deg; } }
+  else if ((deg - ext) * dir > 0) ext = deg;
+  else if ((ext - deg) * dir > 2) { // reversal: close a half-cycle
+    const rng = Math.abs(ext - lastPeak), ea = eaOf(rng); D += 1 / (2 * Nclip(ea)); halfs++; minEa = Math.min(minEa, ea);
+    lastPeak = ext; ext = deg; dir = -dir; revT.push(W.t); revT = revT.filter(x => W.t - x < 2); heat += .25;
+    blip(300 + 900 * Math.min(1, D / Scr), .05, .04, 'triangle');
+    if (revT.length >= 6) found('warm');
+  }
+  const live = dir ? 1 / (2 * Nclip(eaOf(Math.abs(ext - lastPeak)))) : 0;
+  if (D + live >= Scr) snapClip(t - old);
+}
+function snapClip(dth) {
+  snapped = true; D = Math.max(D, Scr); const cyc = halfs / 2 + .5; blip(2200, .08, .08, 'square'); setTimeout(() => blip(1600, .05, .06, 'square'), 40);
+  legV = V(Math.cos(th) * Math.sign(dth || 1) * .4, .5, rnd(-.1, .1)); legW = rnd(-20, 20);
+  found('snap'); if (cyc > 100) found('gentle'); if (flaw) found('flaw');
+  makeFace([], .35, flaw ? `snapped after ${cyc} cycles · an inclusion sat at the surface` : `snapped after ${cyc} cycles`);
+  const diff = Math.abs(cyc - target); if (!W.idle) win(Math.max(1, Math.round(25 - 5 * diff) + (diff === 0 ? 15 : 0)), `snap at ${cyc}, target ${target}`);
+}
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => [leg, bucket, pedal, face].filter(Boolean), {
+  start: (h, e) => { const u = h.object.userData; if (u.face) { W.scene.remove(face); face = null; return; } drg = { u, y0: h.point.y, F0: F, sa0: sa, sx: e.clientX, sy: e.clientY, moved: 0 }; },
+  move: (p, h, e) => { if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy));
+    if (drg.u.leg && mode === 'clip') { let t = Math.atan2(p.x - H.x, p.y - H.y); const d = t * 180 / Math.PI, s = Math.round(d / 45) * 45; if (Math.abs(d - s) < 3) { if (drg.snapTo !== s) { drg.snapTo = s; blip(800, .03, .03); } t = s * Math.PI / 180; } else drg.snapTo = null; setTheta(t); }
+    if (drg.u.bucket && mode === 'lab' && !broke) { sa = Math.max(40e6, Math.min(600e6, drg.sa0 + (drg.y0 - p.y) / .1 * 200e6)); sa = Math.round(sa / 10e6) * 10e6; sl.value = sa / 1e6; }
+    if (drg.u.pedal && mode === 'crank' && !crBroke) { F = Math.max(200, Math.min(2500, drg.F0 + (drg.y0 - p.y) / .1 * 800)); F = Math.round(F / 50) * 50; sl.value = F; } },
+  end: () => { const d = drg; drg = null; if (!d) return; blockMark(); if (d.moved < 5 && (d.u.bucket || d.u.pedal)) toggleRun(); },
+});
+function toggleRun() { if (mode === 'clip') return; if (broke || crBroke) { setMode(mode); return; } running = !running; W.toast(running ? 'running' : 'paused'); }
+
+// ---------- keyboard ----------
+['clip', 'lab', 'crank'].forEach((m, i) => W.key(String(i + 1), ['paper clip', 'rotating-beam lab', 'bicycle crank'][i], () => setMode(m)));
+let bendDir = 0, flex = false, flexPh = 0;
+W.key(['a', 'ArrowLeft'], 'bend the clip left', on => bendDir = on ? -1 : (bendDir === -1 ? 0 : bendDir), true);
+W.key(['d', 'ArrowRight'], 'bend the clip right', on => bendDir = on ? 1 : (bendDir === 1 ? 0 : bendDir), true);
+W.key('Space', 'clip: flex ± amplitude · lab / crank: run', on => { if (mode === 'clip') { flex = on; if (on && snapped) buildClip(); } else running = on && !broke && !crBroke; }, true);
+W.key('g', 'lab / crank: start or pause', toggleRun);
+W.key('m', 'lab: steel ↔ aluminium', () => { labMat = labMat === 'steel' ? 'alu' : 'steel'; if (mode !== 'lab') setMode('lab'); else { buildLab(); setTicks(); } W.toast(MAT[labMat].name); });
+W.key('Enter', 'clip: a fresh clip, new target', () => setMode('clip'));
+W.key('n', 'fresh specimen', () => setMode(mode));
+W.key('f', 'hide the fracture face', () => { if (face) { W.scene.remove(face); face = null; } });
+W.key('p', 'preset: bicycle crank, 1200 N standing push', () => { setMode('crank'); F = 1200; P.kf !== 2 && W.setParam('kf', 2); sl.value = F; running = true; W.toast('6061-T6 crank · 170 mm · K_f 2 · 0 → 1200 N each turn'); });
+
+// ---------- S-N chart ----------
+const sn = document.getElementById('sn'), sg = sn.getContext('2d');
+function drawSN() {
+  const w = sn.width, h = sn.height, X = lN => 30 + (lN - 2) / 8 * (w - 40), Y = ls => h - 24 - (ls - Math.log10(20)) / (Math.log10(1000) - Math.log10(20)) * (h - 40);
+  sg.clearRect(0, 0, w, h); sg.font = '18px sans-serif'; sg.fillStyle = '#8d8aa8';
+  if (mode === 'clip') {
+    sg.fillText('strain amplitude ε_a vs N (clip)', 34, 22); const Ye = le => h - 24 - (le + 3) / 3 * (h - 40);
+    sg.strokeStyle = '#8fb8ff'; sg.lineWidth = 2; sg.beginPath(); for (let l = 0; l <= 8; l += .1) { const x2 = Math.pow(10, l) * 2, e = CLIP.sf / CLIP.E * Math.pow(x2, CLIP.b) + CLIP.ef * Math.pow(x2, CLIP.c); const px = X(l), py = Ye(Math.log10(e)); l ? sg.lineTo(px, py) : sg.moveTo(px, py); } sg.stroke();
+    const e = eaOf(amp * 2), n = Nclip(e); sg.fillStyle = '#f5e6c0'; sg.beginPath(); sg.arc(X(Math.max(0, Math.log10(n))), Ye(Math.log10(e)), 5, 0, 7); sg.fill();
+    sg.fillStyle = '#8d8aa8'; sg.fillText('1', 26, h - 6); sg.fillText('10⁸', w - 40, h - 6); return;
+  }
+  sg.fillText('S–N · σ_a (MPa) vs cycles', 34, 22);
+  for (const [k, m] of Object.entries(MAT)) { sg.strokeStyle = k === 'steel' ? '#8fb8ff' : '#ffb38f'; sg.lineWidth = (mode === 'lab' && k === labMat) || (mode === 'crank' && k === 'alu') ? 2.5 : 1; sg.beginPath();
+    for (let l = 2; l <= 10; l += .05) { let s = m.sf * Math.pow(2 * Math.pow(10, l), m.b); if (m.Se) s = Math.max(s, m.Se); const px = X(l), py = Y(Math.log10(s / 1e6)); l > 2 ? sg.lineTo(px, py) : sg.moveTo(px, py); } sg.stroke(); }
+  labPts.forEach(p => { sg.fillStyle = p.ok ? '#a8f0b0' : '#ff6a4a'; sg.beginPath(); sg.arc(X(Math.min(10, p.l)), Y(Math.log10(p.s)), 4, 0, 7); sg.fill(); });
+  const cs = mode === 'lab' ? sa / 1e6 : crankS().sar / 1e6, cl = mode === 'lab' ? Math.log10(Math.max(1, nL)) : Math.log10(Math.max(1, km * CR.revKm));
+  sg.strokeStyle = '#f5e6c0'; sg.setLineDash([4, 4]); sg.beginPath(); sg.moveTo(30, Y(Math.log10(cs))); sg.lineTo(w, Y(Math.log10(cs))); sg.stroke(); sg.setLineDash([]);
+  sg.fillStyle = '#f5e6c0'; sg.beginPath(); sg.arc(X(Math.max(2, cl)), Y(Math.log10(cs)), 5, 0, 7); sg.fill();
+  sg.fillStyle = '#8d8aa8'; sg.fillText('10²', 26, h - 6); sg.fillText('10⁶', X(6) - 12, h - 6); sg.fillText('10¹⁰', w - 44, h - 6);
+}
+function crankS() { const smax = P.kf * F * CR.L / CR.Z, a = smax / 2, m = smax / 2, sar = a / Math.max(1e-6, 1 - m / CR.m.Su); return { smax, a, m, sar, N: m >= CR.m.Su ? 0 : Nbas(sar, CR.m), N0: Nbas(a, CR.m) }; }
+
+// ---------- idle ----------
+const idleA = new Drift(20, 90, 3, 8); let idleNext = 0, wasIdle = false;
+
+// ---------- loop ----------
+setMode('clip');
+const fmtN = n => !isFinite(n) ? '∞' : n >= 1e4 ? n.toExponential(2) : n.toFixed(n < 10 ? 1 : 0);
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { idleA.update(dt); if (mode !== 'clip' && W.t > idleNext) setMode('clip'); if (snapped && W.t > idleNext) { buildClip(); idleNext = W.t + 3; } flex = true; amp = idleA.v; sl.value = amp; }
+  else if (wasIdle) flex = false;
+  wasIdle = W.idle;
+  // ---- clip ----
+  if (mode === 'clip') {
+    if (!snapped) { if (bendDir) setTheta(th + bendDir * 2.2 * dt); if (flex) { flexPh += dt * 2 * Math.PI * 1.2; setTheta(amp * Math.PI / 180 * Math.sin(flexPh)); } }
+    heat = Math.max(0, heat - dt * .35);
+    let p = V(H.x, H.y), prev = p.clone(); const lh = P.lh / 1000;
+    for (let i = 1; i <= NS; i++) { const s = i / NS * lh, ph = th * i / NS, q = Math.abs(th) < 1e-4 ? V(0, H.y + s) : V(H.x + lh / th * (1 - Math.cos(ph)), H.y + lh / th * Math.sin(ph)); if (!snapped || i < NS / 2) W.setRod(arcSegs[i - 1], prev, q); else arcSegs[i - 1].visible = false; prev = q; }
+    if (!snapped) arcSegs.forEach(s => s.visible = true);
+    steelM.emissive.setRGB(Math.min(1, heat * .5 + D / Scr * .25), Math.min(.4, heat * .15), 0);
+    if (!snapped) { leg.position.copy(prev); leg.rotation.set(0, 0, -th); }
+    else if (legV) { legV.y -= 9.81 * dt; leg.position.addScaledVector(legV, dt); leg.rotation.z += legW * dt; if (leg.position.y < .021) { leg.position.y = .021; legV.multiplyScalar(.3); legV.y = Math.abs(legV.y) * .3; legW *= .5; } }
+    const ea = eaOf(amp * 2);
+    goal(`snap the clip at exactly ${target} cycles · drag the leg, or hold space`);
+    tl.textContent = `flex ±${amp.toFixed(0)}° · θ ${(th * 180 / Math.PI).toFixed(0)}° · cycles ${(halfs / 2).toFixed(1)} · D ${D.toFixed(3)}${snapped ? ' · snapped (enter for a fresh one)' : ''}`;
+    W.record({ t: W.t, D: D / Scr, x: th * 180 / Math.PI });
+    if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) {
+      const N = Nclip(ea), x2 = 2 * N, res = CLIP.sf / CLIP.E * Math.pow(x2, CLIP.b) + CLIP.ef * Math.pow(x2, CLIP.c) - ea;
+      W.check(`paper clip · r = 0.5 mm, ℓ_h = ${P.lh} mm\nflex ±${amp}° → Δθ = ${2 * amp}°, ε_a = rΔθ/(2ℓ_h) = ${(ea * 100).toFixed(3)} %\nstrain–life root: N_f = ${fmtN(N)} cycles (residual ${res.toExponential(1)})\n  elastic part σ_f′/E(2N)^b = ${(CLIP.sf / CLIP.E * Math.pow(x2, CLIP.b) * 100).toFixed(3)} %, plastic ε_f′(2N)^c = ${(CLIP.ef * Math.pow(x2, CLIP.c) * 100).toFixed(3)} %\nMiner so far: D = ${D.toFixed(4)} over ${halfs} half-cycles\n  constant-amplitude check: ${halfs} / (2 N_f) = ${(halfs / (2 * N)).toFixed(4)}\nthis clip fails at D = ${Scr.toFixed(3)} (scatter)\nutilisation D / D_crit = ${(D / Scr * 100).toFixed(0)} % · ${snapped ? 'FAIL' : 'pass'}`);
+      drawSN();
+    }
+  }
+  // ---- lab ----
+  if (mode === 'lab') {
+    const m = MAT[labMat], N = Nbas(sa, m);
+    if (running && !broke) {
+      const ln1 = logn + .55 * P.speed * dt, dn = Math.pow(10, ln1) - Math.pow(10, logn); logn = ln1; nL = Math.pow(10, logn); labD += dn / N; spin += dt * 40;
+      if (labD >= labS) { broke = true; running = false; labPts.push({ l: logn, s: sa / 1e6, ok: false }); blip(180, .3, .1, 'sawtooth');
+        makeFace(marks, Math.min(.8, .15 + sa / m.Su * .7), `${m.name} broke at ${fmtN(nL)} cycles`); if (labMat === 'alu' && nL > 1e8) found('nolimit'); }
+      else if (logn >= (labMat === 'steel' ? 8 : 10)) { running = false; broke = true; labPts.push({ l: logn, s: sa / 1e6, ok: true }); W.toast(`runoff at ${fmtN(nL)} cycles · D = ${labD.toFixed(3)}`); if (labMat === 'steel' && !isFinite(N)) found('runoff'); win(5, 'runoff'); }
+    }
+    halves.forEach((h, i) => { h.rotation.x = spin; if (broke && labD >= labS) h.rotation.z = (i ? -1 : 1) * Math.min(.25, (h.rotation.z ? Math.abs(h.rotation.z) : 0) + dt * .5); });
+    const by = broke && labD >= labS ? Math.max(.065, bucket.position.y - dt * .8) : .14 - (sa - 40e6) / 560e6 * .06;
+    bucket.position.set(0, by, 0); bucket.children.forEach(c => { if (c.userData.hook) { c.position.y = (.22 - by) / 2; c.scale.y = Math.max(.001, .22 - by - .02); c.visible = !(broke && labD >= labS); } });
+    goal(`${m.name} · drag the bucket for σ_a, tap it to run · find the knee`);
+    tl.textContent = `σ_a ${(sa / 1e6).toFixed(0)} MPa · n ${fmtN(nL)} · N_f ${fmtN(N)} · D ${labD.toFixed(3)}${broke ? ' · done (n for a new specimen)' : running ? '' : ' · paused'}`;
+    W.record({ t: W.t, D: labD, x: sa / 1e6 });
+    if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) {
+      W.check(`${m.name}: S_u = ${m.Su / 1e6} MPa, σ_f′ = ${m.sf / 1e6} MPa, b = ${m.b.toFixed(4)}${m.Se ? `, S_e = ${m.Se / 1e6} MPa` : ', no endurance limit'}\nσ_a = ${(sa / 1e6).toFixed(0)} MPa → Basquin N_f = ½(σ_a/σ_f′)^(1/b) = ${fmtN(N)}\nback-substitution σ_f′(2N_f)^b = ${isFinite(N) ? (m.sf * Math.pow(2 * N, m.b) / 1e6).toFixed(2) + ' MPa ✓' : '— (below S_e)'}\nsimulated Miner sum D = Σ dn/N_f = ${labD.toFixed(4)} at n = ${fmtN(nL)}\n  closed form (if one block) n/N_f = ${isFinite(N) ? (nL / N).toFixed(4) : '0'}\nbeach marks (blocks): ${marks.length} · specimen scatter D_crit = ${labS.toFixed(3)}\nutilisation σ_a/σ_f(10⁷) = ${(sa / (m.Se || m.sf * Math.pow(2e7, m.b)) * 100).toFixed(0)} %`);
+      drawSN();
+    }
+  }
+  // ---- crank ----
+  if (mode === 'crank') {
+    const S = crankS();
+    if (running && !crBroke) { const dkm = 2500 * P.speed * dt; km += dkm; crD += dkm * CR.revKm / Math.max(1e-9, S.N); crRot += dt * 8;
+      if (crD >= crS) { crBroke = true; running = false; blip(150, .4, .1, 'sawtooth'); makeFace(marks, Math.min(.8, .2 + S.smax / CR.m.Su * .6), `crank cracked at the pedal eye after ${km.toFixed(0)} km`);
+        if (km < CR.target && Nbas(S.a, CR.m) * 1 / CR.revKm > CR.target) found('goodman'); }
+      if (km > 2e6) { running = false; W.toast('2 million km · the bike outlived the rider'); } }
+    crArm.rotation.z = -crRot; pedal.rotation.z = crRot;
+    if (crBroke) { pedal.position.y = Math.max(-.33, pedal.position.y - dt * .6); } else pedal.position.y = 0;
+    const lifeKm = S.N / CR.revKm, util = CR.target / lifeKm;
+    goal(`aluminium crank · drag the pedal to set the push, tap it to ride · keep D under 1 for ${CR.target / 1000}k km`);
+    tl.textContent = `F ${F.toFixed(0)} N · σ_a = σ_m ${(S.a / 1e6).toFixed(0)} MPa · ${km.toFixed(0)} km · D ${crD.toFixed(3)}${crBroke ? ' · cracked (n for a new crank)' : ''}`;
+    W.record({ t: W.t, D: crD, x: F / 10 });
+    if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) {
+      W.check(`crank: L = 170 mm, Z = 2.25 cm³, K_f = ${P.kf}, ${CR.m.name}\nM = F L = ${(F * CR.L).toFixed(0)} N·m, σ_max = K_f M/Z = ${(S.smax / 1e6).toFixed(1)} MPa\nσ_a = σ_m = ${(S.a / 1e6).toFixed(1)} MPa\nGoodman: σ_ar = σ_a/(1 − σ_m/S_u) = ${(S.sar / 1e6).toFixed(1)} MPa\nBasquin N_f = ½(σ_ar/σ_f′)^(1/b) = ${fmtN(S.N)} cycles = ${fmtN(lifeKm)} km\n  without mean stress: ${fmtN(S.N0 / CR.revKm)} km\nMiner after ${km.toFixed(0)} km: D = ${crD.toFixed(4)} (closed form km·190/N_f = ${(km * CR.revKm / S.N).toFixed(4)})\ninspector: design ${CR.target} km → D = ${util.toFixed(3)} · utilisation ${(util * 100).toFixed(0)} % · ${util <= 1 ? 'pass' : 'FAIL'}`);
+      drawSN();
+    }
+  }
+  // fracture face pops up near the target
+  if (face) { faceT += dt; const s = (mode === 'clip' ? .025 : .05) * Math.min(1, faceT * 3); face.scale.setScalar(Math.max(1e-3, s)); face.material.opacity = Math.min(1, faceT * 3);
+    const off = mode === 'clip' ? V(-.04, .04) : V(-.15, .12); face.position.copy(W.controls.target).add(off); face.lookAt(W.camera.position); }
+});
+</script></body></html>

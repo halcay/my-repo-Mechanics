@@ -1,0 +1,303 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="40" step=".1" value="8"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const NX = 192, NY = 64, N = NX * NY, DL = 8, ULB = .1, CS = .06, SLICE = 1.6, StR = .2;
+const W = world({
+  title: 'Vortex Street', line: '1–5 straw · wire · flagpole · chimney · bridge cable · drag the post through the flow · tap the water-like sheet to drop dye · d drops a second post · tap the chimney for strakes · slider is the wind · p: a steel chimney',
+  eq: '$$f_s=\\mathrm{St}\\,\\frac{v}{D},\\qquad \\mathrm{St}\\approx0.2\\ \\ (300<\\mathrm{Re}<2\\times10^5),\\qquad \\mathrm{Re}=\\frac{vD}{\\nu}$$$$\\text{Roshko: } \\mathrm{St}=0.212\\Big(1-\\frac{21.2}{\\mathrm{Re}}\\Big)\\ \\ (50<\\mathrm{Re}<150),\\qquad \\text{no street below Re}\\approx47$$$$\\text{lattice Boltzmann D2Q9: } f_i(\\mathbf x+\\mathbf e_i,t+1)=f_i-\\frac{1}{\\tau}\\big(f_i-f_i^{eq}\\big),\\quad \\nu=\\frac{\\tau-\\tfrac12}{3}$$$$\\text{stack: } f_1=\\frac{1.875^2}{2\\pi L^2}\\sqrt{\\frac{EI}{m}},\\quad v_{crit}=\\frac{f_1D}{\\mathrm{St}},\\quad \\mathrm{Sc}=\\frac{2\\delta m}{\\rho D^2},\\quad \\frac{y_F}{D}=\\frac{K\\,K_w\\,c_{lat}}{\\mathrm{St}^2\\,\\mathrm{Sc}}$$$$\\ddot y+2\\zeta\\omega_n\\dot y+\\omega_n^2y=4\\pi K K_w\\,\\frac{\\tfrac12\\rho v^2Dc_{lat}}{m}\\sin\\Omega t$$',
+  notes: '<b>in the world</b> · singing telephone and power lines (aeolian tones), whistling bicycle spokes and antenna masts, flags flapping, swaying chimneys and light poles, rain–wind vibration of bridge stay cables, the spiral strakes on tall steel stacks, cloud streets behind islands. Preset P: a free-standing welded steel stack, 40 m high, 2 m across, 10 mm wall, site mean wind 25 m/s at the top; the inspector follows the EN 1991-1-4 Annex E method (v_crit vs 1.25 v_m, Scruton number, c_lat by Reynolds number, K = 0.13, K_w = 0.6). The pass line y_F ≤ 0.05 D is an illustrative acceptance limit, not a code value.<br>The flow sheet is a real 2D lattice-Boltzmann simulation (D2Q9, BGK, 192 × 64 cells, post 8 cells across, bounce-back walls, periodic sides, so 12.5 % blockage) at a simulated Re of about 100 — real wakes at these sizes have Re 10³–10⁷ and are turbulent; the measured Strouhal number is compared with Roshko’s fit. The real shedding frequency shown and heard uses St = 0.2 and v/D of the real object; the sheet is slowed down to show it. Lock-in (shedding captured by the stack’s own frequency within ±10 %) is a scripted rule; the stack sway is a linear one-mode oscillator whose resonant amplitude reproduces the EN formula. Helical strakes are 3D; a 2D slice still sheds, so their effect (c_lat ×0.12, assumed typical) appears only in the sway and the inspector. Flag shape follows the simulated cross-flow behind the pole.',
+  params: { re: { v: 100, min: 30, max: 150, step: 1, label: 'simulated Re', unit: '' }, vm: { v: 25, min: 10, max: 40, step: .5, label: 'site wind v_m', unit: 'm/s' }, tw: { v: 10, min: 5, max: 25, step: 1, label: 'stack wall', unit: 'mm' }, dl: { v: .012, min: .005, max: .06, step: .001, label: 'log decrement δ', unit: '' }, ex: { v: 5, min: 1, max: 20, step: 1, label: 'sway drawn ×', unit: '' } },
+  plots: [{ label: 'cross-flow velocity behind the post (lattice units)', keys: ['probe'] }, { label: 'stack tip sway y / D', keys: ['sway'] }],
+  cam: [-2.5, 6.5, 10.5], target: [.5, SLICE, 0], integrator: null,
+  reset: () => setObj(oi),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'vortex', DISC = { steady: 'below Re ≈ 47 the wake stays still', whistle: 'a wire sings at 0.2 v/D', lockin: 'lock-in: the stack sways at its own frequency', strakes: 'strakes calm the stack', pair: 'two posts, one tangled street', flag: 'a flag flapping in the street', bag: 'a plastic bag dancing in the vortices', edge: 'a post near the edge: the street squeezed' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false, tone = null, toneG = null;
+const snd = W.addBtn('♪', 'sounds', () => {
+  if (!actx) { actx = new AudioContext(); tone = actx.createOscillator(); tone.type = 'sine'; toneG = actx.createGain(); toneG.gain.value = 0; tone.connect(toneG).connect(actx.destination); tone.start(); }
+  actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; if (!soundOn) toneG.gain.value = 0;
+});
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- objects ----------
+const OBJ = [
+  { key: 'straw', name: 'drinking straw', D: .006, U: 5, H: 2.6, col: 0xe85a8a },
+  { key: 'wire', name: 'stretched wire', D: .003, U: 10, H: 6, col: 0xb0b4bc },
+  { key: 'pole', name: 'flagpole', D: .1, U: 8, H: 6.5, col: 0xd8d8d8 },
+  { key: 'stack', name: 'steel chimney', D: 2, U: 12, H: 9, col: 0x6a6a72 },
+  { key: 'cable', name: 'bridge stay cable', D: .16, U: 12, H: 8, col: 0x9a9aa8 },
+];
+let oi = 0, O = OBJ[0], U = 5, strakes = false;
+
+// ---------- lattice Boltzmann D2Q9 ----------
+const EX = [0, 1, 0, -1, 0, 1, -1, -1, 1], EY = [0, 0, 1, 0, -1, 1, 1, -1, -1], WT = [4 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 9, 1 / 36, 1 / 36, 1 / 36, 1 / 36], OPP = [0, 3, 4, 1, 2, 7, 8, 5, 6];
+let f = new Float32Array(9 * N), f2 = new Float32Array(9 * N);
+const ux = new Float32Array(N), uy = new Float32Array(N), solid = new Uint8Array(N), dye = new Float32Array(N), dye2 = new Float32Array(N);
+const posts = [{ x: 44, y: 32, main: true }];
+function feq(i, r, u, v) { const eu = EX[i] * u + EY[i] * v; return WT[i] * r * (1 + 3 * eu + 4.5 * eu * eu - 1.5 * (u * u + v * v)); }
+function initFlow() { for (let c = 0; c < N; c++) { const y = Math.floor(c / NX), x = c % NX, v = .01 * Math.sin(x / NX * 6.28) * (y > NY / 2 ? 1 : -1); for (let i = 0; i < 9; i++) f[i * N + c] = feq(i, 1, ULB, v); dye[c] = 0; } }
+function buildMask() {
+  const old = solid.slice(); solid.fill(0); const r = DL / 2;
+  for (const p of posts) for (let y = Math.floor(p.y - r - 1); y <= p.y + r + 1; y++) for (let x = Math.floor(p.x - r - 1); x <= p.x + r + 1; x++) { if (x < 0 || x >= NX) continue; const yy = (y + NY) % NY; if ((x + .5 - p.x) ** 2 + (y + .5 - p.y) ** 2 <= r * r) solid[yy * NX + x] = 1; }
+  for (let c = 0; c < N; c++) if (old[c] && !solid[c]) for (let i = 0; i < 9; i++) f[i * N + c] = feq(i, 1, 0, 0);
+  buildSrc();
+}
+// pull-streaming source table: index into f (neighbour, or own opposite = bounce-back), −1 = inlet equilibrium
+const SRC = new Int32Array(9 * N), FIN = new Float64Array(9).map((_, i) => feq(i, 1, ULB, 0));
+function buildSrc() {
+  for (let y = 0; y < NY; y++) for (let x = 0; x < NX; x++) { const c = y * NX + x;
+    for (let i = 0; i < 9; i++) { const sx = x - EX[i]; if (sx < 0) { SRC[i * N + c] = -1; continue; } const sy = (y - EY[i] + NY) % NY, s = sy * NX + (sx >= NX ? NX - 1 : sx); SRC[i * N + c] = solid[s] ? OPP[i] * N + c : i * N + s; } }
+}
+function lbmStep() {
+  const om = 1 / (3 * (ULB * DL / P.re) + .5), F = f, F2 = f2;
+  for (let c = 0; c < N; c++) {
+    if (solid[c]) { ux[c] = uy[c] = 0; continue; }
+    let k;
+    k = SRC[c]; const f0 = k < 0 ? FIN[0] : F[k];
+    k = SRC[N + c]; const f1 = k < 0 ? FIN[1] : F[k];
+    k = SRC[2 * N + c]; const f2_ = k < 0 ? FIN[2] : F[k];
+    k = SRC[3 * N + c]; const f3 = k < 0 ? FIN[3] : F[k];
+    k = SRC[4 * N + c]; const f4 = k < 0 ? FIN[4] : F[k];
+    k = SRC[5 * N + c]; const f5 = k < 0 ? FIN[5] : F[k];
+    k = SRC[6 * N + c]; const f6 = k < 0 ? FIN[6] : F[k];
+    k = SRC[7 * N + c]; const f7 = k < 0 ? FIN[7] : F[k];
+    k = SRC[8 * N + c]; const f8 = k < 0 ? FIN[8] : F[k];
+    const r = f0 + f1 + f2_ + f3 + f4 + f5 + f6 + f7 + f8, u = (f1 - f3 + f5 - f6 - f7 + f8) / r, w = (f2_ - f4 + f5 + f6 - f7 - f8) / r;
+    ux[c] = u; uy[c] = w;
+    const uu = 1 - 1.5 * (u * u + w * w), a = om * r / 9, b = om * r / 36;
+    F2[c] = f0 + om * (4 * r / 9 * uu - f0);
+    F2[N + c] = f1 + (a * (uu + 3 * u + 4.5 * u * u) - om * f1);
+    F2[2 * N + c] = f2_ + (a * (uu + 3 * w + 4.5 * w * w) - om * f2_);
+    F2[3 * N + c] = f3 + (a * (uu - 3 * u + 4.5 * u * u) - om * f3);
+    F2[4 * N + c] = f4 + (a * (uu - 3 * w + 4.5 * w * w) - om * f4);
+    let e = u + w; F2[5 * N + c] = f5 + (b * (uu + 3 * e + 4.5 * e * e) - om * f5);
+    e = -u + w; F2[6 * N + c] = f6 + (b * (uu + 3 * e + 4.5 * e * e) - om * f6);
+    e = -u - w; F2[7 * N + c] = f7 + (b * (uu + 3 * e + 4.5 * e * e) - om * f7);
+    e = u - w; F2[8 * N + c] = f8 + (b * (uu + 3 * e + 4.5 * e * e) - om * f8);
+  }
+  f = F2; f2 = F;
+}
+// semi-Lagrangian dye, n lattice steps at once
+function advectDye(n) {
+  for (let y = 0; y < NY; y++) for (let x = 0; x < NX; x++) {
+    const c = y * NX + x; if (solid[c]) { dye2[c] = 0; continue; }
+    let px = x - ux[c] * n, py = y - uy[c] * n; if (px < 0) { dye2[c] = 0; continue; } if (px > NX - 1.001) px = NX - 1.001;
+    py = ((py % NY) + NY) % NY; const x0 = Math.floor(px), y0 = Math.floor(py), fx = px - x0, fy = py - y0, y1 = (y0 + 1) % NY, x1 = Math.min(NX - 1, x0 + 1);
+    dye2[c] = .9985 * ((dye[y0 * NX + x0] * (1 - fx) + dye[y0 * NX + x1] * fx) * (1 - fy) + (dye[y1 * NX + x0] * (1 - fx) + dye[y1 * NX + x1] * fx) * fy);
+  }
+  dye.set(dye2);
+}
+
+// ---------- scene ----------
+W.floor.material.color.set(0x15161c); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const px = new Uint8Array(N * 4), tex = new THREE.DataTexture(px, NX, NY, THREE.RGBAFormat); tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearFilter; tex.colorSpace = THREE.SRGBColorSpace;
+const sheet = new THREE.Mesh(new THREE.PlaneGeometry(NX * CS, NY * CS), new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: .95, side: THREE.DoubleSide, depthWrite: false }));
+sheet.rotation.x = -Math.PI / 2; sheet.position.y = SLICE; W.scene.add(sheet);
+const frame = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(NX * CS, .02, NY * CS)), new THREE.LineBasicMaterial({ color: 0x343850 })); frame.position.y = SLICE; W.scene.add(frame);
+const gx = x => (x - NX / 2) * CS, gz = y => (NY / 2 - y) * CS;      // grid → world
+const toGrid = p => [p.x / CS + NX / 2, NY / 2 - p.z / CS];
+const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -SLICE);
+// wind arrows upstream
+for (let k = -2; k <= 2; k++) { const a = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(gx(-14), SLICE, k * .7), .6, 0x5a6a8a, .15, .1); W.scene.add(a); }
+
+let postG = [], flag = null, flagGeo = null, strakeG = null, stackG = null;
+const RD = DL / 2 * CS;
+function buildPosts() {
+  postG.forEach(g => W.scene.remove(g)); postG = []; flag = null; strakeG = null; stackG = null;
+  posts.forEach((p, k) => {
+    const g = new THREE.Group(); g.userData.post = k; const H = O.H, r = O.key === 'wire' ? RD * .9 : RD;
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, O.key === 'stack' ? r * 1.15 : r, H, 24), M_(O.col, { metalness: O.key === 'straw' ? 0 : .5, roughness: .4 })); m.position.y = H / 2; m.castShadow = true; g.add(m);
+    if (O.key === 'straw') { const cup = new THREE.Mesh(new THREE.CylinderGeometry(.75, .62, 1.3, 30, 1, true), new THREE.MeshStandardMaterial({ color: 0xbfe0ff, transparent: true, opacity: .18, side: THREE.DoubleSide, depthWrite: false })); cup.position.y = .65; g.add(cup); const drink = new THREE.Mesh(new THREE.CylinderGeometry(.7, .6, .9, 30), M_(0x6a2a14, { transparent: true, opacity: .7 })); drink.position.y = .47; g.add(drink); m.position.x = .15; m.position.y = 1.4; }
+    if (O.key === 'stack') { const base = new THREE.Mesh(new THREE.CylinderGeometry(RD * 2, RD * 2.4, .4, 24), M_(0x4a4a50)); base.position.y = .2; g.add(base); const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 1.02, .03, 6, 24), M_(0x8a3a2a)); ring.rotation.x = Math.PI / 2; ring.position.y = H - .3; g.add(ring); if (p.main) stackG = g; }
+    if (O.key === 'pole' && p.main) {
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(r * 1.4, 12, 8), M_(0xd8c070, { metalness: .8 })); ball.position.y = H + .05; g.add(ball);
+      flagGeo = new THREE.PlaneGeometry(1.8, 1.1, 16, 4); flagGeo.translate(.9 + r, H - .65, 0);
+      flag = new THREE.Mesh(flagGeo, new THREE.MeshStandardMaterial({ color: 0x3a6ab8, side: THREE.DoubleSide, roughness: .8 })); flag.castShadow = true; g.add(flag); flag.userData.base = flagGeo.attributes.position.array.slice();
+    }
+    if (O.key === 'cable') { m.rotation.z = -.35; m.position.x = -Math.sin(.35) * H / 2 + 0; }
+    if (p.main && (O.key === 'stack' || O.key === 'pole')) { strakeG = new THREE.Group(); for (let s = 0; s < 3; s++) { const pts = []; for (let i = 0; i <= 120; i++) { const t = i / 120, a = s * 2.094 + t * H / (5 * RD * 2) * 6.283; pts.push(new THREE.Vector3(Math.cos(a) * r * 1.08, .4 + t * (H * .66), Math.sin(a) * r * 1.08)); } strakeG.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 200, .035, 4), M_(0x9a5a3a, { metalness: .5 }))); } strakeG.visible = strakes; g.add(strakeG); }
+    g.position.set(gx(p.x), 0, gz(p.y)); g.traverse(o => o.userData.post = k); W.scene.add(g); postG.push(g);
+  });
+}
+
+// ---------- chimney (real preset) and sway oscillator ----------
+const RHOA = 1.25, NU_AIR = 1.5e-5;
+function clat(Re) { const L = Math.log10(Re); if (L <= Math.log10(3e5)) return .7; if (L <= Math.log10(5e5)) return .7 + (.2 - .7) * (L - 5.477) / (5.699 - 5.477); if (L <= Math.log10(5e6)) return .2; if (L <= 7) return .2 + .1 * (L - 6.699) / (7 - 6.699); return .3; }
+function stack() {
+  const D = 2, L = 40, t = P.tw / 1000, R = D / 2, I = Math.PI * R ** 3 * t, m = 7850 * 2 * Math.PI * R * t, EI = 210e9 * I;
+  const fn = 1.875 ** 2 / (2 * Math.PI * L * L) * Math.sqrt(EI / m), vcrit = fn * D / StR, Re = vcrit * D / NU_AIR, cl = clat(Re) * (strakes ? .12 : 1), Sc = 2 * P.dl * m / (RHOA * D * D);
+  const K = .13, Kw = .6, yF = D * K * Kw * cl / (StR * StR * Sc), risk = vcrit < 1.25 * P.vm, pass = !risk || yF / D <= .05;
+  return { D, L, t, m, EI, fn, vcrit, Re, cl, Sc, K, Kw, yF, risk, pass };
+}
+let ST = stack(), sw = { y: 0, v: 0, ph: 0, peak: 0, pk: [] }, ff = 1;
+function swayStep(dt) {
+  const S = ST, wn = 2 * Math.PI * S.fn, z = P.dl / (2 * Math.PI), fs = StR * U / S.D, lock = U > 1 && Math.abs(fs / S.fn - 1) < .1, Om = 2 * Math.PI * (lock ? S.fn : fs);
+  const F = .5 * RHOA * U * U * S.D * S.cl * 4 * Math.PI * S.K * S.Kw / S.m;
+  const n = Math.ceil(dt * ff / .004), h = dt * ff / n;
+  for (let i = 0; i < n; i++) { sw.ph += Om * h; const a = F * Math.sin(sw.ph) - 2 * z * wn * sw.v - wn * wn * sw.y; sw.v += a * h; sw.y += sw.v * h; sw.peak = Math.max(sw.peak * Math.exp(-h / 3), Math.abs(sw.y)); }
+  return { lock, fs, Om, wn, z, F };
+}
+const steadyAmp = r => r.F / Math.sqrt((r.wn ** 2 - r.Om ** 2) ** 2 + (2 * r.z * r.wn * r.Om) ** 2);
+
+// ---------- set object / posts ----------
+function resetPosts() { posts.length = 1; posts[0].x = 44; posts[0].y = 32; buildMask(); }
+function setObj(i) { oi = i; O = OBJ[i]; U = O.U; sl.value = U; resetPosts(); initFlow(); buildMask(); buildPosts(); sw = { y: 0, v: 0, ph: 0, peak: 0 }; per = { n: 0, last: -1, T: 0, prev: 0 }; newTarget(); setTicks(); W.clear(); W.toast(`${O.name} · ${O.D >= .1 ? O.D * 100 + ' cm' : O.D * 1000 + ' mm'} across`); }
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() { ticksEl.innerHTML = ''; for (let v = 5; v < 40; v += 5) { const i = document.createElement('i'); i.style.left = v / 40 * 100 + '%'; ticksEl.appendChild(i); } if (O.key === 'stack') { const h = document.createElement('i'); h.className = 'hot'; h.style.left = Math.min(1, ST.vcrit / 40) * 100 + '%'; h.title = 'v_crit'; ticksEl.appendChild(h); } }
+sl.oninput = () => { U = +sl.value; };
+sl.onchange = () => { const r = Math.round(U); if (Math.abs(r - U) < .25) { U = r; sl.value = r; blip(520, .04, .03); } };
+
+// ---------- game: tune the shedding frequency ----------
+const NOTES = [['A4', 440], ['C5', 523.3], ['E5', 659.3], ['G5', 784], ['A5', 880], ['C6', 1046.5]];
+let tgt = null, hold = 0, tStart = 0;
+function newTarget() {
+  hold = 0; tStart = W.t;
+  if (O.key === 'straw' || O.key === 'wire') { const [n, fr] = NOTES[Math.floor(Math.random() * NOTES.length)]; const vNeed = fr * O.D / StR; if (vNeed > 39) return newTarget(); tgt = { f: fr, txt: `make it sing ${n} (${fr.toFixed(0)} Hz)`, tol: .015 }; }
+  else if (O.key === 'stack') tgt = { f: ST.fn, txt: `find the wind that shakes it (f₁ = ${ST.fn.toFixed(2)} Hz)`, tol: .03 };
+  else { const fr = Math.round(rnd(3, StR * 35 / O.D * .9) * 2) / 2; tgt = { f: fr, txt: `shed at ${fr} Hz`, tol: .02 }; }
+}
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => postG, {
+  plane: () => plane,
+  start: (h, e) => { drg = { k: h.object.userData.post, sx: e.clientX, sy: e.clientY, moved: 0 }; },
+  move: (p, h, e) => {
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.moved < 5) return;
+    const [x, y] = toGrid(p), q = posts[drg.k], nx = Math.max(22, Math.min(NX - 30, Math.round(x))), ny = Math.max(4, Math.min(NY - 4, Math.round(y)));
+    if (nx !== q.x || ny !== q.y) { q.x = nx; q.y = ny; buildMask(); postG[drg.k].position.set(gx(nx), 0, gz(ny)); blip(1400, .015, .015, 'triangle'); if (ny < 10 || ny > NY - 10) found('edge'); }
+  },
+  end: () => { const d = drg; drg = null; if (d && d.moved < 5 && posts[d.k].main && (O.key === 'stack' || O.key === 'pole')) toggleStrakes(); },
+});
+function toggleStrakes() { strakes = !strakes; if (strakeG) strakeG.visible = strakes; ST = stack(); W.toast(strakes ? 'helical strakes on (3 starts, pitch 5 D)' : 'strakes off'); blip(strakes ? 700 : 400, .1, .04); }
+W.renderer.domElement.addEventListener('click', e => {
+  if (bag && W.pick(e, [bag])) { found('bag'); W.toast('a bag, held in the street'); return; }
+  if (W.pick(e, postG)) return; const p = W.rayPlane(e, plane); if (!p) return; const [x, y] = toGrid(p);
+  if (x < 0 || x >= NX || y < 0 || y >= NY) return; inkAt(x, y, 4); blip(240, .1, .03);
+});
+function inkAt(x, y, r) { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) { const X = Math.round(x + i), Y = ((Math.round(y + j)) % NY + NY) % NY; if (X < 0 || X >= NX || i * i + j * j > r * r) continue; dye[Y * NX + X] = 1; } }
+
+// ---------- keyboard ----------
+OBJ.forEach((o, i) => W.key(String(i + 1), o.name, () => setObj(i)));
+W.key('ArrowUp', 'wind +0.5 m/s', () => { U = Math.min(40, U + .5); sl.value = U; });
+W.key('ArrowDown', 'wind −0.5 m/s', () => { U = Math.max(0, U - .5); sl.value = U; });
+W.key('d', 'drop / lift a second post', () => { if (posts.length > 1) posts.length = 1; else { posts.push({ x: posts[0].x + 24, y: posts[0].y + 6 }); found('pair'); } buildMask(); buildPosts(); });
+W.key('s', 'strakes on / off', toggleStrakes);
+W.key('Enter', 'a line of dye upstream', () => { for (let y = 2; y < NY; y += 3) inkAt(4, y, 1); });
+W.key('f', 'stack: fast-forward the sway ×30 (hold)', on => { ff = on ? 30 : 1; }, true);
+W.key('n', 'a new target', () => newTarget());
+W.key('p', 'preset: 40 m steel chimney', () => { setObj(3); W.setParam('tw', 10); W.setParam('dl', .012); W.setParam('vm', 25); ST = stack(); U = Math.round(ST.vcrit * 10) / 10; sl.value = U; setTicks(); W.toast(`steel stack 40 m × 2 m · v_crit ${ST.vcrit.toFixed(1)} m/s`); });
+W.key('Space', 'gust (hold)', on => { gust = on; }, true);
+let gust = false;
+
+// ---------- bag (rare) ----------
+let bag = null, bagP = null;
+function spawnBag() { bag = new THREE.Mesh(new THREE.SphereGeometry(.16, 8, 6), new THREE.MeshStandardMaterial({ color: 0xeeeeff, transparent: true, opacity: .7, roughness: .3 })); bagP = [3, rnd(8, NY - 8)]; W.scene.add(bag); }
+
+// ---------- render the sheet ----------
+function paint() {
+  for (let y = 0; y < NY; y++) for (let x = 0; x < NX; x++) {
+    const c = y * NX + x, o = c * 4; if (solid[c]) { px[o] = px[o + 1] = px[o + 2] = 30; px[o + 3] = 255; continue; }
+    const xl = x > 0 ? x - 1 : x, xr = x < NX - 1 ? x + 1 : x, yd = ((y - 1 + NY) % NY) * NX, yu = ((y + 1) % NY) * NX;
+    const w = (uy[y * NX + xr] - uy[y * NX + xl]) - (ux[yu + x] - ux[yd + x]), s = Math.max(-1, Math.min(1, w * 22)), d = Math.min(1, dye[c]);
+    const sp = Math.hypot(ux[c], uy[c]) / ULB;
+    let r = 14 + 10 * sp, gg = 16 + 12 * sp, b = 28 + 18 * sp;
+    if (s > 0) { r += 200 * s; gg += 90 * s; b += 40 * s; } else { r += 40 * -s; gg += 120 * -s; b += 220 * -s; }
+    r += (245 - r) * d; gg += (240 - gg) * d; b += (230 - b) * d;
+    px[o] = r > 255 ? 255 : r; px[o + 1] = gg > 255 ? 255 : gg; px[o + 2] = b > 255 ? 255 : b; px[o + 3] = 235;
+  }
+  tex.needsUpdate = true;
+}
+
+// ---------- period measurement (probe 3 D behind the post) ----------
+let per = { n: 0, last: -1, T: 0, prev: 0 }, lbmT = 0, simMs = 0;
+function probe() { const p = posts[0], x = Math.min(NX - 1, p.x + 3 * DL), y = ((p.y | 0) + NY) % NY; return uy[y * NX + x]; }
+
+// ---------- loop ----------
+const idleU = new Drift(.2, .9, 8, 20); let idleNext = 0, stepAcc = 0, lastThump = 0;
+setObj(0);
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { idleU.update(dt); U = idleU.v * 30; sl.value = U; if (W.t > idleNext) { idleNext = W.t + rnd(30, 60); setObj(Math.floor(Math.random() * 5)); } }
+  if (gust) { U = Math.min(40, U + 12 * dt); sl.value = U; }
+  const fs = StR * U / O.D, Tlb = per.T || DL / (.17 * ULB);
+  // lattice steps this frame: show the real shedding frequency when possible, else slowed down
+  const want = fs * Tlb * dt, nSteps = U < .05 ? 0 : Math.min(5, want);
+  stepAcc += nSteps; const ns = Math.floor(stepAcc); stepAcc -= ns;
+  const t0 = performance.now();
+  for (let k = 0; k < ns; k++) {
+    lbmStep(); lbmT++;
+    const pv = probe(), th = 4e-3;   // upward crossings with hysteresis
+    if (pv < -th) per.prev = -1; else if (pv > th && per.prev < 0) { per.prev = 1; const T = lbmT - per.last; if (per.last >= 0 && T > 150 && T < 1500) { per.T = per.T ? per.T * .7 + T * .3 : T; per.n++; } if (per.last < 0 || T > 150) per.last = lbmT; }
+    if (lbmT % 6 === 0) { const p = posts[0]; inkAt(p.x - DL / 2 - 3, p.y - 2, 1); inkAt(p.x - DL / 2 - 3, p.y + 2, 1); }
+  }
+  if (ns) advectDye(ns);
+  { let m = 0; for (let c = 0; c < N; c += 7) { const a = Math.abs(ux[c]) + Math.abs(uy[c]); if (!(a <= m)) m = a; } if (!(m < .45)) { initFlow(); buildMask(); per = { n: 0, last: -1, T: 0, prev: 0 }; } }   // guard against a blow-up
+  simMs = simMs * .9 + (performance.now() - t0) * .1;
+  if (lbmT - per.last > 6 * Tlb) per.n = 0;   // no crossings lately: steady wake
+  paint();
+  const slow = want > 0 ? want / Math.max(1e-9, nSteps) : 1, shedding = per.n > 2 && Math.abs(probe()) > 1e-3;
+  if (P.re < 47 && !shedding && lbmT > 3000) found('steady');
+  // flag from the simulated cross-flow
+  if (flag) {
+    const a = flagGeo.attributes.position.array, b = flag.userData.base, p = posts[0];
+    for (let i = 0; i < a.length; i += 3) { const s = (b[i] - b[0 * 3]) / 1.8, sx = Math.min(NX - 1, Math.round(p.x + DL / 2 + 2 + s * 40)), v = uy[(p.y | 0) * NX + sx] / ULB; a[i + 2] = -(v * 1.4 * Math.min(1, U / 4)) * Math.min(1, s * 1.3) + Math.sin(W.t * 3 + s * 6) * .02 * s; }
+    flagGeo.attributes.position.needsUpdate = true; flagGeo.computeVertexNormals(); if (U > 3 && shedding) found('flag');
+  }
+  // chimney sway
+  let sr = null;
+  if (O.key === 'stack') { sr = swayStep(dt); if (stackG) stackG.rotation.x = -(sw.y / ST.D) * 2 * RD * P.ex / O.H; if (sr.lock && sw.peak / ST.D > .02) found('lockin'); if (strakes && sr.lock && U > 5) found('strakes'); }
+  // sound
+  if (soundOn && toneG) {
+    const audible = fs > 60 && fs < 6000 && U > .5;
+    toneG.gain.setTargetAtTime(audible ? Math.min(.06, .01 + U / 400) : 0, actx.currentTime, .05); tone.frequency.setTargetAtTime(Math.max(60, Math.min(6000, fs)), actx.currentTime, .03);
+    if (!audible && U > .5 && fs > .2 && W.t - lastThump > 1 / fs / 1) { lastThump = W.t; blip(O.key === 'stack' ? 55 : 120, .12, sr && sr.lock ? .09 : .03, 'sine'); }
+    if (audible && O.key === 'wire' && U > 3) found('whistle');
+  } else if (O.key === 'wire' && fs > 300 && U > 3 && W.t > 8) found('whistle');
+  // bag
+  if (!bag && U > 2 && Math.random() < dt / 80) spawnBag();
+  if (bag) { const X = Math.max(0, Math.min(NX - 1, bagP[0] | 0)), Y = ((bagP[1] | 0) % NY + NY) % NY, c = Y * NX + X; bagP[0] += ux[c] * ns + (solid[c] ? 2 : 0); bagP[1] = (bagP[1] + uy[c] * ns * 1.6 + NY) % NY; bag.position.set(gx(bagP[0]), SLICE + .15 + Math.sin(W.t * 5) * .05, gz(bagP[1])); bag.rotation.y += dt * 4; if (bagP[0] > NX - 2) { W.scene.remove(bag); bag = null; } }
+  // game
+  if (tgt) { const err = Math.abs(fs - tgt.f) / tgt.f; if (err > 3 * tgt.tol) tgt.armed = true; if (err < tgt.tol && U > .5 && tgt.armed) { hold += dt; if (hold > 1.2) { const t = W.t - tStart; win(Math.round(10 + 20 * Math.max(0, 1 - t / 25)), `${fs.toFixed(fs < 10 ? 2 : 0)} Hz in ${t.toFixed(0)} s`); newTarget(); } } else hold = 0;
+    goal(O.key === 'stack' ? `${tgt.txt}<br>${ST.risk ? 'lock-in possible below 1.25 v_m' : 'no lock-in in site winds'} · y_F/D ${(ST.yF / ST.D).toFixed(3)} · ${ST.pass ? 'pass' : 'FAIL'}${strakes ? ' (strakes)' : ''}` : `${tgt.txt}${hold > 0 ? ` · ${(hold / 1.2 * 100).toFixed(0)} %` : ''}`); }
+  tl.textContent = `wind ${U.toFixed(1)} m/s · shedding ${fs < 10 ? fs.toFixed(2) : fs.toFixed(0)} Hz${fs > 20 && fs < 20000 ? ' (audible)' : ''} · sheet ${slow > 1.05 ? '1/' + slow.toFixed(0) + ' speed' : 'real time'}${O.key === 'stack' && sr ? ` · sway ${(sw.peak / ST.D).toFixed(3)} D${sr.lock ? ' · LOCK-IN' : ''}` : ''}`;
+  W.record({ t: W.t, probe: probe(), sway: O.key === 'stack' ? sw.y / ST.D : 0 });
+  if (Math.floor(W.t * 2) !== Math.floor((W.t - dt) * 2)) {
+    const Re = P.re, stM = per.T ? DL / (ULB * per.T) : 0, stR = .212 * (1 - 21.2 / Re);
+    let txt = `lattice: ${NX}×${NY}, D = ${DL} cells, U = ${ULB}, τ = ${(3 * ULB * DL / Re + .5).toFixed(4)}, Re = ${Re} · ${simMs.toFixed(2)} ms / frame\n  measured period ${per.T ? per.T.toFixed(0) + ' steps' : '—'} → St = D/(U T) = ${stM ? stM.toFixed(4) : (Re < 47 ? 'steady wake' : 'settling…')}\n  Roshko 0.212(1 − 21.2/Re) = ${Re >= 50 ? stR.toFixed(4) : '(below range)'}${stM && Re >= 50 ? `  ratio ${(stM / stR).toFixed(3)} ${stM / stR > .95 && stM / stR < 1.35 ? '✓ (within the band expected for 12.5 % blockage, periodic sides and an 8-cell post, which raise St by 10–30 %)' : '(outside the expected 0.95–1.35 band)'}` : ''}\n${O.name}: D = ${O.D} m, v = ${U.toFixed(1)} m/s, Re_real = ${(U * O.D / NU_AIR).toExponential(2)}\n  f_s = 0.2 v/D = ${fs.toFixed(fs < 10 ? 3 : 1)} Hz${tgt ? ` · target ${tgt.f.toFixed(2)} Hz` : ''}`;
+    if (O.key === 'stack') { const S = ST, r = sr || swayStep(0), Fc = .5 * RHOA * S.vcrit ** 2 * S.D * S.cl * 4 * Math.PI * S.K * S.Kw / S.m, aRes = steadyAmp({ ...r, Om: r.wn, F: Fc }); txt += `\n\nsteel stack ${S.L} m × ${S.D} m, wall ${P.tw} mm: m = ${S.m.toFixed(0)} kg/m, EI = ${S.EI.toExponential(3)} N·m²\n  f₁ = 1.875²/(2πL²)·√(EI/m) = ${S.fn.toFixed(3)} Hz · v_crit = f₁D/St = ${S.vcrit.toFixed(2)} m/s\n  Re(v_crit) = ${S.Re.toExponential(2)} → c_lat ${(S.cl / (strakes ? .12 : 1)).toFixed(2)}${strakes ? ' × 0.12 strakes' : ''} · Sc = 2δm/ρD² = ${S.Sc.toFixed(2)}\n  EN y_F/D = K K_w c_lat/(St² Sc) = ${(S.yF / S.D).toFixed(4)} (${(S.yF * 1000).toFixed(0)} mm)\n  oscillator at exact resonance (v = v_crit): ${(aRes / S.D).toFixed(4)} D, ratio to EN ${(aRes / S.yF).toFixed(5)} ${Math.abs(aRes / S.yF - 1) < .002 ? '✓' : ''}\n  oscillator now: ${r.lock ? 'locked, ' : ''}steady ${(steadyAmp(r) / S.D).toFixed(4)} D, peak so far ${(sw.peak / S.D).toFixed(4)} D (hold F to fast-forward)\ninspector: v_crit ${S.vcrit.toFixed(1)} ${S.risk ? '<' : '≥'} 1.25 v_m = ${(1.25 * P.vm).toFixed(1)} m/s → ${S.risk ? 'vortex check needed' : 'no lock-in in site winds'} · y_F/D ${(S.yF / S.D).toFixed(3)} vs 0.05 → utilisation ${(S.yF / S.D / .05 * 100).toFixed(0)} % · ${S.pass ? 'pass' : 'FAIL'}`; }
+    W.check(txt);
+  }
+});
+addEventListener('input', e => { if (e.target.dataset?.k) { ST = stack(); if (O.key === 'stack') setTicks(); } });
+</script></body></html>

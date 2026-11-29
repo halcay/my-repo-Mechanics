@@ -23,7 +23,7 @@ const W = world({
   notes: 'Bicycle wheel (rim-heavy, I₃ = 0.85 M R², R = 0.33 m) on an axle whose end is tied to a string; the knot is treated as a fixed frictionless point (a real string can only pull, and lets the knot wander a little). Body frame at the knot, ê₃ along the axle; full rigid-body equations in the body frame, orientation as a unit quaternion renormalised every step. Verlet does not apply to this first-order state, so it falls back to rk4. A weight on the far end raises mℓ and I₁. Bearing friction c₃ slows the spin, a small knot friction c_p damps nutation; the check adds the energy they dissipated back in, so E + W_diss should stay constant. Release from rest gives the cusped (pseudo-regular) motion; tilted releases give loops. Stool: the wheel spin relative to the hands is kept fixed and the stool turns so that the vertical angular momentum is conserved (minus its bearing loss).',
   params: { M: { v: 2, min: .8, max: 4, step: .1, label: 'wheel mass', unit: 'kg' }, c3: { v: .0004, min: 0, max: .005, step: .0001, label: 'bearing c₃', unit: 'N·m·s' }, cp: { v: .004, min: 0, max: .05, step: .001, label: 'knot c_p', unit: 'N·m·s' }, Is: { v: 3, min: 1.5, max: 6, step: .1, label: 'stool I_s', unit: 'kg·m²' } },
   plots: [{ label: 'axle elevation (deg)', keys: ['el'] }, { label: 'precession Ω measured vs mgℓ/I₃ω₃ (rad/s)', keys: ['Om', 'Oth'] }],
-  cam: [1.6, 2.6, 4.2], target: [0, 1.7, 0], integrator: 'rk4', dt: .001,
+  cam: [1.1, 2.4, 2.7], target: [0, 1.85, 0], integrator: 'rk4', dt: .001,
   reset: () => { stoolMode(false); launch(30, 0, true); },
 });
 const { P } = W;

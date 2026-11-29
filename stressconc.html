@@ -1,0 +1,301 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".002" value="0"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Stress Concentration', line: '1–5 hole, ellipse, notch, slit, window · pull with the slider, the lower clamp or space · drag the defect or its handles · tap a slit tip to drill a stopper hole',
+  eq: '$$\\text{Kirsch (round hole, uniaxial }S):\\ \\sigma_{\\theta\\theta}(a,\\theta)=S\\,(1-2\\cos2\\theta)\\ \\Rightarrow\\ K_t=3$$$$\\sigma_{yy}(r,\\tfrac\\pi2)=S\\Big(1+\\frac{a^2}{2r^2}+\\frac{3a^4}{2r^4}\\Big)$$$$\\text{Inglis (ellipse)}:\\ K_t=1+\\frac{2a}{b}=1+2\\sqrt{\\frac a\\rho},\\qquad \\rho=\\frac{b^2}{a}$$$$\\text{biaxial }(\\sigma_h,\\sigma_a):\\ \\sigma_{peak}=K_t\\sigma_h-\\sigma_a,\\qquad \\sigma_h=\\frac{\\Delta p\\,R}{t}$$',
+  notes: '<b>in the world</b> · tear-here notches on packets, perforated stamps and toilet paper, the drilled hole at the end of a crack in a windscreen or a cracked casting, rounded corners on hatches and doors, keyholes in plates, fillets on shafts. Preset P: an airliner window in a pressurised fuselage (R = 1.52 m, skin 0.71 mm 2024-T3 aluminium, cabin Δp = 57 kPa = 8.25 psi, local doubler taken as 2.5 × skin). In 1954 two de Havilland Comets broke up in flight; fatigue cracks grew from the corners of near-square cut-outs. Today windows are rounded. The inspector line compares the peak stress with a fatigue allowable of 140 MPa (about 10⁵ cycles) and the ultimate strength of 480 MPa.<br>The colour field is the largest principal stress. For a round hole it is the exact Kirsch solution for an infinite plate. Ellipse, notch and slit fields are drawn as a Kirsch field mapped onto the ellipse and scaled so the edge peak equals the Inglis value; only those peak values are exact. Window corners add an approximate local hot spot. Finite width and interaction between holes are ignored (each hole counts on its own). Flow lines are the ideal-flow analogy, not true stress trajectories. The material tears when the peak reaches its strength; a running crack keeps a sharp tip, so it does not stop.',
+  params: { rho0: { v: .05, min: .005, max: .5, step: .005, label: 'sharp tip radius ρ₀', unit: 'mm' }, rate: { v: 15, min: 3, max: 60, step: 1, label: 'pull rate', unit: '% σ_f/s' } },
+  plots: [{ label: 'nominal S and peak K_t·S (MPa)', keys: ['S', 'peak'] }],
+  cam: [.35, .95, 1.75], target: [0, .85, 0], integrator: null,
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'stressconc', DISC = { kirsch: 'a round hole: three times, whatever its size', slit: 'a slit: K_t past 20', along: 'an ellipse along the pull barely matters', stopper: 'a crack stopped by a drilled hole', tear: 'it tore straight across', comet: 'square corners fail the inspector', flaw: 'rare: a hidden flaw at the edge' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+function noise(d = .4, v = .08, f = 2500) { if (!soundOn || !actx) return; const n = actx.sampleRate * d, b = actx.createBuffer(1, n, actx.sampleRate), x = b.getChannelData(0); for (let i = 0; i < n; i++) x[i] = (Math.random() * 2 - 1) * (Math.random() < .3 ? 1 : .2) * (1 - i / n); const s = actx.createBufferSource(), fl = actx.createBiquadFilter(), g = actx.createGain(); fl.type = 'bandpass'; fl.frequency.value = f; g.gain.value = v; s.buffer = b; s.connect(fl).connect(g).connect(actx.destination); s.start(); }
+
+// ---------- materials & modes ----------
+const MATS = [
+  { name: 'paper', sf: 30e6, t: 1e-4, Wp: .1, col: [236, 230, 214] },
+  { name: 'acrylic sheet', sf: 65e6, t: 2e-3, Wp: .1, col: [196, 222, 232] },
+];
+const SKIN = { name: '2024-T3 fuselage skin', sf: 480e6, fat: 140e6, t: .71e-3, R: 1.52, dbl: 2.5, Wp: 1.2, col: [176, 184, 194] };
+const MODES = ['round hole', 'ellipse', 'edge notch', 'slit', 'airliner window'];
+let mode = 0, mi = 0, Mt = MATS[0], D = {}, holes = [], tips = [0, 0], flaw = null, S = 0, St = 0, state = 'ok', tear = null, pk = 0, kmax = 0, test = null, round = null, wasHot = false, rSeen = new Set();
+let drillR = 1.5e-3, pkPa = 0, pres = 0;
+const SW = .6, SH = 1, YC = .85, TW = 150, TH = 250;
+const Wp = () => mode === 4 ? SKIN.Wp : Mt.Wp, Hp = () => Wp() * SH / SW, sc = () => SW / Wp(), mm = v => (v * 1000).toFixed(v < .01 ? 2 : 1) + ' mm';
+const sf = () => mode === 4 ? SKIN.sf : Mt.sf;
+const rho0 = () => P.rho0 / 1000;
+
+// ---------- concentration factors ----------
+function features() {
+  const f = [], wp = Wp();
+  if (mode === 0) f.push({ x: D.cx + D.a, y: D.cy, Kt: 3 }, { x: D.cx - D.a, y: D.cy, Kt: 3 });
+  else if (mode === 1) { const k = 1 + 2 * D.a / D.b; f.push({ x: D.cx + D.a, y: D.cy, Kt: k }, { x: D.cx - D.a, y: D.cy, Kt: k }); }
+  else if (mode === 2) f.push({ x: wp / 2 - D.a, y: D.cy, Kt: 1 + 2.06 * D.a / D.b });
+  else if (mode === 3) for (const s of [1, -1]) { const r = tips[s > 0 ? 1 : 0], rr = r || rho0(), ae = D.a + r; f.push({ x: D.cx + s * ae, y: D.cy, Kt: 1 + 2 * Math.sqrt(ae / rr), side: s }); }
+  else { const k = 1 + 2 * Math.sqrt(D.a / D.rc); f.push({ x: D.a - D.rc * (1 - Math.SQRT1_2), y: D.a - D.rc * (1 - Math.SQRT1_2), Kt: k - .5, win: true }); }
+  for (const h of holes) f.push({ x: h.x + h.r, y: h.y, Kt: 3 }, { x: h.x - h.r, y: h.y, Kt: 3 });
+  if (flaw) f.push({ x: -wp / 2 + flaw.a, y: flaw.y, Kt: 1 + 2 * Math.sqrt(flaw.a / flaw.rho), hidden: true });
+  return f;
+}
+// nominal stress S (Pa): window → hoop stress in the doubled skin
+const hoop = p => p * SKIN.R / (SKIN.t * SKIN.dbl);
+
+// ---------- field (largest principal / S) ----------
+function kirsch(un, vn) {   // unit hole, load along u; returns perturbation [Δσuu, σvv, σuv]
+  const r2 = un * un + vn * vn; if (r2 < 1) return null;
+  const r = Math.sqrt(r2), c = un / r, s = vn / r, c2 = c * c - s * s, s2 = 2 * s * c, q2 = 1 / r2, q4 = q2 * q2;
+  const srr = .5 * (1 - q2) + .5 * (1 - 4 * q2 + 3 * q4) * c2, stt = .5 * (1 + q2) - .5 * (1 + 3 * q4) * c2, srt = -.5 * (1 + 2 * q2 - 3 * q4) * s2;
+  return [srr * c * c + stt * s * s - 2 * srt * s * c - 1, srr * s * s + stt * c * c + 2 * srt * s * c, (srr - stt) * s * c + srt * (c * c - s * s)];
+}
+function inRR(x, y) { const a = D.a, r = D.rc, dx = Math.max(Math.abs(x) - (a - r), 0), dy = Math.max(Math.abs(y) - (a - r), 0); return Math.abs(x) < a && Math.abs(y) < a && dx * dx + dy * dy < r * r; }
+function shapes() {   // [cx, cy, a (across), b (along), k, sideKt?]
+  const L = [], wp = Wp();
+  if (mode === 0) L.push([D.cx, D.cy, D.a, D.a, 1]);
+  else if (mode === 1) L.push([D.cx, D.cy, D.a, D.b, D.a / D.b]);
+  else if (mode === 2) L.push([wp / 2, D.cy, D.a, D.b, 1.03 * D.a / D.b]);
+  else if (mode === 3) { const kt = [0, 1].map(i => { const r = tips[i], rr = r || rho0(), ae = D.a + r; return (2 * Math.sqrt(ae / rr)) / 2; }); L.push([D.cx, D.cy, D.a, Math.max(1e-5, Math.sqrt(D.a * rho0())), 0, kt]); }
+  else L.push([0, 0, D.a, D.a, 1]);
+  for (const h of holes) L.push([h.x, h.y, h.r, h.r, 1]);
+  if (flaw) L.push([-wp / 2, flaw.y, flaw.a, Math.sqrt(flaw.a * flaw.rho), Math.sqrt(flaw.a / flaw.rho)]);
+  return L;
+}
+function field(x, y, L) {
+  let uu = 1, vv = mode === 4 ? .5 : 0, uv = 0;
+  for (const [cx, cy, a, b, k, kt] of L) {
+    const kk = kt ? (x > cx ? kt[1] : kt[0]) : k;
+    const p = kirsch((y - cy) / b, (x - cx) / a); if (!p) return null;
+    uu += p[0] * kk; vv += p[1] * kk; uv += p[2] * kk;
+  }
+  if (mode === 4) { if (inRR(x, y)) return null; const Kt = 1 + 2 * Math.sqrt(D.a / D.rc), cr = D.a - D.rc * (1 - Math.SQRT1_2);
+    for (const sx of [1, -1]) for (const sy of [1, -1]) { const d = Math.hypot(x - sx * cr, y - sy * cr); uu += Math.max(0, Kt - 3) * (D.rc / (D.rc + d)) ** 2 * .7; } }
+  return (uu + vv) / 2 + Math.sqrt(((uu - vv) / 2) ** 2 + uv * uv);
+}
+function flowVel(x, y, L) {
+  let du = 1, dv = 0;
+  for (const [cx, cy, a, b] of L) { const un = (y - cy) / b, vn = (x - cx) / a, r2 = un * un + vn * vn; if (r2 < 1) return null; const r4 = r2 * r2; du -= (un * un - vn * vn) / r4; dv -= Math.max(-3, Math.min(3, 2 * un * vn / r4 * a / b)); }
+  if (mode === 4 && inRR(x, y)) return null;
+  return [du, dv];
+}
+
+// ---------- texture ----------
+const cv = document.createElement('canvas'); cv.width = TW; cv.height = TH; const cx2 = cv.getContext('2d');
+const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+let cache = new Float32Array(TW * TH), lines = [], dirty = true, lastS = -1;
+const STOPS = [[0, [30, 40, 90]], [.35, [40, 140, 170]], [.6, [230, 200, 80]], [.85, [240, 90, 50]], [1, [255, 255, 255]]];
+function heat(t) { t = Math.max(0, Math.min(1, t)); for (let i = 1; i < STOPS.length; i++) if (t <= STOPS[i][0]) { const [a, ca] = STOPS[i - 1], [b, cb] = STOPS[i], k = (t - a) / (b - a); return ca.map((c, j) => c + (cb[j] - c) * k); } return STOPS[4][1]; }
+const toPx = (x, y) => [(x + Wp() / 2) / Wp() * TW, (Hp() / 2 - y) / Hp() * TH];
+function rebuild() {
+  const L = shapes(), wp = Wp(), hp = Hp();
+  for (let j = 0; j < TH; j++) for (let i = 0; i < TW; i++) { const v = field((i + .5) / TW * wp - wp / 2, hp / 2 - (j + .5) / TH * hp, L); cache[j * TW + i] = v === null ? -99 : v; }
+  lines = []; const n = 13, ds = hp / 260;
+  for (let k = 1; k < n; k++) { let x = -wp / 2 + wp * k / n, y = -hp / 2; const pts = [toPx(x, y)];
+    for (let s = 0; s < 330 && y < hp / 2; s++) { const v = flowVel(x, y, L); if (!v) break; const m = Math.hypot(v[0], v[1]) || 1; y += ds * v[0] / m; x += ds * v[1] / m; if (Math.abs(x) > wp / 2) break; pts.push(toPx(x, y)); }
+    lines.push(pts); }
+  dirty = false; lastS = -1;
+}
+function paint() {
+  const img = cx2.createImageData(TW, TH), d = img.data, base = mode === 4 ? SKIN.col : Mt.col, m = .85 * Math.min(1, S / (.08 * sf())), f = S / sf();
+  for (let p = 0; p < TW * TH; p++) { const v = cache[p]; if (v === -99) { d[p * 4 + 3] = 0; continue; } const h = heat(v * f); for (let c = 0; c < 3; c++) d[p * 4 + c] = base[c] * (1 - m) + h[c] * m; d[p * 4 + 3] = 255; }
+  cx2.putImageData(img, 0, 0);
+  cx2.strokeStyle = m > .1 ? 'rgba(255,255,255,.28)' : 'rgba(60,60,80,.18)'; cx2.lineWidth = .8;
+  for (const L of lines) { cx2.beginPath(); L.forEach(([x, y], i) => i ? cx2.lineTo(x, y) : cx2.moveTo(x, y)); cx2.stroke(); }
+  cx2.globalCompositeOperation = 'destination-out'; const k = TW / Wp();
+  const ell = (x, y, a, b) => { const [px, py] = toPx(x, y); cx2.beginPath(); cx2.ellipse(px, py, Math.max(.6, a * k), Math.max(.6, b * k), 0, 0, 7); cx2.fill(); };
+  if (mode === 0) ell(D.cx, D.cy, D.a, D.a); else if (mode === 1) ell(D.cx, D.cy, D.a, D.b); else if (mode === 2) ell(Wp() / 2, D.cy, D.a, D.b);
+  else if (mode === 3) { ell(D.cx, D.cy, D.a, .25 / k); tips.forEach((r, i) => r && ell(D.cx + (i ? 1 : -1) * D.a, D.cy, r, r)); }
+  else { const [px, py] = toPx(-D.a, D.a); cx2.beginPath(); cx2.roundRect(px, py, 2 * D.a * k, 2 * D.a * k, D.rc * k); cx2.fill(); }
+  holes.forEach(h => ell(h.x, h.y, h.r, h.r));
+  if (tear) { const [x0, y0] = toPx(tear.x, tear.y); cx2.lineWidth = 1.6; cx2.strokeStyle = '#000'; cx2.beginPath(); for (const s of [1, -1]) { cx2.moveTo(x0, y0); const xe = tear.p * TW; for (let t = 0; t <= 1; t += .02) { const px = x0 + s * xe * t; if (px < -2 || px > TW + 2) break; cx2.lineTo(px, y0 + tear.j[Math.floor(t * 49)] ); } } cx2.stroke(); }
+  cx2.globalCompositeOperation = 'source-over'; tex.needsUpdate = true;
+}
+
+// ---------- scene ----------
+W.floor.material.color.set(0x16151c); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const sheetMat = new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, alphaTest: .5, roughness: .8 });
+let sheet = new THREE.Mesh(new THREE.PlaneGeometry(SW, SH), sheetMat); sheet.position.set(0, YC, 0); sheet.castShadow = true; W.scene.add(sheet);
+let halves = null;
+const frame = new THREE.Group(); W.scene.add(frame);
+const post = (x) => { const m = new THREE.Mesh(new THREE.BoxGeometry(.04, 1.8, .04), M_(0x3a3a44, { metalness: .5 })); m.position.set(x, .9, -.06); m.castShadow = true; frame.add(m); };
+post(-.5); post(.5); const beam = new THREE.Mesh(new THREE.BoxGeometry(1.04, .05, .05), M_(0x3a3a44, { metalness: .5 })); beam.position.set(0, 1.42, -.06); frame.add(beam);
+const clamp = () => { const g = new THREE.Group(); for (const z of [-.018, .018]) { const b = new THREE.Mesh(new THREE.BoxGeometry(SW + .08, .06, .03), M_(0x6a7a8a, { metalness: .6, roughness: .35 })); b.position.z = z; b.castShadow = true; g.add(b); } W.scene.add(g); return g; };
+const clT = clamp(), clB = clamp(); clT.position.set(0, YC + SH / 2, 0);
+const knob = new THREE.Mesh(new THREE.CylinderGeometry(.035, .035, .05, 16), M_(0xe8c4a0)); knob.position.y = -.07; clB.add(knob); clB.traverse(m => m.userData.load = true);
+const hMat = new THREE.MeshBasicMaterial({ color: 0x8fb8ff }), hA = new THREE.Mesh(new THREE.SphereGeometry(.012, 12, 8), hMat), hB = new THREE.Mesh(new THREE.SphereGeometry(.012, 12, 8), hMat);
+hA.userData.h = 'a'; hB.userData.h = 'b'; W.scene.add(hA, hB);
+const toScene = (x, y) => new THREE.Vector3(x * sc(), YC + y * sc(), .012);
+const toPhys = p => [p.x / sc(), (p.y - YC) / sc()];
+
+function splitSheet() {
+  const yf = .5 - tear.y / Hp();   // fraction from top
+  const mk = (v0, v1) => { const g = new THREE.PlaneGeometry(SW, SH * (v1 - v0)); const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - (v0 + (1 - uv.getY(i)) * (v1 - v0))); const m = new THREE.Mesh(g, sheetMat); m.position.set(0, YC + SH / 2 - SH * (v0 + v1) / 2, 0); m.castShadow = true; W.scene.add(m); return m; };
+  sheet.visible = false; halves = [mk(0, yf + .01), mk(yf - .01, 1)]; halves[1].userData.v = 0;
+}
+
+// ---------- setup ----------
+function setMode(i, quiet) {
+  mode = i; holes = []; tips = [0, 0]; const wp = Wp();
+  if (i === 0) D = { cx: 0, cy: 0, a: .008 }; else if (i === 1) D = { cx: 0, cy: 0, a: .012, b: .004 }; else if (i === 2) D = { cx: wp / 2, cy: 0, a: .008, b: .008 };
+  else if (i === 3) D = { cx: 0, cy: 0, a: .01 }; else D = { a: .2, rc: .06 };
+  if (!quiet) W.toast(i === 4 ? 'fuselage panel with a window · slider: cabin pressure' : MODES[i] + ' in ' + Mt.name);
+  fresh();
+}
+function fresh() {
+  state = 'ok'; tear = null; test = null; S = St = 0; pres = 0; pk = 0; wasHot = false; holes = []; tips = [0, 0];
+  if (halves) { halves.forEach(h => W.scene.remove(h)); halves = null; } sheet.visible = true;
+  flaw = mode !== 4 && !round && Math.random() < .04 ? { a: .0015, rho: rho0() * .6, y: rnd(-.03, .03) } : null;
+  sl.max = mode === 4 ? 80 : 1; sl.step = mode === 4 ? .5 : .002; sl.value = 0; dirty = true; setTicks(); W.clear();
+}
+function setTicks() {
+  ticksEl.innerHTML = ''; const add = (v, hot) => { const i = document.createElement('i'); if (hot) i.className = 'hot'; i.style.left = Math.min(100, v * 100) + '%'; ticksEl.appendChild(i); };
+  if (mode === 4) { add(57 / 80, true); for (let v = 10; v < 80; v += 10) add(v / 80); return; }
+  for (let v = .1; v < 1; v += .1) add(v); const km = Math.max(...features().filter(f => !f.hidden).map(f => f.Kt)); add(1 / km, true);
+  if (round) add(round.f);
+}
+function newRound() { setMode(3, true); D.a = Math.round(rnd(4, 14)) / 1000; round = { f: +(rnd(.55, .95) / (1 + 2 * Math.sqrt(1 + D.a / 6e-3))).toFixed(3) }; fresh(); W.toast(`slit 2a = ${mm(2 * D.a)} · make it hold ${(round.f * 100).toFixed(0)} % of strength`); }
+
+// ---------- slider ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+const setFromSlider = () => { if (mode === 4) pres = +sl.value * 1000; else St = +sl.value * sf(); };
+sl.oninput = setFromSlider;
+sl.onchange = () => { if (mode === 4 && Math.abs(+sl.value - 57) < 2) sl.value = 57; else if (mode !== 4) { const r = Math.round(+sl.value * 20) / 20; if (Math.abs(r - +sl.value) < .01) sl.value = r; } setFromSlider(); };
+
+// ---------- drilling ----------
+function drill(x, y) {
+  if (state !== 'ok' || test) return; if (mode === 4) { W.toast('no drilling in a pressure cabin'); return; }
+  const wp = Wp(), hp = Hp();
+  if (mode === 3) for (const i of [0, 1]) { const tx = D.cx + (i ? 1 : -1) * D.a; if (Math.hypot(x - tx, y - D.cy) < Math.max(.004, drillR + .002)) { tips[i] = drillR; dirty = true; setTicks(); blip(220, .35, .05, 'sawtooth'); W.toast(`stopper hole Ø ${mm(2 * drillR)} at the ${i ? 'right' : 'left'} tip`); return; } }
+  if (Math.abs(x) > wp / 2 - drillR * 1.5 || Math.abs(y) > hp / 2 - .01) return;
+  if (mode !== 2 && Math.hypot(x - D.cx, y - D.cy) < (D.a || .01) + drillR + .002) return;
+  holes.push({ x: Math.round(x * 2000) / 2000, y: Math.round(y * 2000) / 2000, r: drillR }); dirty = true; setTicks(); blip(200, .3, .05, 'sawtooth');
+}
+function drillTips() { if (mode !== 3) { W.toast('stopper holes go at slit tips (4)'); return; } for (const i of [0, 1]) tips[i] = drillR; dirty = true; setTicks(); blip(220, .35, .05, 'sawtooth'); W.toast(`stoppers Ø ${mm(2 * drillR)} at both tips`); }
+const setDrill = r => { drillR = Math.max(.5e-3, Math.min(6e-3, Math.round(r * 2000) / 2000)); W.toast(`drill Ø ${mm(2 * drillR)}`); };
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => [sheet, hA, hB, clB].filter(o => o.visible), {
+  start: (h, e) => { const [x, y] = toPhys(h.point); drg = { h: h.object.userData.h, load: h.object.userData.load, x, y, sx: e.clientX, sy: e.clientY, moved: 0, y0: h.point.y, S0: mode === 4 ? pres : St,
+    onDef: mode !== 4 && Math.abs(x - D.cx) < (D.a || 0) + .004 && Math.abs(y - D.cy) < (D.b || D.a) + .004, cx: D.cx, cy: D.cy }; },
+  move: (p, h, e) => {
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.moved < 5 || state !== 'ok' || test) return;
+    const [x, y] = toPhys(p), wp = Wp(), q = mode === 4 ? .005 : .0005, snap = v => Math.round(v / q) * q;
+    if (drg.load) { const v = Math.max(0, Math.min(+sl.max, (drg.S0 / (mode === 4 ? 1000 : sf())) + (drg.y0 - p.y) / .25 * +sl.max)); sl.value = v; setFromSlider(); return; }
+    if (drg.h === 'a') { if (mode === 4) D.rc = Math.max(.005, Math.min(D.a, snap(D.a - Math.min(Math.abs(x), Math.abs(y))))); else if (mode === 2) D.a = Math.max(.001, Math.min(wp * .4, snap(wp / 2 - x))); else { const old = D.a; D.a = Math.max(.001, Math.min(wp * .4, snap(Math.abs(x - D.cx)))); if (mode === 0 && S > .2 * sf() && Math.abs(old - D.a) > 1e-6) { rSeen.add(Math.round(D.a * 1000)); if (Math.max(...rSeen) >= 2 * Math.min(...rSeen)) found('kirsch'); } } }
+    else if (drg.h === 'b') D.b = Math.max(.0005, Math.min(Hp() * .4, snap(Math.abs(y - D.cy))));
+    else if (drg.onDef) { if (mode !== 2) D.cx = Math.max(-wp / 2 + D.a + .003, Math.min(wp / 2 - D.a - .003, snap(drg.cx + x - drg.x))); D.cy = Math.max(-Hp() / 3, Math.min(Hp() / 3, snap(drg.cy + y - drg.y))); }
+    else return;
+    if (mode === 3 && drg.h === 'a') tips = [0, 0];
+    dirty = true; setTicks();
+  },
+  end: () => { const d = drg; drg = null; if (!d) return; if (d.moved < 5 && !d.h && !d.load) drill(d.x, d.y); },
+});
+
+// ---------- keyboard ----------
+MODES.forEach((m, i) => W.key(String(i + 1), m, () => { round = null; setMode(i); }));
+let holdPull = false;
+W.key('Space', 'pull harder', on => { holdPull = on; }, true);
+W.key('x', 'let go', () => { St = 0; pres = 0; sl.value = 0; });
+W.key('ArrowLeft', 'narrower across the pull / sharper corner', () => { if (state !== 'ok') return; if (mode === 4) D.rc = Math.max(.005, D.rc / 1.25); else D.a = Math.max(.001, D.a / 1.15); if (mode === 3) tips = [0, 0]; dirty = true; setTicks(); });
+W.key('ArrowRight', 'wider across the pull / rounder corner', () => { if (state !== 'ok') return; if (mode === 4) D.rc = Math.min(D.a, D.rc * 1.25); else D.a = Math.min(Wp() * .4, D.a * 1.15); if (mode === 3) tips = [0, 0]; dirty = true; setTicks(); });
+W.key('ArrowUp', 'taller along the pull (ellipse, notch)', () => { if (D.b && state === 'ok') { D.b = Math.min(Hp() * .4, D.b * 1.15); dirty = true; setTicks(); } });
+W.key('ArrowDown', 'shorter along the pull', () => { if (D.b && state === 'ok') { D.b = Math.max(.0005, D.b / 1.15); dirty = true; setTicks(); } });
+W.key('d', 'drill stoppers at both slit tips', drillTips);
+W.key('q', 'smaller drill', () => setDrill(drillR - .5e-3));
+W.key('w', 'bigger drill', () => setDrill(drillR + .5e-3));
+W.key('m', 'paper / acrylic', () => { mi = 1 - mi; Mt = MATS[mi]; if (mode === 4) setMode(0); else { const r = round; fresh(); round = r; } W.toast(Mt.name + ` · strength ${Mt.sf / 1e6} MPa`); });
+W.key('c', 'window: square corners / round', () => { if (mode !== 4) setMode(4, true); D.rc = D.rc > .02 ? .015 : .2; dirty = true; W.toast(D.rc < .02 ? 'near-square corners, r = 15 mm (as on the first Comets)' : 'round window'); });
+W.key('g', 'drilling challenge: a new slit', newRound);
+W.key('Enter', 'test: pull to the challenge load', () => { if (!round) { newRound(); return; } if (state !== 'ok' || test) return; test = { t: 0 }; W.toast('testing…'); });
+W.key('n', 'a fresh sheet', () => fresh());
+W.key('p', 'preset: airliner window at 57 kPa', () => { round = null; setMode(4, true); D.rc = .015; dirty = true; sl.value = 57; setFromSlider(); W.toast('Δp 57 kPa, R 1.52 m, skin 0.71 mm · c rounds the corners'); });
+
+// ---------- loop ----------
+const idleD = new Drift(.1, .8, 5, 14); let idleNext = 0, T = 0;
+setMode(0, true);
+W.run(dt => {
+  T += dt;
+  if (W.idle) { idleD.update(dt); if (state !== 'ok' || T > idleNext) { idleNext = T + rnd(12, 25); round = null; const r = Math.random(); if (r < .5) setMode(Math.floor(Math.random() * 4), true); else if (r < .7) setMode(4, true); else fresh(); if (mode === 3 && Math.random() < .5) { drillR = 2e-3; drillTips(); } }
+    if (mode === 4) { pres = idleD.v * 70e3; sl.value = pres / 1000; } else { const km = Math.max(...features().map(f => f.Kt)); St = Math.min(1.05, idleD.v * 1.3) * sf() / km; sl.value = St / sf(); } }
+  if (holdPull && state === 'ok') { if (mode === 4) pres = Math.min(80e3, pres + 20e3 * dt); else St = Math.min(sf(), St + P.rate / 100 * sf() * dt); sl.value = mode === 4 ? pres / 1000 : St / sf(); }
+  if (test && round) { test.t += dt; St = Math.min(1, test.t / 1.5) * round.f * sf(); sl.value = St / sf();
+    if (test.t > 2.4 && state === 'ok') { const rn = Math.max(tips[0], tips[1]) || 1e-9, q = (1 / round.f - 1) / 2, need = D.a / Math.max(1e-6, q * q - 1); const pts = 10 + Math.round(20 * Math.min(1, need / rn)); win(pts, `held ${(round.f * 100).toFixed(0)} % · needed Ø ≥ ${mm(2 * need)}`); if (tips[0] && tips[1]) found('stopper'); test = null; setTimeout(() => { if (round) newRound(); }, 1400); } }
+  if (mode === 4) St = hoop(pres);
+  if (state === 'ok') S += (St - S) * Math.min(1, dt * 12); else S = Math.max(0, S - sf() * dt);
+  const F = features(), worst = F.reduce((a, f) => f.Kt > a.Kt ? f : a, { Kt: 0 }); kmax = Math.max(...F.filter(f => !f.hidden).map(f => f.Kt)); pkPa = worst.Kt * S; pk = Math.max(pk, pkPa);
+  if (state === 'ok' && pkPa >= sf()) {
+    state = 'tear'; tear = { x: worst.x, y: worst.y, p: 0, j: Array.from({ length: 50 }, () => rnd(-1.2, 1.2)) }; noise(.6, .1, mode === 4 ? 900 : 2800); found(worst.hidden ? 'flaw' : 'tear');
+    W.toast(worst.hidden ? 'a hidden flaw at the edge let go first' : mode === 4 ? 'the skin tore from the window corner' : `torn at ${(S / 1e6).toFixed(1)} MPa nominal`); if (worst.win && D.rc <= .02) found('comet');
+    if (test) { test = null; W.toast(`torn · the tip needed Ø ≥ ${mm(2 * D.a / Math.max(1e-6, ((1 / round.f - 1) / 2) ** 2 - 1))} · enter for the next`); round = { f: round.f }; }
+  }
+  if (state === 'tear') { tear.p += dt * 1.6; if (Math.random() < .3) noise(.05, .05, 3000); if (tear.p >= 1) { state = 'torn'; splitSheet(); blip(140, .3, .08, 'square'); } }
+  if (halves) { const h = halves[1]; h.userData.v -= 2.5 * dt; h.position.y = Math.max(SH * .2, h.position.y + h.userData.v * dt); h.rotation.z += dt * .4 * Math.sign(tear.x || 1); }
+  // discoveries
+  if (S > .05 * sf() && kmax > 20) found('slit');
+  if (mode === 3 && state === 'ok' && tips[0] && tips[1] && S * (1 + 2 * Math.sqrt(D.a / rho0())) > sf()) found('stopper');
+  if (mode === 1 && D.b > 2.5 * D.a && S > .3 * sf()) found('along');
+  if (mode === 4 && pres > 50e3 && D.rc <= .02 && pkPa > SKIN.fat) found('comet');
+  // visuals
+  if (dirty) rebuild(); if (Math.abs(S - lastS) > .004 * sf() || state === 'tear') { paint(); lastS = S; }
+  const ext = Math.min(.03, S / sf() * .02);
+  clB.position.set(0, halves ? halves[1].position.y - halves[1].geometry.parameters.height / 2 : YC - SH / 2 - ext, 0); sheet.scale.y = 1 + ext / SH; sheet.position.y = YC - ext / 2;
+  const showH = state === 'ok' && !test;
+  hA.visible = showH; hB.visible = showH && (mode === 1 || mode === 2);
+  if (mode === 4) hA.position.copy(toScene(D.a - D.rc * (1 - Math.SQRT1_2), D.a - D.rc * (1 - Math.SQRT1_2)));
+  else if (mode === 2) hA.position.copy(toScene(Wp() / 2 - D.a, D.cy)); else hA.position.copy(toScene(D.cx + D.a, D.cy));
+  hB.position.copy(toScene(mode === 2 ? Wp() / 2 : D.cx, D.cy + (D.b || 0)));
+  // readouts
+  const mpa = v => (v / 1e6).toFixed(1) + ' MPa';
+  if (round) goal(`slit 2a = ${mm(2 * D.a)} · hold ${(round.f * 100).toFixed(0)} % of strength · drill Ø ${mm(2 * drillR)} (q/w), tap the tips, enter tests`);
+  else if (mode === 4) goal(`airliner window · corner r = ${mm(D.rc)} · c square/round · g for the drilling challenge`);
+  else goal(`${MODES[mode]} in ${Mt.name} · K_t ${kmax.toFixed(2)} · g for the drilling challenge`);
+  const Fn = S * Mt.t * Mt.Wp;
+  tl.textContent = mode === 4 ? `Δp ${(pres / 1000).toFixed(1)} kPa · hoop ${mpa(S)} · corner peak ${mpa(pkPa)}${state !== 'ok' ? ' · torn (n)' : ''}` : `S ${mpa(S)} · pull ${Fn.toFixed(1)} N · peak ${mpa(pkPa)} · ${(pkPa / sf() * 100).toFixed(0)} % of strength${state !== 'ok' ? ' · torn (n)' : ''}`;
+  W.record({ t: T, S: S / 1e6, peak: pkPa / 1e6 });
+  if (Math.floor(T * 4) !== Math.floor((T - dt) * 4)) {
+    const k1 = kirsch(0, 1 + 1e-9), k2 = kirsch(0, 2), L = shapes();
+    let txt = `Kirsch check (unit hole, field code):\n  σ at hole edge, θ = 90°: ${(1 + k1[0]).toFixed(5)}·S   closed form 3 ${Math.abs(1 + k1[0] - 3) < 1e-4 ? '✓' : ''}\n  σ at r = 2a on the ligament: ${(1 + k2[0]).toFixed(5)}·S   closed form 1 + 1/8 + 3/32 = 1.21875 ${Math.abs(1 + k2[0] - 1.21875) < 1e-6 ? '✓' : ''}\n`;
+    if (mode === 1) { const e = field(D.cx + D.a * 1.0001, D.cy, L); txt += `Inglis: 1 + 2a/b = ${(1 + 2 * D.a / D.b).toFixed(4)} · drawn field at the tip ${e?.toFixed(3)} (a = ${mm(D.a)}, b = ${mm(D.b)})\n`; }
+    if (mode === 2) txt += `edge notch a = ${mm(D.a)}, b = ${mm(D.b)}: K_t ≈ 1 + 2.06 a/b = ${(1 + 2.06 * D.a / D.b).toFixed(3)} (semicircle → 3.06, approximate)\n`;
+    if (mode === 3) tips.forEach((r, i) => { const rr = r || rho0(), ae = D.a + r; txt += `${i ? 'right' : 'left'} tip: ρ = ${mm(rr)}${r ? ' (drilled)' : ' (sharp)'} → K_t = 1 + 2√(${mm(ae)}/${mm(rr)}) = ${(1 + 2 * Math.sqrt(ae / rr)).toFixed(2)}\n`; });
+    if (mode === 4) { const sh = hoop(pres), Kt = 1 + 2 * Math.sqrt(D.a / D.rc), pkv = Kt * sh - sh / 2;
+      txt += `hoop σ_h = Δp R /(t·2.5) = ${(pres / 1000).toFixed(1)} kPa × ${SKIN.R} m / (${(SKIN.t * 1000).toFixed(2)} mm × 2.5) = ${mpa(sh)}\nwindow half-width a = ${mm(D.a)}, corner r = ${mm(D.rc)} → K_t = 1 + 2√(a/r) = ${Kt.toFixed(2)}\npeak = K_t σ_h − σ_a = ${mpa(pkv)}  (round window: 2.5 σ_h = ${mpa(2.5 * sh)})\ninspector: fatigue utilisation ${(pkv / SKIN.fat * 100).toFixed(0)} % of 140 MPa · ${pkv <= SKIN.fat ? 'pass' : 'FAIL'} · static ${(pkv / SKIN.sf * 100).toFixed(0)} % of 480 MPa`; }
+    else txt += `S = ${mpa(S)}, force F = S·W·t = ${Fn.toFixed(2)} N (W = ${mm(Mt.Wp)}, t = ${mm(Mt.t)})\nworst K_t = ${kmax.toFixed(3)} → peak ${mpa(kmax * S)} · utilisation ${(kmax * S / Mt.sf * 100).toFixed(0)} % of ${Mt.sf / 1e6} MPa · ${kmax * S < Mt.sf ? 'pass' : 'FAIL'}\ntears at S = σ_f / K_t = ${mpa(Mt.sf / kmax)}${holes.length ? `\n${holes.length} extra hole(s), K_t = 3 each (no interaction)` : ''}`;
+    W.check(txt);
+  }
+});
+</script></body></html>

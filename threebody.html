@@ -153,7 +153,20 @@ W.addBtn('8', 'figure-eight choreography', () => preset('fig8'));
 W.addBtn('△', 'Lagrange equilateral', () => preset('lagrange'));
 W.addBtn('3·4·5', 'Pythagorean problem', () => preset('pythagorean'));
 W.addBtn('?', 'random 3D start', () => preset('random'));
-W.addBtn('tilt', 'kick the bodies out of the plane', () => { for (let i = 0; i < 3; i++) y[10 + 3 * i] += rnd(-.15, .15); start(y, 'custom'); W.toast('now in three dimensions'); });
+const tiltB = W.addBtn('tilt', 'kick the bodies out of the plane', () => { for (let i = 0; i < 3; i++) y[10 + 3 * i] += rnd(-.15, .15); start(y, 'custom'); W.toast('now in three dimensions'); });
+
+// ---------- keyboard: pick a body, thrust it with the arrows, Space throws it ----------
+let kSel = 0; const kThr = [0, 0];
+W.key(['1', '8'], 'figure-eight choreography', () => preset('fig8'));
+W.key('2', 'Lagrange equilateral', () => preset('lagrange'));
+W.key('3', 'Pythagorean problem (3·4·5)', () => preset('pythagorean'));
+W.key('4', 'random 3D start', () => preset('random'));
+W.key('t', 'tilt: kick the bodies out of the plane', () => tiltB.click());
+W.key('b', 'select the next body', () => { kSel = (kSel + 1) % 3; W.toast(`body ${kSel + 1} selected`); flash.position.copy(bodies[kSel].position); flash.intensity = 4; });
+W.key('m', 'change the selected body’s mass', () => { const seq = [1, 2, 4, .5], k = (seq.indexOf(m[kSel]) + 1) % seq.length; m[kSel] = seq[k] ?? 1; W.toast(`mass ${kSel + 1} → ${m[kSel]}`); start(y, 'custom'); });
+W.key('Space', 'throw the selected body along its motion', () => { const i = kSel, vx = y[9 + 3 * i], vz = y[11 + 3 * i], v = Math.hypot(vx, vz), ux = v > 1e-6 ? vx / v : y[3 * i] / (Math.hypot(y[3 * i], y[3 * i + 2]) || 1), uz = v > 1e-6 ? vz / v : y[3 * i + 2] / (Math.hypot(y[3 * i], y[3 * i + 2]) || 1); y[9 + 3 * i] += .6 * ux; y[11 + 3 * i] += .6 * uz; start(y, 'custom'); W.toast(`body ${i + 1} thrown`); });
+[['ArrowLeft', 0, -1], ['ArrowRight', 0, 1], ['ArrowUp', 1, -1], ['ArrowDown', 1, 1]].forEach(([k, ax, s]) => W.key(k, `thrust the selected body ${k.slice(5).toLowerCase()} (hold)`, on => { kThr[ax] = on ? s : kThr[ax] === s ? 0 : kThr[ax]; if (!on && !kThr[0] && !kThr[1]) start(y, 'custom'); }, true));
+W.key('s', 'sound on / off', () => snd.click());
 
 // ---------- stepping ----------
 function advance(simT) {
@@ -183,6 +196,7 @@ preset('fig8');
 W.run(dt => {
   W.controls.autoRotate = W.idle; W.controls.autoRotateSpeed = .25;
   if (W.idle) { pDrift.update(dt); if ((idleNext -= dt) < 0 || (events.ejected && W.t - events.ejT > 25)) idlePick(); }
+  if (kThr[0] || kThr[1]) { y[9 + 3 * kSel] = Math.max(-3, Math.min(3, y[9 + 3 * kSel] + kThr[0] * 1.5 * dt)); y[11 + 3 * kSel] = Math.max(-3, Math.min(3, y[11 + 3 * kSel] + kThr[1] * 1.5 * dt)); perturbed = true; }
   if (!grab || grab.moved < 6) advance(dt * speed);
   flash.intensity *= .9;
   // framing: scale to the two closest bodies' extent, ignore an escaper

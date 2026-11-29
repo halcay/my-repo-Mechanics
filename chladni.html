@@ -101,6 +101,23 @@ const snd = W.addBtn('♪', 'hear the tone', () => {
   soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6;
 });
 
+// ---------- keyboard ----------
+const kres = d => { const cur = glide ?? F; const k = d > 0 ? MODES.find(m => m.f > cur * 1.001) : [...MODES].reverse().find(m => m.f < cur / 1.001); if (!k) return; sweeping = false; sb.style.opacity = .6; glide = k.f; W.toast(`(${k.n},${k.m})${k.s > 0 ? '+' : '−'} · ${k.f.toFixed(0)} Hz`); };
+W.key('ArrowRight', 'next resonance', () => kres(1));
+W.key('ArrowLeft', 'previous resonance', () => kres(-1));
+for (let i = 1; i <= 9; i++) W.key(String(i), `resonance ${i}`, () => { const k = MODES[i - 1]; sweeping = false; sb.style.opacity = .6; glide = k.f; W.toast(`(${k.n},${k.m})${k.s > 0 ? '+' : '−'} · ${k.f.toFixed(0)} Hz`); });
+const BOWS = [[1, .73], [1, .5], [1, .25], [.73, 1], [.5, 1], [.25, 1], [0, .5], [.5, 0]];
+let kb = 0;
+W.key('b', 'move the bow along the edge', () => { kb = (kb + 1) % BOWS.length; bow = BOWS[kb].slice(); placeBow(); });
+const FING = [[.5, .5], [.25, .5], [.5, .25], [.25, .25], [.75, .5], [.5, .75]];
+let kf = 0;
+W.key('f', 'rest a finger (cycles through positions)', () => { if (fingers.length >= 3) fingers.shift(); fingers.push(FING[kf++ % FING.length].slice()); drawFingers(); });
+W.key('Space', 'pour sand on the plate centre', () => { for (let k = 0; k < 400; k++) { const i = Math.floor(Math.random() * NS); sx[i] = .5 + (Math.random() - .5) * .3; sy[i] = .5 + (Math.random() - .5) * .3; } });
+W.key('w', 'sweep the tone on/off', () => sb.onclick());
+W.key('s', 'scatter fresh sand', scatter);
+W.key('l', 'lift: remove fingers', () => { fingers.length = 0; drawFingers(); });
+W.key('m', 'sound on/off', () => snd.onclick());
+
 // ---------- loop ----------
 let act = [], idleT = 0, lastLog = 0;
 W.run(dt => {

@@ -78,12 +78,23 @@ W.drag(() => [bob, springHit, planet], {
       return;
     }
     if (g.moved > 8) return;
-    const T = () => (2 * Math.PI * Math.sqrt(P.m / P.k)).toFixed(2);
-    if (g.obj === bob) { W.setParam('m', next(MASSES, P.m)); rebase(); W.toast(`m = ${P.m} kg · T = ${T()} s`); }
-    else if (g.obj === springHit) { W.setParam('k', next(STIFF, P.k)); rebase(); W.toast(`k = ${P.k} N/m · T = ${T()} s`); }
-    else if (g.obj === planet) { setPlanet((pl + 1) % 3); rebase(); W.toast(`${PLANETS[pl].n} · g = ${PLANETS[pl].g} m/s² · T still ${T()} s`); }
+    if (g.obj === bob) tapMass(); else if (g.obj === springHit) tapSpring(); else if (g.obj === planet) tapPlanet();
   },
 });
+const T = () => (2 * Math.PI * Math.sqrt(P.m / P.k)).toFixed(2);
+function tapMass(m = next(MASSES, P.m)) { W.setParam('m', m); rebase(); W.toast(`m = ${P.m} kg · T = ${T()} s`); }
+function tapSpring() { W.setParam('k', next(STIFF, P.k)); rebase(); W.toast(`k = ${P.k} N/m · T = ${T()} s`); }
+function tapPlanet(i = (pl + 1) % 3) { setPlanet(i); rebase(); W.toast(`${PLANETS[pl].n} · g = ${PLANETS[pl].g} m/s² · T still ${T()} s`); }
+// ---------- keyboard ----------
+W.key('ArrowDown', 'pull the weight down 0.2 m (released from rest)', () => reset(y[0] + .2, 0));
+W.key('ArrowUp', 'push the weight up 0.2 m (released from rest)', () => reset(y[0] - .2, 0));
+W.key('Space', 'flick the weight downward', () => { reset(y[0], y[1] + 2); W.toast(`flick · v₀ = ${v0.toFixed(2)} m/s`); });
+W.key('m', 'next mass', () => tapMass());
+MASSES.forEach((m, i) => W.key(String(i + 1), `mass ${m} kg`, () => tapMass(m)));
+W.key('k', 'stiffer spring', tapSpring);
+W.key('p', 'next planet (gravity)', () => tapPlanet());
+W.key('c', 'compare twin', () => cmp.onclick());
+W.key('s', 'sound on/off', () => snd.onclick());
 
 const idleAmp = new Drift(.4, 1.5, 8, 20);
 let idleT = 0, lastX = y[0], lastT = 0;

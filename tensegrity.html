@@ -1,0 +1,227 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="20" step=".1" value="8"><span id="sv">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, MN = .4, KB = 2e5, R0 = .25, HM = .42, D2R = Math.PI / 180, DT = .0008;
+const W = world({
+  title: 'Tensegrity', line: 'drag any joint to press, pull or twist · tap a cord to cut it · tap the top for a book, a book to lift it off · the slider is the pretension',
+  eq: '$$\\mathbf f_i=\\sum_{j}q_{ij}\\,(\\mathbf x_j-\\mathbf x_i)+\\mathbf p_i=\\mathbf 0,\\qquad q_{ij}=\\frac{T_{ij}}{\\ell_{ij}}$$$$\\text{cord: }T=k_c\\max(0,\\ell-L_0)\\ge0,\\qquad\\text{strut: }T=k_b(\\ell-L_0)\\;(<0\\text{ in compression})$$$$\\text{regular }n\\text{-prism: twist }\\alpha=\\frac{\\pi}{2}+\\frac{\\pi}{n}\\quad(150^\\circ\\text{ for }n=3,\\;135^\\circ\\text{ for }n=4)$$',
+  notes: 'Dynamic relaxation: every joint is a point mass (0.4 kg) pulled by stiff struts (two-way springs) and elastic cords (tension-only springs whose rest length is shorter than the drawn length by the pretension slider); motion is integrated with semi-implicit Euler at 0.8 ms with viscous damping until it settles. The bottom joints rest on the floor (penalty contact with sticking friction). Books push down equally on the top joints. At start the page relaxes the same structure with no gravity, no floor and no books — the pure prestress state — and the check compares its twist with the closed form α = 90° + 180°/n, reports the self-equilibrium residual and confirms every cord is in tension and every strut in compression. Towers stack prisms that share their rings (struts meet at those joints).<br><br><b>in the world</b> · kenneth snelson’s needle tower (18 m, 1968) · the kurilpa bridge in brisbane (470 m, the largest tensegrity bridge) · cable-dome roofs (georgia dome) and tent masts · the cytoskeleton of living cells (microtubules in compression, actin in tension) · furniture: the floating tensegrity table. Key 5 sets up a 45 cm side table: 16 × 1.5 mm aluminium struts (Euler load ≈ 5 kN at 0.5 m) and 6 mm polyester cord (working load ≈ 500 N); the check reads out both like an inspection sheet.',
+  params: { kc: { v: 3000, min: 500, max: 20000, step: 100, label: 'cord stiffness', unit: 'N/m' }, book: { v: 1, min: .2, max: 5, step: .1, label: 'book mass', unit: 'kg' }, damp: { v: 6, min: .5, max: 30, step: .5, label: 'damping', unit: '1/s' }, push: { v: 150, min: 20, max: 600, step: 10, label: 'key force', unit: 'N' } },
+  plots: [{ label: 'top height (cm)', keys: ['h'] }, { label: 'max joint residual (N)', keys: ['res'] }],
+  cam: [1.4, 1.1, 1.9], target: [0, .35, 0], integrator: null,
+  reset: () => build(cfg.n, cfg.mods),
+});
+const { P } = W;
+
+// ---------- discoveries & score ----------
+const PAGE = 'tensegrity', DISC = { spring: 'squashed flat, it springs back', collapse: 'one cut and it all lets go', survivor: 'a cord cut and still standing', tower: 'a tower of three', heavy: 'eight books on sticks and string', slack: 'a cord gone slack under load' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- model ----------
+const theory = n => 90 + 180 / n;
+function topology(n, mods, alpha) { // nodes rings 0..mods, ring k rotated by k·alpha
+  const X = [], E = [], ring = k => Array.from({ length: n }, (_, i) => k * n + i);
+  for (let k = 0; k <= mods; k++) for (let i = 0; i < n; i++) { const a = 2 * Math.PI * i / n + k * alpha; X.push([R0 * Math.cos(a), k * HM, R0 * Math.sin(a)]); }
+  for (let k = 0; k <= mods; k++) for (let i = 0; i < n; i++) E.push({ a: ring(k)[i], b: ring(k)[(i + 1) % n], bar: false, kind: 'ring' });
+  for (let k = 0; k < mods; k++) for (let i = 0; i < n; i++) { E.push({ a: ring(k)[i], b: ring(k + 1)[i], bar: true, kind: 'strut' }); E.push({ a: ring(k)[i], b: ring(k + 1)[(i + n - 1) % n], bar: false, kind: 'side' }); }
+  return { X, E, n, mods, top: ring(mods), bot: ring(0) };
+}
+let cfg = { n: 3, mods: 1 }, S = null, pre = 8;
+function relax(sys, steps, opt) { for (let s = 0; s < steps; s++) stepSys(sys, DT, opt); }
+function forcesOf(sys, opt) {
+  const { x, f, E } = sys, N = x.length / 3; f.fill(0);
+  for (const e of E) { if (e.cut) { e.T = 0; continue; } const a = 3 * e.a, b = 3 * e.b, dx = x[b] - x[a], dy = x[b + 1] - x[a + 1], dz = x[b + 2] - x[a + 2], l = Math.hypot(dx, dy, dz) || 1e-9, ext = l - e.L0;
+    const T = e.bar ? KB * ext : Math.max(0, opt.kc * ext); e.T = T; e.l = l; const q = T / l; f[a] += q * dx; f[a + 1] += q * dy; f[a + 2] += q * dz; f[b] -= q * dx; f[b + 1] -= q * dy; f[b + 2] -= q * dz; }
+  if (opt.ext) for (let i = 0; i < N; i++) {
+    f[3 * i + 1] -= MN * g;
+    if (sys.load[i]) f[3 * i + 1] -= sys.load[i];
+    if (sys.push[3 * i] || sys.push[3 * i + 1] || sys.push[3 * i + 2]) { f[3 * i] += sys.push[3 * i]; f[3 * i + 1] += sys.push[3 * i + 1]; f[3 * i + 2] += sys.push[3 * i + 2]; }
+    const y = x[3 * i + 1]; sys.fl[i] = y < 0 ? -y * 5e4 - Math.min(0, sys.v[3 * i + 1]) * 300 : 0; f[3 * i + 1] += sys.fl[i];
+  }
+}
+function stepSys(sys, dt, opt) {
+  forcesOf(sys, opt); const { x, v, f } = sys, N = x.length / 3, c = Math.exp(-opt.damp * dt);
+  for (let i = 0; i < N; i++) { for (let d = 0; d < 3; d++) { v[3 * i + d] = (v[3 * i + d] + f[3 * i + d] / MN * dt) * c; }
+    if (opt.ext && sys.fl[i] > 0) { const ff = Math.exp(-200 * dt); v[3 * i] *= ff; v[3 * i + 2] *= ff; }
+    for (let d = 0; d < 3; d++) x[3 * i + d] += v[3 * i + d] * dt; }
+}
+function makeSys(n, mods, preP) {
+  const T = topology(n, mods, (theory(n) - 8) * D2R), N = T.X.length;
+  const sys = { x: new Float64Array(T.X.flat()), v: new Float64Array(3 * N), f: new Float64Array(3 * N), fl: new Float64Array(N), load: new Float64Array(N), push: new Float64Array(3 * N), E: T.E.map(e => ({ ...e })), top: T.top, bot: T.bot, n, mods };
+  for (const e of sys.E) { const a = T.X[e.a], b = T.X[e.b], l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]); e.Lnat = l; e.L0 = e.bar ? l : l * (1 - preP / 100); }
+  return sys;
+}
+function twistOf(sys) { // plan angle spanned by each strut of the lowest module, about the axis through the ring centroids
+  const { x, n } = sys; let s = 0, c = 0; const cen = ring => { const p = [0, 0, 0]; ring.forEach(i => { p[0] += x[3 * i] / n; p[2] += x[3 * i + 2] / n; }); return p; };
+  const r0 = Array.from({ length: n }, (_, i) => i), r1 = Array.from({ length: n }, (_, i) => n + i), c0 = cen(r0), c1 = cen(r1);
+  for (let i = 0; i < n; i++) { const a0 = Math.atan2(x[3 * i + 2] - c0[2], x[3 * i] - c0[0]), a1 = Math.atan2(x[3 * (n + i) + 2] - c1[2], x[3 * (n + i)] - c1[0]); let d = (a1 - a0) / D2R; d = ((d % 360) + 360) % 360; s += d; c++; } return s / c;
+}
+function residual(sys, opt) { forcesOf(sys, opt); let r = 0; const N = sys.x.length / 3; for (let i = 0; i < N; i++) r = Math.max(r, Math.hypot(sys.f[3 * i], sys.f[3 * i + 1], sys.f[3 * i + 2])); return r; }
+
+// prestress-only reference (no gravity, floor, books)
+let preRef = '';
+function prestressCheck(n) {
+  const s = makeSys(n, 1, pre), opt = { kc: P.kc, damp: 20, ext: false }; relax(s, 6000, opt);
+  const r = residual(s, opt), tw = twistOf(s), cords = s.E.filter(e => !e.bar), struts = s.E.filter(e => e.bar);
+  const minT = Math.min(...cords.map(e => e.T)), maxS = Math.max(...struts.map(e => e.T));
+  const q = k => (s.E.filter(e => e.kind === k).reduce((a, e) => a + e.T, 0) / s.E.filter(e => e.kind === k).length);
+  preRef = `prestress state (n = ${n}, no gravity): twist α = ${tw.toFixed(2)}° vs 90° + 180°/n = ${theory(n).toFixed(2)}°, max joint residual ${r.toExponential(1)} N
+  ring cords ${q('ring').toFixed(1)} N, side cords ${q('side').toFixed(1)} N, struts ${q('strut').toFixed(1)} N; all cords in tension: ${minT > 0 ? 'yes' : 'no'} (min ${minT.toFixed(2)} N), all struts in compression: ${maxS < 0 ? 'yes' : 'no'}`;
+}
+
+// ---------- scene ----------
+W.floor.material.color.set(0x2a2220); W.grid.visible = false;
+const rug = new THREE.Mesh(new THREE.CircleGeometry(1.2, 48), W.mat(0x5a3a4a, { metalness: 0, roughness: 1 })); rug.rotation.x = -Math.PI / 2; rug.position.y = .002; rug.receiveShadow = true; W.scene.add(rug);
+const grp = new THREE.Group(); W.scene.add(grp);
+const strutGeo = new THREE.CylinderGeometry(.012, .012, 1, 10), cordGeo = new THREE.CylinderGeometry(.0035, .0035, 1, 5), pickGeo = new THREE.CylinderGeometry(.025, .025, 1, 5), capGeo = new THREE.SphereGeometry(.018, 10, 8);
+const strutM = W.mat(0xb07a48, { metalness: .1, roughness: .6 }), capM = W.mat(0x2a2a30, { metalness: .6 }), pickM = new THREE.MeshBasicMaterial({ visible: false });
+let meshes = [], caps = [], top = null, books = [], fallen = [];
+const COVERS = [0x8a2a2a, 0x2a4a7a, 0x2f6b46, 0xc8a040, 0x5a3a6a, 0xd9d0c0, 0x7a5a2a];
+function build(n, mods) {
+  cfg = { n, mods }; S = makeSys(n, mods, pre);
+  grp.clear(); meshes = []; caps = []; fallen.forEach(b => W.scene.remove(b.m)); fallen = []; books.forEach(b => grp.remove(b)); books = [];
+  for (const e of S.E) { const m = new THREE.Mesh(e.bar ? strutGeo : cordGeo, e.bar ? strutM : new THREE.MeshStandardMaterial({ color: 0xe8e0d0, roughness: .8, emissive: 0 })); m.castShadow = true; grp.add(m); e.mesh = m;
+    if (!e.bar) { const p = new THREE.Mesh(pickGeo, pickM); p.userData.e = e; grp.add(p); e.pick = p; } }
+  for (let i = 0; i < S.x.length / 3; i++) { const c = new THREE.Mesh(capGeo, capM); c.userData.node = i; grp.add(c); caps.push(c); }
+  top = new THREE.Mesh(new THREE.CylinderGeometry(R0 * 1.25, R0 * 1.25, .012, 40), new THREE.MeshPhysicalMaterial({ color: 0xcfe8ef, transparent: true, opacity: .45, roughness: .05 })); top.castShadow = true; grp.add(top);
+  H0 = null; settleT = 0; cuts = 0; cutPend = null; state = 'stand'; hiCord = -1; prestressCheck(n);
+  // settle under gravity before showing
+  relax(S, 1500, { kc: P.kc, damp: 30, ext: true });
+  W.toast(`${n}-strut ${mods > 1 ? mods + '-storey tower' : 'prism'}`); if (mods >= 3) found('tower');
+}
+const book = () => { const b = new THREE.Mesh(new THREE.BoxGeometry(.24, .035, .17), W.mat(COVERS[books.length % COVERS.length], { metalness: 0, roughness: .7 })); b.castShadow = true; b.rotation.y = rnd(-.3, .3); b.userData.book = true; return b; };
+function addBook() { if (state !== 'stand') { W.toast('it is down — rebuild (U)'); return; } if (books.length >= 20) return; const b = book(); grp.add(b); books.push(b); holdT = 0; blip(300 + books.length * 25, .07, .05, 'triangle'); }
+function dropBook() { const b = books.pop(); if (b) { grp.remove(b); blip(500, .05); } }
+let H0 = null, settleT = 0, cuts = 0, cutPend = null, state = 'stand', hiCord = -1, holdT = 0, squashed = false;
+function cut(e) { if (!e || e.cut || e.bar) return; e.cut = true; e.mesh.visible = false; e.pick.visible = false; cuts++; cutPend = { t: 0 }; blip(1400, .12, .06, 'square'); W.toast('snip'); }
+
+// ---------- slider: pretension ----------
+const sl = document.getElementById('sl'), sv = document.getElementById('sv'), ticksEl = document.getElementById('ticks');
+for (let a = 2; a < 20; a += 2) { const i = document.createElement('i'); i.style.left = a / 20 * 100 + '%'; ticksEl.appendChild(i); }
+sl.oninput = () => { pre = +sl.value; for (const e of S.E) if (!e.bar) e.L0 = e.Lnat * (1 - pre / 100); };
+sl.onchange = () => { const r = Math.round(pre); if (Math.abs(r - pre) < .25) { sl.value = r; sl.oninput(); } prestressCheck(cfg.n); };
+
+// ---------- pointer ----------
+let dragN = -1, dragP = new THREE.Vector3();
+W.drag(() => caps, {
+  plane: h => { const nrm = W.camera.getWorldDirection(new THREE.Vector3()).negate(); return new THREE.Plane().setFromNormalAndCoplanarPoint(nrm, h.object.position); },
+  start: h => { dragN = h.object.userData.node; dragP.copy(h.object.position); },
+  move: q => { dragP.copy(q); },
+  end: () => { dragN = -1; },
+});
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  if (W.pick(e, books)) { dropBook(); return; }
+  if (W.pick(e, [top])) { addBook(); return; }
+  const hc = W.pick(e, S.E.filter(q => q.pick && !q.cut).map(q => q.pick)); if (hc) cut(hc.object.userData.e);
+});
+let pushKey = 0, twistKey = 0;
+const cords = () => S.E.filter(e => !e.bar && !e.cut);
+W.addBtn('+book', 'a book on top (Space)', addBook);
+W.addBtn('+storey', 'one more module (M)', () => build(cfg.n, Math.min(4, cfg.mods + 1)));
+W.addBtn('rebuild', 'rebuild (U)', () => build(cfg.n, cfg.mods));
+W.addBtn('bank', 'bank the stack (Enter)', () => bank());
+W.key('Space', 'a book on top', addBook);
+W.key('x', 'lift a book off', dropBook);
+W.key('1', '3-strut table', () => build(3, 1));
+W.key('2', '4-strut table', () => build(4, 1));
+W.key('3', 'two-storey tower', () => build(3, 2));
+W.key('4', 'three-storey tower', () => build(3, 3));
+W.key('5', 'side table, 45 cm, real parts', () => { W.setParam('kc', 3000); pre = 8; sl.value = 8; build(3, 1); W.toast('side table · 16 mm aluminium struts · 6 mm polyester cord'); });
+W.key('m', 'one more storey', () => build(cfg.n, Math.min(4, cfg.mods + 1)));
+W.key('u', 'rebuild', () => build(cfg.n, cfg.mods));
+W.key('n', 'highlight the next cord', () => { const c = cords(); if (!c.length) return; hiCord = (hiCord + 1) % c.length; });
+W.key('c', 'cut the highlighted cord', () => { const c = cords(); if (hiCord >= 0 && c[hiCord]) { cut(c[hiCord]); hiCord = -1; } else W.toast('N picks a cord first'); });
+W.key('Enter', 'bank the book stack', () => bank());
+W.key('ArrowDown', 'press the top down', on => { pushKey = on ? -1 : 0; }, true);
+W.key('ArrowUp', 'pull the top up', on => { pushKey = on ? 1 : 0; }, true);
+W.key('ArrowLeft', 'twist the top one way', on => { twistKey = on ? -1 : 0; }, true);
+W.key('ArrowRight', 'twist the top the other way', on => { twistKey = on ? 1 : 0; }, true);
+function bank() { if (state !== 'stand' || books.length < 1) { W.toast('needs books on a standing table'); return; } if (holdT < 1.5) { W.toast('let it settle'); return; } const n = books.length; win(n * cfg.mods, `${n} book${n > 1 ? 's' : ''} held`); books.forEach(b => grp.remove(b)); books = []; }
+
+// ---------- loop ----------
+build(3, 1);
+const va = new THREE.Vector3(), vb = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+const idleP = new Drift(-1, 1, 3, 9), idleTw = new Drift(-1, 1, 4, 12); let idleT = 0, lastChk = -1, res = 0;
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { if ((idleT += dt) > rnd(4, 14)) { idleT = 0; const r = Math.random(); if (state !== 'stand') build(1 + Math.floor(Math.random() * 2) + 2, 1 + Math.floor(Math.random() * 2)); else if (r < .45) addBook(); else if (r < .7) dropBook(); else if (r < .78) { const c = cords(); cut(c[Math.floor(Math.random() * c.length)]); } else if (r < .85) build(3, 1 + Math.floor(Math.random() * 3)); } }
+  // external loads
+  S.load.fill(0); S.push.fill(0);
+  const Wb = books.length * P.book * g; for (const i of S.top) S.load[i] = Wb / S.n;
+  const cx = S.top.reduce((a, i) => a + S.x[3 * i], 0) / S.n, cz = S.top.reduce((a, i) => a + S.x[3 * i + 2], 0) / S.n;
+  const pk = pushKey + (W.idle ? idleP.v * .4 : 0), tk = twistKey + (W.idle ? idleTw.v * .3 : 0); if (W.idle) { idleP.update(dt); idleTw.update(dt); }
+  for (const i of S.top) { S.push[3 * i + 1] += pk * P.push / S.n; const rx = S.x[3 * i] - cx, rz = S.x[3 * i + 2] - cz, rl = Math.hypot(rx, rz) || 1; S.push[3 * i] += -rz / rl * tk * P.push / S.n; S.push[3 * i + 2] += rx / rl * tk * P.push / S.n; }
+  if (dragN >= 0) { const i = dragN; for (let d = 0; d < 3; d++) S.push[3 * i + d] += 600 * (dragP.getComponent(d) - S.x[3 * i + d]) - 20 * S.v[3 * i + d]; }
+  const opt = { kc: P.kc, damp: P.damp, ext: true }, n = Math.min(60, Math.ceil(dt / DT));
+  for (let s = 0; s < n; s++) stepSys(S, DT, opt);
+  // state
+  const ty = S.top.reduce((a, i) => a + S.x[3 * i + 1], 0) / S.n;
+  const p0 = S.top.map(i => new THREE.Vector3(S.x[3 * i], S.x[3 * i + 1], S.x[3 * i + 2])), nrm = new THREE.Vector3().subVectors(p0[1], p0[0]).cross(new THREE.Vector3().subVectors(p0[2], p0[0])).normalize(); if (nrm.y < 0) nrm.negate();
+  const tilt = Math.acos(Math.min(1, nrm.y)) / D2R;
+  if (H0 === null) H0 = ty;
+  const standing = ty > .6 * H0 && tilt < 25;
+  if (state === 'stand' && !standing && !pushKey && dragN < 0) { state = 'down'; blip(90, .5, .1, 'sawtooth'); W.toast('collapsed'); if (cutPend) found('collapse'); books.forEach(b => { grp.remove(b); const m = b.clone(); m.position.copy(b.position); W.scene.add(m); fallen.push({ m, vy: 0, spin: rnd(-4, 4) }); }); books = []; }
+  if (state === 'down' && standing) state = 'stand';
+  if (ty < .7 * H0 && (pushKey < 0 || dragN >= 0)) squashed = true;
+  if (squashed && !pushKey && dragN < 0 && ty > .95 * H0) { squashed = false; found('spring'); }
+  if (cutPend) { cutPend.t += dt; if (cutPend.t > 2.5) { if (state === 'stand') { found('survivor'); win(5 * cuts, `${cuts} cord${cuts > 1 ? 's' : ''} cut, still standing`); } cutPend = null; } }
+  const sp = S.v.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+  holdT = state === 'stand' && sp < .02 ? holdT + dt : 0;
+  if (holdT > 1 && books.length >= 8) found('heavy');
+  if (holdT > 1 && books.length && S.E.some(e => !e.bar && !e.cut && e.T === 0)) found('slack');
+  // draw
+  for (const e of S.E) { if (e.cut) continue; va.fromArray(S.x, 3 * e.a); vb.fromArray(S.x, 3 * e.b); W.setRod(e.mesh, va, vb); if (e.pick) W.setRod(e.pick, va, vb);
+    if (!e.bar) { const u = Math.min(1, e.T / 300), hi = hiCord >= 0 && cords()[hiCord] === e; e.mesh.material.color.setHSL(hi ? .14 : .6, e.T > 0 ? .6 : 0, hi ? .6 : e.T > 0 ? .55 + .2 * u : .35); e.mesh.material.emissive.setHSL(.58, 1, hi ? .3 : .25 * u); } }
+  caps.forEach((c, i) => c.position.fromArray(S.x, 3 * i));
+  top.position.set(cx, ty + .008, cz); top.quaternion.setFromUnitVectors(up, nrm);
+  books.forEach((b, k) => { b.position.set(cx, ty + .03 + k * .036, cz).addScaledVector(nrm, 0); b.quaternion.setFromUnitVectors(up, nrm).multiply(new THREE.Quaternion().setFromAxisAngle(up, k * .37)); });
+  for (const f of fallen) { if (f.m.position.y > .02) { f.vy -= g * dt; f.m.position.y = Math.max(.02, f.m.position.y + f.vy * dt); f.m.rotation.z += f.spin * dt; f.m.position.x += f.spin * .05 * dt; } }
+  goal(`hold the most books, then bank (Enter): ${books.length} × ${P.book} kg${holdT > 1.5 ? ' ✓' : ''}<br>or cut cords and keep it standing: ${cuts} cut${state !== 'stand' ? ' · down' : ''}`);
+  sv.textContent = `pretension ${pre.toFixed(1)}% · top ${(ty * 100).toFixed(1)} cm · tilt ${tilt.toFixed(1)}° · ${S.n}-strut ×${S.mods}`;
+  if (W.t - lastChk > .3) { lastChk = W.t;
+    // joint residual at rest: internal + gravity + books + floor (inertia ignored) — zero only when settled
+    S.push.fill(0); forcesOf(S, opt); res = 0; let resFree = 0; const NN = S.x.length / 3; for (let i = 0; i < NN; i++) { const r = Math.hypot(S.f[3 * i], S.f[3 * i + 1], S.f[3 * i + 2]); res = Math.max(res, r); }
+    const cs = S.E.filter(e => !e.bar && !e.cut), st = S.E.filter(e => e.bar);
+    const maxT = Math.max(...cs.map(e => e.T), 0), minT = Math.min(...cs.map(e => e.T)), maxC = Math.max(...st.map(e => -e.T)), slack = cs.filter(e => e.T === 0).length;
+    let Rfl = 0; for (let i = 0; i < NN; i++) Rfl += S.fl[i];
+    const Wt = NN * MN * g + Wb, Pcr = Math.PI ** 2 * 127 / (.5 * .5), WLL = 500;
+    W.check(`${S.n}-strut, ${S.mods} storey${S.mods > 1 ? 's' : ''}: ${NN} joints, ${st.length} struts, ${cs.length} cords${cuts ? ` (${cuts} cut)` : ''}, |v|max ${sp.toExponential(1)} m/s
+max joint residual ${res.toExponential(2)} N (→ 0 at rest)   floor reaction ${Rfl.toFixed(2)} N vs weight ${Wt.toFixed(2)} N (joints ${(NN * MN * g).toFixed(1)} + books ${Wb.toFixed(1)})
+cords: ${minT.toFixed(1)} … ${maxT.toFixed(1)} N, slack ${slack}, never compressive (tension-only law); struts: compression up to ${maxC.toFixed(1)} N
+twist now ${twistOf(S).toFixed(2)}° (lowest storey)
+${preRef}
+inspection (side table, real parts): worst cord ${maxT.toFixed(0)} / ${WLL} N = ${(maxT / WLL * 100).toFixed(0)}%, worst strut ${maxC.toFixed(0)} / ${Pcr.toFixed(0)} N (Euler, 16×1.5 Al, 0.5 m) = ${(maxC / Pcr * 100).toFixed(1)}% → ${maxT <= WLL && maxC <= Pcr / 2 ? 'pass' : 'fail'}`);
+  }
+  W.record({ t: W.t, h: ty * 100, res });
+});
+</script></body></html>

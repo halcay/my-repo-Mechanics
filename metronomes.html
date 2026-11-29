@@ -121,6 +121,20 @@ const nb = W.addBtn(`${N}`, 'number of metronomes', () => { const n = COUNTS[(CO
 W.addBtn('scatter', 'random phases for all', () => { for (let i = 0; i < N; i++) knock(i); });
 function knock(i) { const a = rnd(0, 2 * Math.PI), A = P.th0 * rnd(.7, 1.1); y[i] = A * Math.cos(a); y[N + 1 + i] = -A * om[i] * Math.sin(a); yg[i] = y[i]; yg[N + 1 + i] = y[N + 1 + i]; yg[i] += 1e-6; P0 = mom(y); Iext = 0; sinceChange = 0; mets[i] && (mets[i].flash = 1); }
 
+// ---------- keyboard: ← → pick a metronome, ↑ ↓ retune it, Space knocks it ----------
+let kSel = 0;
+const kPick = d => { kSel = (kSel + d + N) % N; mets[kSel].flash = 1; W.toast(`metronome ${kSel + 1} · tempo ${(om[kSel] / w0 * 100 - 100).toFixed(1)} %`); };
+const kTune = d => { kSel = Math.min(kSel, N - 1); dev[kSel] = Math.max(-25, Math.min(25, dev[kSel] + d)); retune(); mets[kSel].wt.position.y = wtY(dev[kSel]); mets[kSel].flash = 1; sinceChange = 0; W.toast(`metronome ${kSel + 1} · tempo ${(om[kSel] / w0 * 100 - 100).toFixed(1)} %`); };
+W.key('ArrowLeft', 'select the previous metronome', () => kPick(-1));
+W.key('ArrowRight', 'select the next metronome', () => kPick(1));
+W.key('ArrowUp', 'retune the selected one faster (weight down)', () => kTune(-.5));
+W.key('ArrowDown', 'retune the selected one slower (weight up)', () => kTune(.5));
+W.key('Space', 'knock the selected metronome', () => { kSel = Math.min(kSel, N - 1); knock(kSel); });
+COUNTS.forEach((n, i) => W.key(String(i + 1), `${n} metronomes`, () => { build(n); nb.textContent = n; kSel = 0; }));
+W.key('s', 'scatter: random phases for all', () => { for (let i = 0; i < N; i++) knock(i); });
+W.key('b', 'lock / free the board', () => { setC(fixed ? 80 : 1000); W.toast(fixed ? 'board locked' : 'board free'); });
+W.key('m', 'sound on / off', () => sb.click());
+
 // ---------- pointer: tap metronome = knock, drag vertically = retune, tap board = lock/free ----------
 let grab = null;
 W.drag(() => [...mets.map(o => o.hit), board], {

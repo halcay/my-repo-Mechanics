@@ -112,6 +112,17 @@ W.drag(() => [...bobs, ...hits], {
   },
 });
 
+// ---------- keyboard ----------
+[0, 1, 2].forEach(i => W.key(String(i + 1), `select ${['left', 'middle', 'right'][i]} weight`, () => select(i)));
+W.key('Space', 'kick the selected weight downward', () => { S[sel][1] += 4; rebase(sel); });
+W.key('p', 'pull the selected weight 1 m and release', () => { S[sel] = [1, 0]; rebase(sel); });
+const beakerBy = d => { frac[sel] = fracOf(cl(surfOf(frac[sel]) + d, Y0 - 1.1, Y0 + .6)); applyZ(sel); syncBar(); };
+W.key('ArrowUp', 'raise the selected beaker', () => beakerBy(.06));
+W.key('ArrowDown', 'lower the selected beaker', () => beakerBy(-.06));
+W.key('l', 'next liquid in the selected beaker', () => { fluid[sel] = (fluid[sel] + 1) % 3; applyZ(sel); syncBar(); W.toast(`${FLUIDS[fluid[sel]].n} · ζ = ${Z[sel].toFixed(2)}`); });
+W.key('c', 'critical damping for the selected weight', () => { setZ(sel, 1); W.toast('critical damping'); });
+W.key('s', 'sound on/off', () => snd.onclick());
+
 let idleT = 0;
 W.run(dt => {
   if (W.idle && (idleT += dt) > 9) {

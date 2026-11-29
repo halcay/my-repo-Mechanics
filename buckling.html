@@ -1,0 +1,237 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="2.5" step=".005" value="0"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const NE = 24;
+const W = world({
+  title: 'Euler Buckling', line: '1–5 pick a thing · press with the slider, the hand or space · tap an end to change how it is held · enter calls the moment it goes',
+  eq: '$$P_{cr}=\\frac{\\pi^2EI}{(KL)^2},\\qquad K=1\\ (\\text{pin–pin}),\\;0.5\\ (\\text{fixed–fixed}),\\;0.699\\ (\\text{fixed–pin}),\\;2\\ (\\text{fixed–free})$$$$\\text{FE: }\\big(\\mathbf K_e-P\\,\\mathbf K_g\\big)\\boldsymbol\\phi=0,\\qquad \\delta=\\frac{a_0}{1-P/P_{cr}}\\ \\text{(imperfection)}$$$$\\sigma_{max}=\\frac PA+\\frac{P\\,\\delta}{I/c}\\;\\ge\\;\\sigma_f\\;\\Rightarrow\\;\\text{snap / yield / kink}$$$$\\text{design: }\\bar\\lambda=\\sqrt{\\frac{Af_y}{P_{cr}}},\\;\\chi=\\frac1{\\Phi+\\sqrt{\\Phi^2-\\bar\\lambda^2}},\\;N_{b,Rd}=\\chi Af_y$$',
+  notes: '<b>in the world</b> · building columns and scaffold tubes, bicycle frame tubes, rail tracks that buckle sideways in summer heat (sun kinks), crushing a soda can (thin-wall local buckling), truss compression members. Preset P: a steel HEB 200 column, 4 m, S235, crooked by L/1000, carrying a 6 × 6 m bay of 3 office floors at 10 kN/m² ≈ 1080 kN; the inspector line uses the EN 1993 buckling curve c (α = 0.49).<br>The critical load is computed as a generalised eigenvalue of a 24-element Hermite beam model (elastic stiffness K_e, geometric stiffness K_g, end conditions by removing degrees of freedom; inverse iteration), and compared with π²EI/(KL)². Below P_cr the drawn shape is the first mode scaled by a₀/(1−P/P_cr) (initial crookedness a₀); past it the amplitude follows the small-amplitude elastica, δ ≈ 0.9 L √(P/P_cr − 1), capped. Peak stress uses M ≈ P·δ (exact for pin–pin, indicative otherwise). Spaghetti snaps; the first break sends a bending wave that usually breaks it again (Audoly–Neukirch); twisting first (W) tends to give two pieces. Design tubes use a knocked-down local buckling stress 0.3 E t/R.',
+  params: { a0: { v: 1, min: .1, max: 5, step: .1, label: 'crookedness a₀', unit: 'L/1000' }, rate: { v: 25, min: 5, max: 100, step: 5, label: 'press rate', unit: '% P_cr/s' } },
+  plots: [{ label: 'load P / P_cr and mid deflection δ / L ×10', keys: ['p', 'd10'] }, { label: 'Southwell: Δ/P vs Δ (Δ = δ − a₀)', keys: ['dl', 'dlP'], xy: true }],
+  cam: [.25, .35, .75], target: [0, .15, 0], integrator: null,
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'buckling', DISC = { feynman: 'spaghetti in three or more pieces', two: 'spaghetti in exactly two', quarter: 'fixed–free: a quarter of the load', sixteen: 'fixed–fixed: four times pin–pin', squash: 'too stocky to buckle: it yields first', kink: 'a straw kinks', spring: 'past P_cr and it springs back', crumple: 'a thin tube crumples locally' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg, extra = {}) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, ...extra, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- things ----------
+const SECS = [
+  { n: 'solid rod', f: A => ({ I: A * A / (4 * Math.PI), c: Math.sqrt(A / Math.PI), loc: Infinity, R: Math.sqrt(A / Math.PI) }) },
+  { n: 'square bar', f: A => ({ I: A * A / 12, c: Math.sqrt(A) / 2, loc: Infinity, R: Math.sqrt(A) / 2 }) },
+  { n: 'flat strip 10:1', f: A => { const t = Math.sqrt(A / 10); return { I: 10 * t ** 4 / 12, c: t / 2, loc: Infinity, R: t / 2 }; } },
+  ...[5, 15, 40, 100, 300].map(r => ({ n: `tube R/t = ${r}`, r, f: (A, E) => { const R = Math.sqrt(A * r / (2 * Math.PI)); return { I: Math.PI * R ** 3 * (R / r), c: R, loc: .3 * E / r, R }; } })),
+];
+let secI = 3;
+const OBJ = [
+  { key: 'ruler', name: 'steel ruler', L: .3, E: 200e9, A: .025 * .0008, I: .025 * .0008 ** 3 / 12, c: .0004, sf: 800e6, fail: 'yield', vis: ['box', .025, .0008], col: 0xc8ccd4, ends: ['pinned', 'pinned'] },
+  { key: 'spaghetti', name: 'spaghetti', L: .24, E: 3.8e9, A: Math.PI * .0009 ** 2, I: Math.PI * .0018 ** 4 / 64, c: .0009, sf: 50e6, fail: 'snap', vis: ['cyl', .0009], col: 0xf0d080, ends: ['pinned', 'pinned'] },
+  { key: 'straw', name: 'drinking straw', L: .2, E: 1.5e9, A: 2 * Math.PI * .003 * .00015, I: Math.PI * .003 ** 3 * .00015, c: .003, sf: 30e6, fail: 'kink', vis: ['cyl', .003], col: 0xe85a8a, ends: ['pinned', 'pinned'] },
+  { key: 'column', name: 'steel column HEB 200', L: 4, E: 210e9, A: 78.1e-4, I: 2003e-8, c: .1, sf: 235e6, fail: 'yield', vis: ['box', .2, .2], col: 0x6a7a8a, ends: ['pinned', 'pinned'], fy: 235e6, a0: 1 / 1000 },
+  { key: 'design', name: 'aluminium, 100 mm², 1 m', L: 1, E: 69e9, A: 1e-4, sf: 240e6, fail: 'yield', vis: ['cyl', .01], col: 0xb8c0c8, ends: ['pinned', 'pinned'] },
+];
+let oi = 1, O = OBJ[oi];
+function applySection() { if (O.key !== 'design') return; const s = SECS[secI].f(O.A, O.E); O.I = s.I; O.c = s.c; O.loc = s.loc; O.vis = ['cyl', Math.max(.004, s.R)]; O.secName = SECS[secI].n; }
+const END = ['pinned', 'fixed', 'guided', 'free'];
+const Kan = (b, t) => { const k = b + '-' + t, T = { 'pinned-pinned': 1, 'fixed-fixed': .5, 'fixed-pinned': .6992, 'pinned-fixed': .6992, 'fixed-free': 2, 'fixed-guided': 1, 'guided-fixed': 1, 'pinned-guided': 2, 'guided-pinned': 2 }; return T[k]; };
+
+// ---------- FE eigenvalue: (K − P Kg) φ = 0 ----------
+function fe(EI, L, eb, et) {
+  const N = NE, h = L / N, n = 2 * (N + 1), K = Array.from({ length: n }, () => new Float64Array(n)), G = Array.from({ length: n }, () => new Float64Array(n));
+  const ke = [[12, 6 * h, -12, 6 * h], [6 * h, 4 * h * h, -6 * h, 2 * h * h], [-12, -6 * h, 12, -6 * h], [6 * h, 2 * h * h, -6 * h, 4 * h * h]];
+  const kg = [[36, 3 * h, -36, 3 * h], [3 * h, 4 * h * h, -3 * h, -h * h], [-36, -3 * h, 36, -3 * h], [3 * h, -h * h, -3 * h, 4 * h * h]];
+  for (let e = 0; e < N; e++) for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { K[2 * e + i][2 * e + j] += EI / h ** 3 * ke[i][j]; G[2 * e + i][2 * e + j] += kg[i][j] / (30 * h); }
+  const fix = new Set(); if (eb === 'pinned' || eb === 'fixed') fix.add(0); if (eb === 'fixed' || eb === 'guided') fix.add(1);
+  if (et === 'pinned' || et === 'fixed') fix.add(2 * N); if (et === 'fixed' || et === 'guided') fix.add(2 * N + 1);
+  const fr = [...Array(n).keys()].filter(i => !fix.has(i)), m = fr.length;
+  const Kr = fr.map(i => fr.map(j => K[i][j])), Gr = fr.map(i => fr.map(j => G[i][j]));
+  // LU with partial pivoting
+  const A = Kr.map(r => r.slice()), piv = [...Array(m).keys()]; let mx = 0; A.forEach((r, i) => mx = Math.max(mx, Math.abs(r[i])));
+  for (let k = 0; k < m; k++) {
+    let p = k; for (let i = k + 1; i < m; i++) if (Math.abs(A[i][k]) > Math.abs(A[p][k])) p = i;
+    if (Math.abs(A[p][k]) < mx * 1e-11) return null;
+    [A[k], A[p]] = [A[p], A[k]]; [piv[k], piv[p]] = [piv[p], piv[k]];
+    for (let i = k + 1; i < m; i++) { const f = A[i][k] / A[k][k]; A[i][k] = f; for (let j = k + 1; j < m; j++) A[i][j] -= f * A[k][j]; }
+  }
+  const solve = b => { const y = piv.map(i => b[i]); for (let i = 0; i < m; i++) for (let j = 0; j < i; j++) y[i] -= A[i][j] * y[j]; for (let i = m - 1; i >= 0; i--) { for (let j = i + 1; j < m; j++) y[i] -= A[i][j] * y[j]; y[i] /= A[i][i]; } return y; };
+  const mul = (M, x) => M.map(r => r.reduce((s, v, j) => s + v * x[j], 0));
+  let x = fr.map((d, i) => (d % 2 ? 0 : Math.sin(Math.PI * (i + 1) / m) + .1));
+  for (let it = 0; it < 60; it++) { x = solve(mul(Gr, x)); const s = Math.max(...x.map(Math.abs)); x = x.map(v => v / s); }
+  const Kx = mul(Kr, x), Gx = mul(Gr, x), Pc = x.reduce((s, v, i) => s + v * Kx[i], 0) / x.reduce((s, v, i) => s + v * Gx[i], 0);
+  const full = new Float64Array(n); fr.forEach((d, i) => full[d] = x[i]);
+  const w = []; for (let k = 0; k <= N; k++) w.push(full[2 * k]); const s = w.reduce((a, v) => Math.abs(v) > Math.abs(a) ? v : a, 0); return { P: Pc, w: w.map(v => v / s) };
+}
+
+// ---------- scene ----------
+W.floor.material.color.set(0x1a1820); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+let gr = null, segs = [], ends = [], plate = null, handM = null, pieces = [], baseY = 0;
+let eb = 'pinned', et = 'pinned', sol = null, Pn = 0, Pt = 0, state = 'ok', delta = 0, twist = false, peakP = 0, yielded = 0, calls = [], southwell = [];
+function build() {
+  if (gr) W.scene.remove(gr); gr = new THREE.Group(); W.scene.add(gr); segs = []; pieces = [];
+  const L = O.L, s = L / .3; baseY = O.key === 'column' ? 0 : .02;
+  const desk = O.key === 'column' ? new THREE.Mesh(new THREE.BoxGeometry(3, .3, 3), M_(0x8a8a88)) : new THREE.Mesh(new THREE.BoxGeometry(.5 * s, .02, .3 * s), M_(0x5a3a24));
+  desk.position.y = O.key === 'column' ? -.15 : .01; desk.receiveShadow = true; gr.add(desk);
+  const mat = M_(O.col, { metalness: O.key === 'ruler' || O.key === 'column' ? .6 : .1, roughness: .4 });
+  const geo = O.vis[0] === 'box' ? new THREE.BoxGeometry(O.vis[1], 1, O.vis[2]) : new THREE.CylinderGeometry(O.vis[1], O.vis[1], 1, 10);
+  for (let i = 0; i < NE; i++) { const m = new THREE.Mesh(geo, mat); m.castShadow = true; gr.add(m); segs.push(m); }
+  const ew = Math.max(.012, O.vis[1] * 2.5) * (O.key === 'column' ? 1 : 1) + .006 * s;
+  ends = [0, 1].map(i => { const e = new THREE.Group(); e.userData.end = i; gr.add(e); return e; });
+  plate = new THREE.Mesh(new THREE.BoxGeometry(ew * 2.2, .006 * s * (O.key === 'column' ? .5 : 1), ew * 2.2), M_(0x3a3a44, { metalness: .5 })); gr.add(plate);
+  handM = new THREE.Group(); const hm = M_(0xe8c4a0); const p1 = new THREE.Mesh(new THREE.SphereGeometry(.03, 14, 10), hm); p1.scale.set(1.2, .7, 1); handM.add(p1); const arm = new THREE.Mesh(new THREE.CylinderGeometry(.025, .03, .3, 10), M_(0x3a5a8a)); arm.position.y = .17; handM.add(arm);
+  if (O.key === 'column') { handM.clear(); const slab = new THREE.Mesh(new THREE.BoxGeometry(2.4, .25, 2.4), M_(0xa0a09a)); slab.position.y = .125; handM.add(slab); } else handM.scale.setScalar(Math.min(1.4, .6 * s));
+  handM.traverse(m => m.userData.hand = true); gr.add(handM);
+  drawEnds(); const t = [0, O.L * .5 + baseY, 0];
+  const d = O.key === 'column' ? [3.2, 2.6, 7] : [.35 * s, .45 * s, 1.05 * s]; W.controls.target.set(...t); W.camera.position.set(t[0] + d[0], t[1] + d[1] * .3, t[2] + d[2]);
+}
+function drawEnds() {
+  const s = O.L / .3, z = Math.max(.01, O.vis[1] * 2) + .004 * s, mk = (e, kind) => { e.clear(); const m = M_(kind === 'fixed' ? 0x8a4a3a : kind === 'pinned' ? 0x3a6a8a : kind === 'guided' ? 0x6a8a3a : 0x444450, { metalness: .5 });
+    if (kind === 'fixed') e.add(new THREE.Mesh(new THREE.BoxGeometry(z * 2.6, z * 2, z * 2.6), m));
+    else if (kind === 'pinned') { const c = new THREE.Mesh(new THREE.CylinderGeometry(z * .6, z * .6, z * 2.6, 14), m); c.rotation.x = Math.PI / 2; e.add(c); }
+    else if (kind === 'guided') { const r = new THREE.Mesh(new THREE.TorusGeometry(z * 1.1, z * .35, 8, 18), m); r.rotation.x = Math.PI / 2; e.add(r); const r2 = r.clone(); r2.position.y = z; e.add(r2); }
+    else { const r = new THREE.Mesh(new THREE.SphereGeometry(z * .5, 10, 8), new THREE.MeshBasicMaterial({ color: 0x666677, wireframe: true })); e.add(r); }
+    e.traverse(q => q.userData.end = e.userData.end); };
+  mk(ends[0], eb); mk(ends[1], et);
+}
+function solve() {
+  applySection(); sol = fe(O.E * O.I, O.L, eb, et);
+  const Kc = Kan(eb, et), Pan = Kc ? Math.PI ** 2 * O.E * O.I / (Kc * O.L) ** 2 : 0;
+  sl.max = 2.5; setTicks(); return Pan;
+}
+const Ppp = () => Math.PI ** 2 * O.E * O.I / O.L ** 2;
+function fresh() { O = OBJ[oi]; applySection(); state = 'ok'; Pn = Pt = 0; peakP = 0; delta = 0; yielded = 0; southwell = []; sl.value = 0; solve(); build(); W.clear(); }
+function setObj(i) { oi = i; O = OBJ[i]; [eb, et] = O.ends; fresh(); W.toast(O.name + (O.key === 'design' ? ' · ' + SECS[secI].n : '')); }
+function cycleEnd(i) {
+  if (state !== 'ok') fresh();
+  if (i === 0) eb = END[(END.indexOf(eb) + 1) % 3]; else et = END[(END.indexOf(et) + 1) % 4];
+  solve(); drawEnds(); southwell = [];
+  if (!sol) W.toast(`${eb} – ${et}: a mechanism, it just falls over`); else W.toast(`bottom ${eb} · top ${et} · K = ${Kan(eb, et) ?? '?'}`);
+  if (sol && eb === 'fixed' && et === 'free') found('quarter'); if (sol && eb === 'fixed' && et === 'fixed') found('sixteen');
+}
+
+// ---------- slider: P / P_cr(pin–pin) ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() { ticksEl.innerHTML = ''; for (let v = .25; v < 2.5; v += .25) { const i = document.createElement('i'); i.style.left = v / 2.5 * 100 + '%'; ticksEl.appendChild(i); } if (sol) { const h = document.createElement('i'); h.className = 'hot'; h.style.left = Math.min(1, sol.P / Ppp() / 2.5) * 100 + '%'; ticksEl.appendChild(h); } }
+sl.oninput = () => { Pt = +sl.value * Ppp(); };
+sl.onchange = () => { const r = Math.round(+sl.value * 4) / 4; if (Math.abs(r - +sl.value) < .03) { sl.value = r; Pt = r * Ppp(); } };
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => [handM, ...ends], {
+  start: (h, e) => { drg = { hand: h.object.userData.hand, end: h.object.userData.end, y0: h.point.y, P0: Pt, sx: e.clientX, sy: e.clientY, moved: 0 }; },
+  move: (p, h, e) => { if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.hand && drg.moved > 4) { Pt = Math.max(0, Math.min(2.5 * Ppp(), drg.P0 + (drg.y0 - p.y) / (.25 * O.L) * Ppp())); sl.value = Pt / Ppp(); } },
+  end: () => { const d = drg; drg = null; if (!d) return; if (d.moved < 5 && d.end !== undefined) cycleEnd(d.end); else if (d.moved < 5 && d.hand && state !== 'ok') fresh(); },
+});
+
+// ---------- keyboard ----------
+OBJ.forEach((o, i) => W.key(String(i + 1), o.name, () => setObj(i)));
+let holdPress = false;
+W.key('Space', 'press harder', on => { holdPress = on; if (on && state !== 'ok') fresh(); }, true);
+W.key('ArrowUp', 'more load (1 % P_cr)', () => { Pt = Math.min(2.5 * Ppp(), Pt + .01 * Ppp()); sl.value = Pt / Ppp(); });
+W.key('ArrowDown', 'less load', () => { Pt = Math.max(0, Pt - .01 * Ppp()); sl.value = Pt / Ppp(); });
+W.key('ArrowLeft', 'design: previous cross-section', () => { if (O.key !== 'design') return; secI = (secI + SECS.length - 1) % SECS.length; fresh(); W.toast(SECS[secI].n); });
+W.key('ArrowRight', 'design: next cross-section', () => { if (O.key !== 'design') return; secI = (secI + 1) % SECS.length; fresh(); W.toast(SECS[secI].n); });
+W.key('b', 'change the bottom end', () => cycleEnd(0));
+W.key('t', 'change the top end', () => cycleEnd(1));
+W.key('w', 'spaghetti: twist it first', () => { twist = !twist; W.toast(twist ? 'twisted' : 'untwisted'); });
+W.key('Enter', 'call it: buckling now', callIt);
+W.key('n', 'a fresh one', () => fresh());
+W.key('p', 'preset: office column, 1080 kN', () => { setObj(3); Pt = 1080e3; sl.value = Pt / Ppp(); W.toast('6 × 6 m bay × 3 floors × 10 kN/m² = 1080 kN'); });
+function callIt() {
+  if (!sol || state !== 'ok') return; const r = Pn / sol.P;
+  if (Math.abs(r - 1) < .05) win(Math.round(30 * (1 - Math.abs(r - 1) / .05)) + 5, `called at ${(r * 100).toFixed(1)} % of P_cr`); else W.toast(`${(r * 100).toFixed(0)} % of P_cr · not yet${r > 1 ? ' — already past' : ''}`);
+}
+
+// ---------- failure ----------
+function fail(kind) {
+  state = kind; const Pf = Pn; blip(kind === 'snap' ? 1900 : 160, .12, .08, 'square');
+  if (kind === 'snap') {
+    let nPieces = twist ? (Math.random() < .8 ? 2 : 3) : (Math.random() < .12 ? 2 : 3 + Math.floor(Math.random() * 3));
+    const cuts = new Set([Math.round(NE / 2 + rnd(-2, 2))]); while (cuts.size < nPieces - 1) cuts.add(2 + Math.floor(Math.random() * (NE - 4)));
+    let pid = 0; segs.forEach((m, i) => { if (cuts.has(i)) pid++; m.userData.v = new THREE.Vector3(rnd(-.4, .4) + (pid - nPieces / 2) * .3, rnd(.2, .8), rnd(-.3, .3)).multiplyScalar(O.L); m.userData.sp = rnd(-8, 8) * (pid + 1); m.userData.pid = pid; });
+    pieces = segs; W.toast(`snapped into ${nPieces} pieces`); for (let i = 1; i < nPieces; i++) setTimeout(() => blip(1700 + rnd(-300, 300), .06, .06, 'square'), i * 40);
+    if (nPieces >= 3) found('feynman'); else if (nPieces === 2) found('two');
+  } else if (kind === 'kink') { W.toast('kinked'); found('kink'); }
+  else { W.toast(O.key === 'column' ? 'yielded: plastic hinge' : 'bent for good'); if (sol && Pf < sol.P * .95) found('squash'); }
+  if (O.key === 'design') { const pts = Math.max(1, Math.round(Pf / 400)); const b = loadJ('mech-score')[PAGE]; const prev = b && typeof b === 'object' && b.designN || 0; win(pts, `${SECS[secI].n} carried ${(Pf / 1000).toFixed(2)} kN`, { designN: Math.max(prev, Math.round(Pf)) }); if (SECS[secI].r >= 100 && Pf / O.A >= O.loc * .99) found('crumple'); }
+}
+
+// ---------- idle ----------
+const idleP = new Drift(0, 1.6, 4, 12); let idleNext = 0;
+
+// ---------- loop ----------
+let wasPast = false;
+setObj(1);
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { idleP.update(dt); if (state !== 'ok' || W.t > idleNext) { idleNext = W.t + rnd(10, 25); if (Math.random() < .4) setObj(Math.floor(Math.random() * 5)); else if (Math.random() < .5) cycleEnd(Math.random() < .5 ? 0 : 1); else fresh(); } Pt = idleP.v * Ppp(); sl.value = idleP.v; }
+  if (holdPress && state === 'ok') { Pt = Math.min(2.5 * Ppp(), Pt + P.rate / 100 * (sol ? sol.P : Ppp()) * dt); sl.value = Pt / Ppp(); }
+  const L = O.L, Pc = sol ? sol.P : 0;
+  if (state === 'ok') {
+    Pn += Math.max(-1, Math.min(1, (Pt - Pn) / (Ppp() * .02))) * Ppp() * 1.2 * dt; Pn = Math.max(0, Pn);
+    const a0 = (O.a0 || P.a0 / 1000) * L, p = Pc ? Pn / Pc : 9;
+    delta = Pc ? Math.min(.6 * L, Math.max(a0 / Math.max(.02, 1 - p), .9 * L * Math.sqrt(Math.max(0, p - 1)))) : Math.min(.6 * L, delta + dt * L * .5 * (Pn > 0 ? 1 : 0));
+    if (p < .9 && Pn > .05 * Pc) southwell.push([(delta - a0) / L, (delta - a0) / Pn]); if (southwell.length > 400) southwell.shift();
+    peakP = Math.max(peakP, Pn);
+    const sig = Pn / O.A + Pn * delta / (O.I / O.c);
+    if (p > 1.02) wasPast = true;
+    if (sig >= O.sf) fail(O.fail === 'snap' ? 'snap' : O.fail === 'kink' ? 'kink' : 'yield');
+    else if (O.loc && Pn / O.A >= O.loc) fail('kink');
+    if (wasPast && p < .5 && state === 'ok' && O.key === 'ruler') { found('spring'); wasPast = false; }
+  } else { Pn = Math.max(0, Pn - Ppp() * dt * 2); if (state !== 'snap') delta = Math.min(.7 * L, delta + dt * L * .3); }
+  // shape
+  const w = sol ? sol.w : Array.from({ length: NE + 1 }, (_, k) => k / NE);
+  const pts = []; let shorten = 0, prev = null;
+  for (let k = 0; k <= NE; k++) { const x = w[k] * delta; if (prev !== null) shorten += (x - prev) ** 2 / (2 * L / NE); prev = x; pts.push(x); }
+  const sy = (L - Math.min(.5 * L, shorten)) / NE;
+  if (state !== 'snap') {
+    for (let i = 0; i < NE; i++) { const a = new THREE.Vector3(pts[i], baseY + i * sy, 0), b = new THREE.Vector3(pts[i + 1], baseY + (i + 1) * sy, 0); W.setRod(segs[i], a, b); }
+  } else for (const m of segs) { const v = m.userData.v; if (!v) continue; v.y -= 9.81 * dt; m.position.addScaledVector(v, dt); m.rotation.z += m.userData.sp * dt; if (m.position.y < baseY + .002) { m.position.y = baseY + .002; v.multiplyScalar(.3); v.y = Math.abs(v.y) * .2; m.userData.sp *= .5; } }
+  const topY = baseY + NE * sy;
+  ends[0].position.set(pts[0], baseY, 0); ends[1].position.set(pts[NE], topY, 0); plate.position.set(pts[NE], topY + .004 * L / .3, 0);
+  handM.position.set(pts[NE], topY + (O.key === 'column' ? .05 : .02 * L / .3), 0);
+  // readouts
+  const Kc = Kan(eb, et), Pan = Kc ? Math.PI ** 2 * O.E * O.I / (Kc * L) ** 2 : 0, unit = Pc > 5e3 ? [1e3, 'kN'] : [1, 'N'];
+  const fmt = v => (v / unit[0]).toPrecision(4) + ' ' + unit[1];
+  goal(O.key === 'design' ? `carry the most with 100 mm² of aluminium · ← → cross-section: ${SECS[secI].n}` : `${O.name} · ${eb}–${et} · press and call the buckle (enter) within 5 %`);
+  tl.textContent = `P ${fmt(Pn)} · P/P_cr ${Pc ? (Pn / Pc).toFixed(3) : '—'} · δ ${(delta * 1000).toFixed(1)} mm${state !== 'ok' ? ' · ' + state + ' (n for a fresh one)' : ''}`;
+  W.record({ t: W.t, p: Pc ? Pn / Pc : 0, d10: delta / L * 10, dl: delta / L, dlP: Pn ? delta / Pn : 0 });
+  if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) {
+    let sw = '—'; if (southwell.length > 20) { const n = southwell.length; let sx = 0, sy2 = 0, sxx = 0, sxy = 0; for (const [x, y] of southwell) { sx += x; sy2 += y; sxx += x * x; sxy += x * y; } const m = (n * sxy - sx * sy2) / (n * sxx - sx * sx); sw = m > 0 ? fmt(L / m) : '—'; }
+    let ins = '';
+    if (O.fy) { const lb = Math.sqrt(O.A * O.fy / Pc), Ph = .5 * (1 + .49 * (lb - .2) + lb * lb), chi = Math.min(1, 1 / (Ph + Math.sqrt(Ph * Ph - lb * lb))), Nb = chi * O.A * O.fy; ins = `\ninspector (EN 1993, curve c): λ̄ = ${lb.toFixed(3)}, χ = ${chi.toFixed(3)}, N_b,Rd = ${fmt(Nb)} (squash A·f_y = ${fmt(O.A * O.fy)})\n  load ${fmt(Pn)} → utilisation ${(Pn / Nb * 100).toFixed(0)} % · ${Pn <= Nb ? 'pass' : 'FAIL'}`; }
+    else ins = `\nutilisation σ_max/σ_f = ${((Pn / O.A + Pn * delta / (O.I / O.c)) / O.sf * 100).toFixed(0)} %${O.loc && isFinite(O.loc) ? ` · local crumple at ${fmt(O.loc * O.A)}` : ''}`;
+    W.check(`${O.name}${O.secName && O.key === 'design' ? ' · ' + O.secName : ''}: L = ${L} m, E = ${(O.E / 1e9).toFixed(1)} GPa, I = ${O.I.toExponential(3)} m⁴, A = ${O.A.toExponential(3)} m²\nends: bottom ${eb}, top ${et}${Kc ? `, K = ${Kc}` : ''}\nFE eigenvalue (24 elements): P_cr = ${sol ? fmt(sol.P) : 'mechanism (no stiffness)'}\nanalytic π²EI/(KL)² = ${Kc ? fmt(Pan) : '—'}${sol && Kc ? `  ratio ${(sol.P / Pan).toFixed(5)} ${Math.abs(sol.P / Pan - 1) < .005 ? '✓' : ''}` : ''}\nSouthwell fit (Δ/P vs Δ, P < 0.9 P_cr): P_cr ≈ ${sw}\nload now ${fmt(Pn)}, peak ${fmt(peakP)}, δ = ${(delta * 1000).toFixed(2)} mm, σ_max = ${((Pn / O.A + Pn * delta / (O.I / O.c)) / 1e6).toFixed(1)} MPa (limit ${(O.sf / 1e6).toFixed(0)} MPa)${ins}`);
+  }
+});
+</script></body></html>

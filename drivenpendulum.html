@@ -86,14 +86,22 @@ const pathW = W.trail(0xffb38f, 300);
 
 // ---------- pointer: tap pivot = kick, drag bob = set angle ----------
 let held = false, lastDragT = 0, prevTh = 0;
+function kick() { const k = (Math.random() < .5 ? -1 : 1) * rnd(1.2, 2.4); y = [y[0], y[1] + k]; twin = [twin[0], twin[1] + k]; W.toast(`kick · Δθ̇ = ${k.toFixed(2)}`); blip(220, .15, .08); settle = 0; pts.length = 0; }
 W.drag(() => [pivot, bob], {
   plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
-  start: h => { if (h.object === pivot || h.object === drv) { const k = (Math.random() < .5 ? -1 : 1) * rnd(1.2, 2.4); y = [y[0], y[1] + k]; twin = [twin[0], twin[1] + k]; W.toast(`kick · Δθ̇ = ${k.toFixed(2)}`); blip(220, .15, .08); settle = 0; pts.length = 0; } else { held = true; prevTh = y[0]; lastDragT = performance.now(); } },
+  start: h => { if (h.object === pivot || h.object === drv) kick(); else { held = true; prevTh = y[0]; lastDragT = performance.now(); } },
   move: p => { if (!held) return; const th = Math.atan2(p.x - PIV.x, -(p.y - PIV.y)), now = performance.now(); const w = wrap(th - prevTh) / Math.max(.008, (now - lastDragT) / 1000) / Math.sqrt(1); y = [th, Math.max(-6, Math.min(6, w * .6))]; prevTh = th; lastDragT = now; },
   end: () => { if (held) { held = false; twin = [y[0] + 1e-9, y[1]]; pts.length = 0; settle = 0; } },
 });
 W.addBtn('stranger', 'a second pendulum from a random start', () => { stranger = stranger ? null : [rnd(-3, 3), rnd(-2, 2)]; spts.length = 0; strBob.visible = strRod.visible = !!stranger; });
 W.addBtn('twin', 'reset the twin 1e-9 away', () => { twin = [y[0] + 1e-9, y[1]]; });
+
+// ---------- keyboard ----------
+W.key('Space', 'kick the swing', kick);
+MARKS.forEach(([a, name], i) => W.key(String(i + 1), `drive A = ${a} (${name})`, () => { Adr = a; sl.value = toV(a); pts.length = 0; settle = 0; W.toast(`A = ${a} · ${name}`); }));
+W.key('s', 'stranger: a second pendulum from a random start', () => { stranger = stranger ? null : [rnd(-3, 3), rnd(-2, 2)]; spts.length = 0; strBob.visible = strRod.visible = !!stranger; W.toast(stranger ? 'stranger on' : 'stranger off'); });
+W.key('t', 'reset the twin 1e-9 away', () => { twin = [y[0] + 1e-9, y[1]]; W.toast('twin reset'); });
+W.key('m', 'sound on / off', () => snd.click());
 
 // ---------- attractor classification ----------
 function classify(arr) {

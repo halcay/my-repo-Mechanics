@@ -1,0 +1,292 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#7fa8ff}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#7fa8ff66}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#cfdcff;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".001" value=".6"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, rnd } from './mech-core.js';
+
+const g = 9.81;
+const W = world({
+  title: 'Capillarity', line: '1–8 dip or lift a thing (or drag it into the dish) · the slider sets the bore of the free tube · l swaps water for mercury · match the yellow mark',
+  eq: '$$h=\\frac{2\\gamma\\cos\\theta}{\\rho g r}\\quad(\\text{Jurin, tube}),\\qquad h=\\frac{2\\gamma\\cos\\theta}{\\rho g\\,w}\\quad(\\text{gap }w)$$$$w=x\\alpha\\;\\Rightarrow\\;h\\,x=\\frac{2\\gamma\\cos\\theta}{\\rho g\\alpha}\\quad(\\text{hyperbola between tilted plates})$$$$\\frac{d}{dt}(\\ell\\dot h)=\\frac{2\\gamma\\cos\\theta}{\\rho r}-gh-\\frac{8\\nu\\ell\\dot h}{r^2},\\quad\\ell=h+d$$$$\\text{viscous limit: }t(h)=\\frac{8\\mu}{\\rho g r^2}\\Big[-h-(H+d)\\ln\\big(1-\\tfrac hH\\big)\\Big]\\;\\approx\\;\\frac{2\\mu h^2}{\\gamma r\\cos\\theta}\\ (\\text{Washburn, early})$$',
+  notes: '<b>in the world</b> · paper towels and sponges, candle and oil-lamp wicks, rising damp in brick walls and the damp-proof course that stops it, soil holding water above the water table, tear ducts, plants (xylem), coffee climbing a sugar cube, inkjet and fountain-pen nibs. Preset P: tree xylem. A vessel of radius 20 µm lifts water only ≈ 0.74 m by capillarity, far short of a 30 m oak; the inspector shows the fail, and then the cell-wall pores (r ≈ 5 nm) whose menisci can hold ≈ 29 MPa of tension: trees pull water up under tension (cohesion–tension), capillarity only anchors the meniscus.<br>Tubes use the rise equation with Poiseuille friction and the ℓḣ momentum term (Quéré); this is a one-dimensional model, the entrance region and meniscus shape are approximate, so the closed-form time is exact only in the viscous limit (narrow tubes). Plates use the slit law (12ν instead of 8ν, gap w = 2x·tan(α/2)) column by column, ignoring flow along the plates. Paper towel and celery are porous: an effective suction radius (paper 30 µm, celery vessels 20 µm) sets the final height and an effective flow radius (paper 5 µm) sets the speed; these are fitted, not measured. Real celery is slower (pit membranes). Tube bores are drawn thicker than they are. Mercury: γ = 0.485 N/m, θ = 140°.',
+  params: { th: { v: 0, min: 0, max: 80, step: 1, label: 'water contact θ', unit: '°' }, al: { v: 1.5, min: .3, max: 6, step: .1, label: 'plate angle α', unit: '°' }, vr: { v: 20, min: .005, max: 200, step: .005, label: 'vessel radius', unit: 'µm' }, treeH: { v: 30, min: 2, max: 115, step: 1, label: 'tree height', unit: 'm' } },
+  plots: [{ label: 'free tube: h and Jurin height (mm)', keys: ['h', 'H'] }, { label: 'plates: h·x (mm²) at 3 positions', keys: ['hx1', 'hx2', 'hx3'] }],
+  cam: [.05, 1.0, .42], target: [0, .84, 0], integrator: null,
+  onParam: (k) => { if (k === 'vr') { tree.h = 0; tree.t0 = simT; tree.done = null; } if (k === 'al') buildPlates(); },
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'capillarity', DISC = { jurin: 'half the bore, twice the height', mercury: 'mercury sinks in a glass tube', hyperbola: 'between tilted plates the edge is a hyperbola', overshoot: 'a wide tube overshoots and bobs', nofountain: 'a short tube does not overflow: no perpetual fountain', keeps: 'a lifted tube keeps its water', towel: 'paper wicks slower and slower (√t)', celery: 'the dye reaches the celery leaves', soap: 'a fleck of soap: everything sinks (rare)', tree: 'capillarity alone cannot water a tree' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- liquids ----------
+const LIQ = { water: { n: 'dyed water', gam: .072, rho: 1000, mu: 1.0e-3, col: 0x2f6fe0, met: 0 }, mercury: { n: 'mercury', gam: .485, rho: 13534, mu: 1.53e-3, th: 140, col: 0xc8ccd4, met: 1 } };
+let liq = LIQ.water, soapK = 1, soapT = 0;
+const cosT = () => Math.cos((liq.th ?? P.th) * Math.PI / 180);
+const pcap = r => 2 * liq.gam * soapK * cosT() / r;                 // capillary pressure for radius (or gap) r
+const jurin = r => pcap(r) / (liq.rho * g);
+
+// ---------- scene ----------
+const TABLE = .78, YS = .82, D = .03;          // table top, liquid surface, immersion depth
+W.floor.material.color.set(0x16151c); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const glassM = () => new THREE.MeshPhysicalMaterial({ color: 0xdfefff, transparent: true, opacity: .22, roughness: .05, metalness: 0, side: THREE.DoubleSide, depthWrite: false });
+const liqM = () => new THREE.MeshStandardMaterial({ color: liq.col, metalness: liq.met, roughness: liq.met ? .15 : .3, side: THREE.DoubleSide });
+const table = new THREE.Mesh(new THREE.BoxGeometry(.7, .03, .6), M_(0x5a3a24)); table.position.set(0, TABLE - .015, -.08); table.receiveShadow = true; W.scene.add(table);
+for (const [x, z] of [[-.32, -.35], [.32, -.35], [-.32, .19], [.32, .19]]) { const l = new THREE.Mesh(new THREE.BoxGeometry(.03, TABLE - .03, .03), M_(0x4a2e1c)); l.position.set(x, (TABLE - .03) / 2, z); W.scene.add(l); }
+const dishG = new THREE.Mesh(new THREE.CylinderGeometry(.145, .14, YS - TABLE + .012, 48, 1, true), glassM()); dishG.position.y = (YS + TABLE + .012) / 2; W.scene.add(dishG);
+const dishL = new THREE.Mesh(new THREE.CylinderGeometry(.143, .139, YS - TABLE, 48), liqM()); dishL.position.y = (YS + TABLE) / 2; W.scene.add(dishL);
+const rackB = new THREE.Mesh(new THREE.BoxGeometry(.36, .012, .05), M_(0x3a3a44)); rackB.position.set(0, TABLE + .006, -.25); W.scene.add(rackB);
+
+// ---------- things ----------
+const SL = u => 5e-6 * Math.pow(600, u);       // slider → free-tube radius (5 µm … 3 mm)
+const ITEMS = [
+  { name: 'tube Ø 0.5 mm', kind: 'tube', r: .25e-3, home: [-.10, -.035], rack: [-.15, -.25] },
+  { name: 'tube Ø 1 mm', kind: 'tube', r: .5e-3, home: [-.07, -.035], rack: [-.11, -.25] },
+  { name: 'tube Ø 2 mm', kind: 'tube', r: 1e-3, home: [-.04, -.035], rack: [-.07, -.25] },
+  { name: 'tube Ø 4 mm', kind: 'tube', r: 2e-3, home: [-.01, -.035], rack: [-.03, -.25] },
+  { name: 'free tube', kind: 'tube', free: true, r: SL(.6), home: [.035, -.035], rack: [.01, -.25] },
+  { name: 'tilted glass plates', kind: 'plates', home: [-.04, .075], rack: [.05, -.27] },
+  { name: 'paper towel', kind: 'paper', rs: 30e-6, rf: 5e-6, home: [.1, .02], rack: [.15, -.25] },
+  { name: 'celery stalk', kind: 'celery', rs: 20e-6, rf: 20e-6, home: [-.095, .05], rack: [.21, -.21] },
+];
+const NP = 24, PL = .08, PH = .07;
+const TOP = { tube: .1, plates: PH, paper: .12, celery: .15 };
+ITEMS.forEach((it, i) => { it.i = i; it.h = 0; it.v = 0; it.in = false; it.hs = new Float64Array(NP); });
+const freeT = ITEMS[4], platesI = ITEMS[5];
+const vis = r => Math.max(r * 1.4, .0011);
+function buildItem(it) {
+  if (it.g) W.scene.remove(it.g);
+  const G = new THREE.Group(); it.g = G; W.scene.add(G); const top = TOP[it.kind];
+  if (it.kind === 'tube') {
+    const ro = vis(it.r) + .0006;
+    const gl = new THREE.Mesh(new THREE.CylinderGeometry(ro, ro, top, 16, 1, true), glassM()); gl.position.y = top / 2; G.add(gl);
+    const grab = new THREE.Mesh(new THREE.CylinderGeometry(.006, .006, top, 8), new THREE.MeshBasicMaterial({ visible: false })); grab.position.y = top / 2; G.add(grab);
+    const ri = vis(it.r) * .85; it.col = new THREE.Mesh(new THREE.CylinderGeometry(ri, ri, 1, 14), liqM()); G.add(it.col);
+    it.men = new THREE.Mesh(new THREE.SphereGeometry(ri, 14, 6, 0, Math.PI * 2, 0, Math.PI / 2), liqM()); G.add(it.men);
+    if (it.free) { const ru = new THREE.Mesh(new THREE.BoxGeometry(.004, top, .001), M_(0xe8e0c8)); ru.position.set(.012, top / 2, 0); G.add(ru); it.mark = new THREE.Mesh(new THREE.BoxGeometry(.012, .0012, .002), new THREE.MeshBasicMaterial({ color: 0xffd27a })); it.mark.position.x = .012; G.add(it.mark); }
+  } else if (it.kind === 'plates') {
+    const a = P.al * Math.PI / 180;
+    for (const s of [-1, 1]) { const p = new THREE.Group(); p.rotation.y = s * a / 2; const m = new THREE.Mesh(new THREE.BoxGeometry(PL, PH, .0012), glassM()); m.position.set(PL / 2, PH / 2, s * .0006); p.add(m); G.add(p); }
+    const geo = new THREE.BufferGeometry(), pos = new Float32Array(NP * 2 * 3), idx = [];
+    for (let k = 0; k < NP - 1; k++) { const a0 = 2 * k, b0 = 2 * k + 1, a1 = 2 * k + 2, b1 = 2 * k + 3; idx.push(a0, a1, b0, b0, a1, b1); }
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setIndex(idx); it.sheet = new THREE.Mesh(geo, liqM()); it.sheet.frustumCulled = false; G.add(it.sheet);
+    const grab = new THREE.Mesh(new THREE.BoxGeometry(PL, PH, .01), new THREE.MeshBasicMaterial({ visible: false })); grab.position.set(PL / 2, PH / 2, 0); G.add(grab);
+  } else if (it.kind === 'paper') {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(.025, top, .0008), M_(0xf2f0ea, { roughness: 1 })); m.position.y = top / 2; G.add(m);
+    it.col = new THREE.Mesh(new THREE.BoxGeometry(.0252, 1, .001), new THREE.MeshStandardMaterial({ color: 0x5a8ae8, roughness: 1, transparent: true, opacity: .85 })); G.add(it.col);
+  } else {
+    const st = new THREE.Mesh(new THREE.CylinderGeometry(.008, .009, top, 14), new THREE.MeshStandardMaterial({ color: 0x9ccf6a, roughness: .7, transparent: true, opacity: .75 })); st.position.y = top / 2; G.add(st);
+    it.col = new THREE.Mesh(new THREE.CylinderGeometry(.0035, .0035, 1, 8), new THREE.MeshStandardMaterial({ color: 0x3a6ae0 })); G.add(it.col);
+    it.leaves = new THREE.Group(); for (let k = 0; k < 5; k++) { const l = new THREE.Mesh(new THREE.SphereGeometry(.014, 10, 6), new THREE.MeshStandardMaterial({ color: 0x6ab04a, roughness: .8 })); l.scale.set(1, .5, .6); l.position.set(Math.cos(k * 1.3) * .012, top + .01 + k * .004, Math.sin(k * 1.3) * .012); it.leaves.add(l); } G.add(it.leaves);
+  }
+  G.traverse(m => { m.userData.item = it.i; m.castShadow = true; });
+  place(it);
+}
+function place(it) { const [x, z] = it.in ? it.home : it.rack; it.g.position.set(x, it.in ? YS - D : TABLE + .012, z); }
+function buildPlates() { buildItem(platesI); }
+function recolor() { dishL.material.color.set(liq.col); dishL.material.metalness = liq.met; ITEMS.forEach(it => { for (const m of [it.col, it.men, it.sheet]) if (m && it.kind !== 'paper' && it.kind !== 'celery') { m.material.color.set(liq.col); m.material.metalness = liq.met; } }); }
+ITEMS.forEach(buildItem);
+
+// ---------- tree (preset) ----------
+const tree = { h: 0, v: 0, t0: 0, done: null, on: false };
+const treeG = new THREE.Group(); treeG.position.set(60, 0, 0); W.scene.add(treeG);
+let trunk, crown, treeCol, ringJ;
+function buildTree() {
+  treeG.clear(); const H = P.treeH;
+  trunk = new THREE.Mesh(new THREE.CylinderGeometry(.35, .6, H, 16), new THREE.MeshStandardMaterial({ color: 0x6a4a30, transparent: true, opacity: .45 })); trunk.position.y = H / 2; treeG.add(trunk);
+  crown = new THREE.Mesh(new THREE.SphereGeometry(H * .22, 18, 12), new THREE.MeshStandardMaterial({ color: 0x3a6a3a, transparent: true, opacity: .55 })); crown.position.y = H * .92; treeG.add(crown);
+  treeCol = new THREE.Mesh(new THREE.CylinderGeometry(.12, .12, 1, 10), new THREE.MeshStandardMaterial({ color: 0x3a7ae8, emissive: 0x1a3a90 })); treeG.add(treeCol);
+  ringJ = new THREE.Mesh(new THREE.TorusGeometry(.75, .04, 6, 30), new THREE.MeshBasicMaterial({ color: 0xffd27a })); ringJ.rotation.x = Math.PI / 2; treeG.add(ringJ);
+  const man = new THREE.Mesh(new THREE.CapsuleGeometry(.22, 1.3, 4, 8), M_(0x8a8aa8)); man.position.set(1.6, .87, 0); treeG.add(man);
+}
+buildTree();
+function togglePreset() {
+  tree.on = !tree.on;
+  if (tree.on) { buildTree(); W.setParam('vr', 20); tree.h = 0; tree.v = 0; tree.t0 = simT; tree.done = null; liq = LIQ.water; recolor(); warp = 100; W.controls.target.set(60, P.treeH * .4, 0); W.camera.position.set(60 + P.treeH * .5, P.treeH * .45, P.treeH * 1.5); W.scene.fog.far = 400; W.toast('tree xylem · vessel r 20 µm · time ×100'); }
+  else { warp = 1; W.controls.target.set(0, .84, 0); W.camera.position.set(.05, 1.0, .42); W.scene.fog.far = 90; }
+}
+
+// ---------- dynamics ----------
+let simT = 0, warp = 1, target = .03, meas = null, lastMeas = null, settleT = 0, pMark = 0;
+function stepTube(it, T) {
+  const r = it.r, nu = liq.mu / liq.rho, top = TOP.tube - D, pc = pcap(r) / liq.rho;
+  if (r < .12e-3) {      // viscous limit (stiff otherwise)
+    let left = T, n = 0;
+    while (left > 0 && n++ < 3000) { const l = it.h + D, rate = r * r * (pc - g * it.h) / (8 * nu * l); const h = Math.min(left, 2e-4 / (Math.abs(rate) + 1e-9)); it.h += rate * h; it.v = rate; left -= h; if (it.h >= top) { it.h = top; it.v = 0; break; } }
+  } else {
+    const f = (h, v) => (pc - g * h - 8 * nu * (h + D) * v / (r * r) - v * v) / (h + D);
+    const dt = Math.min(5e-4, r * r / (8 * nu) / 4); let left = T, n = 0;
+    if (Math.abs(it.v) < 1e-7 && Math.abs(pc - g * it.h) < 1e-6) return;
+    while (left > 0 && n++ < 20000) {
+      const h = Math.min(dt, left), H0 = it.h, V0 = it.v;
+      const k1v = f(H0, V0), k1h = V0, k2v = f(H0 + h / 2 * k1h, V0 + h / 2 * k1v), k2h = V0 + h / 2 * k1v, k3v = f(H0 + h / 2 * k2h, V0 + h / 2 * k2v), k3h = V0 + h / 2 * k2v, k4v = f(H0 + h * k3h, V0 + h * k3v), k4h = V0 + h * k3v;
+      it.h += h / 6 * (k1h + 2 * k2h + 2 * k3h + k4h); it.v += h / 6 * (k1v + 2 * k2v + 2 * k3v + k4v); left -= h;
+      if (it.h >= top) { it.h = top; it.v = 0; } if (it.h <= -D + .001) { it.h = -D + .001; it.v = 0; }
+    }
+  }
+  if (it.h < -D + .001) it.h = -D + .001;
+}
+function stepPorous(it, T) {       // paper, celery: no entry for a non-wetting liquid
+  const top = TOP[it.kind] - D, nu = liq.mu / liq.rho, pc = pcap(it.rs) / liq.rho; if (pc <= 0) { it.h = Math.max(0, it.h - T * .001); return; }
+  let left = T, n = 0;
+  while (left > 0 && n++ < 3000) { const rate = it.rf * it.rf * (pc - g * it.h) / (8 * nu * (it.h + D)); const h = Math.min(left, 2e-4 / (Math.abs(rate) + 1e-9)); it.h = Math.min(top, it.h + rate * h); left -= h; if (it.h >= top) break; }
+}
+function stepPlates(it, T) {
+  const a = P.al * Math.PI / 180, nu = liq.mu / liq.rho, top = PH - D;
+  for (let k = 0; k < NP; k++) {
+    const x = plX(k), w = 2 * x * Math.tan(a / 2), pc = pcap(w) / liq.rho; let left = T, n = 0, h = it.hs[k];
+    while (left > 0 && n++ < 800) { const rate = w * w * (pc - g * h) / (12 * nu * (h + D)); const dt = Math.min(left, 2e-4 / (Math.abs(rate) + 1e-9)); h += rate * dt; left -= dt; if (h >= top) { h = top; break; } if (h <= -D + .001) { h = -D + .001; break; } }
+    it.hs[k] = h;
+  }
+}
+const plX = k => .004 + k * (PL - .004) / (NP - 1);
+function stepTree(T) {
+  const r = P.vr * 1e-6, nu = 1e-6, pc = 2 * .072 / r / 1000; let left = T, n = 0;
+  while (left > 0 && n++ < 3000) { const rate = r * r * (pc - g * tree.h) / (8 * nu * (tree.h + .01)); const h = Math.min(left, Math.max(1e-6, 2e-3 / (Math.abs(rate) + 1e-9))); tree.h = Math.min(P.treeH, tree.h + rate * h); left -= h; }
+  const H = pc / g; if (!tree.done && tree.h >= .9 * Math.min(H, P.treeH) && H < P.treeH) { tree.done = simT - tree.t0; }
+}
+
+// ---------- in / out ----------
+function setIn(it, on, quiet) {
+  if (it.in === on) return; it.in = on; place(it); blip(on ? 420 : 560, .08);
+  if (!on && it.kind === 'tube' && it.h > .003 && !liq.met) { if (!quiet) W.toast('lifted out: the column stays'); found('keeps'); }
+  if (on) { if (it.kind === 'tube' && Math.abs(it.h) < .001) { it.v = 0; } if (it === freeT) startMeas(); if (!quiet) W.toast(it.name + ' in ' + liq.n); }
+  else if (it.kind !== 'tube') { it.h = 0; it.hs.fill(0); }
+  if (it === freeT && !on) meas = null;
+}
+function startMeas() { meas = Math.abs(freeT.h) < .0005 && !liq.met ? { t0: simT, r: freeT.r } : null; }
+function setBore(u, final) {
+  freeT.r = SL(u); buildItem(freeT);
+  if (final) { freeT.h = 0; freeT.v = 0; startMeas(); }
+}
+
+// ---------- slider ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+const uOf = r => Math.log(r / 5e-6) / Math.log(600);
+function setTicks() { ticksEl.innerHTML = ''; for (const it of ITEMS.slice(0, 4)) { const i = document.createElement('i'); i.style.left = uOf(it.r) * 100 + '%'; ticksEl.appendChild(i); } const i = document.createElement('i'); i.className = 'hot'; const rf = 2 * LIQ.water.gam * Math.cos(P.th * Math.PI / 180) / (1000 * g * (TOP.tube - D)); i.style.left = Math.max(0, uOf(rf)) * 100 + '%'; i.title = 'below this bore the water would pass the top'; ticksEl.appendChild(i); }
+sl.oninput = () => setBore(+sl.value, false);
+sl.onchange = () => { setBore(+sl.value, true); pMark++; };
+setTicks();
+
+// ---------- pointer ----------
+let drg = null; const hp = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(YS + .06));
+W.drag(() => ITEMS.map(it => it.g), {
+  plane: () => hp,
+  start: (h, e) => { drg = { it: ITEMS[h.object.userData.item], sx: e.clientX, sy: e.clientY, moved: 0 }; },
+  move: (p, h, e) => { if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.moved < 5) return; const it = drg.it; it.g.position.set(p.x - (it.kind === 'plates' ? PL / 2 : 0), YS + .02, p.z); },
+  end: () => {
+    const d = drg; drg = null; if (!d) return; const it = d.it;
+    if (d.moved < 5) { setIn(it, !it.in); return; }
+    const c = it.g.position, inDish = Math.hypot(c.x + (it.kind === 'plates' ? PL / 2 : 0), c.z) < .16;
+    if (it.in !== inDish) setIn(it, inDish); else place(it); blip(880, .04, .03);
+  },
+});
+
+// ---------- keyboard ----------
+ITEMS.forEach((it, i) => W.key(String(i + 1), 'dip / lift: ' + it.name, () => setIn(it, !it.in)));
+W.key('l', 'water ↔ mercury', () => { liq = liq === LIQ.water ? LIQ.mercury : LIQ.water; recolor(); ITEMS.forEach(it => { it.h = 0; it.v = 0; it.hs.fill(0); }); meas = null; W.toast(liq.n); });
+W.key('Space', 'lift the free tube', on => setIn(freeT, !on), true);
+W.key('t', 'time ×1 / ×10 / ×100', () => { warp = warp === 1 ? 10 : warp === 10 ? 100 : 1; W.toast('time ×' + warp); });
+W.key('a', 'plates: open wider', () => { W.setParam('al', Math.min(6, +(P.al + .3).toFixed(1))); buildPlates(); });
+W.key('z', 'plates: close', () => { W.setParam('al', Math.max(.3, +(P.al - .3).toFixed(1))); buildPlates(); });
+W.key('n', 'empty everything, fresh start', () => fresh());
+W.key('p', 'preset: tree xylem (again to return)', togglePreset);
+W.key('Enter', 'read the free tube against the mark', () => judge(true));
+function fresh() { ITEMS.forEach(it => { it.h = 0; it.v = 0; it.hs.fill(0); setIn(it, it.i <= 5, true); }); meas = null; simT = 0; W.clear(); }
+function judge(manual) {
+  if (!freeT.in || liq.met) { if (manual) W.toast(liq.met ? 'the mark is for water' : 'the free tube is not in the dish'); return; }
+  const err = Math.abs(freeT.h - target) / target, settled = Math.abs(freeT.v) < 2e-4;
+  if (err < .04 && settled) { win(Math.round(20 * (1 - err / .04)) + 10, `${(freeT.h * 1000).toFixed(1)} mm on a ${(target * 1000).toFixed(1)} mm mark`); target = rnd(.008, .06); settleT = 0; }
+  else if (manual) W.toast(`${(freeT.h * 1000).toFixed(1)} mm · mark ${(target * 1000).toFixed(1)} mm${settled ? '' : ' · still moving'}`);
+}
+
+// ---------- loop ----------
+fresh(); setIn(ITEMS[5], true, true);
+let rowT = 0, tick = 0;
+W.run(dt => {
+  if (W.idle && Math.random() < dt / 9) { const it = ITEMS[Math.floor(Math.random() * ITEMS.length)]; setIn(it, !it.in, true); }
+  const T = dt * warp; simT += T;
+  // rare: a fleck of soap lowers the surface tension for a while
+  if (!liq.met && soapT <= 0 && ITEMS.some(it => it.in) && Math.random() < dt / 150) { soapT = 9; W.toast('something landed in the dish'); }
+  if (soapT > 0) { soapT -= dt; soapK = 1 - .55 * Math.sin(Math.PI * Math.min(1, (9 - soapT) / 9)); if (soapT <= 0) { soapK = 1; found('soap'); } }
+  for (const it of ITEMS) { if (!it.in) continue; if (it.kind === 'tube') stepTube(it, T); else if (it.kind === 'plates') stepPlates(it, T); else stepPorous(it, T); }
+  if (tree.on) stepTree(T);
+  // visuals
+  for (const it of ITEMS) {
+    if (it.kind === 'tube' || it.kind === 'paper' || it.kind === 'celery') { const L = Math.max(1e-4, it.h + D); it.col.scale.y = L; it.col.position.y = L / 2; it.col.visible = it.h + D > .0005 && (it.in || it.h > .003); }
+    if (it.men) { it.men.position.y = it.h + D; it.men.scale.y = liq.met ? 1 : -1; it.men.visible = it.col.visible; }
+    if (it.mark) it.mark.position.y = D + target;
+    if (it.sheet) { const p = it.sheet.geometry.attributes.position.array; for (let k = 0; k < NP; k++) { const x = plX(k), hk = it.in ? it.hs[k] : 0; p.set([x, Math.max(0, D + hk), 0, x, 0, 0], k * 6); } it.sheet.geometry.attributes.position.needsUpdate = true; it.sheet.visible = it.in; }
+    if (it.leaves) it.leaves.children.forEach(l => l.material.color.setHex(it.h >= TOP.celery - D - .002 ? 0x4a7ae0 : 0x6ab04a));
+  }
+  if (tree.on) { treeCol.scale.y = Math.max(.01, tree.h); treeCol.position.y = tree.h / 2; ringJ.position.y = Math.min(P.treeH, 2 * .072 / (P.vr * 1e-6) / (1000 * g)); }
+  // discoveries
+  const Ht = r => jurin(r);
+  if (!liq.met && soapK === 1) {
+    for (const it of ITEMS) if (it.in && it.kind === 'tube' && it.h > Ht(it.r) * 1.05 && it.h < TOP.tube - D - 1e-4) found('overshoot');
+    for (const it of ITEMS) if (it.in && it.kind === 'tube' && Ht(it.r) > TOP.tube - D && it.h >= TOP.tube - D - 1e-6) found('nofountain');
+    const a = ITEMS[1], b = ITEMS[2]; if (a.in && b.in && Math.abs(a.h / Ht(a.r) - 1) < .02 && Math.abs(b.h / Ht(b.r) - 1) < .02) found('jurin');
+    const pl = platesI; if (pl.in) { const k1 = 12, k2 = 20, hx1 = pl.hs[k1] * plX(k1), hx2 = pl.hs[k2] * plX(k2); if (pl.hs[k1] < PH - D - 1e-4 && hx1 > 0 && Math.abs(hx2 / hx1 - 1) < .02 && Math.abs(hx1 / (2 * liq.gam * cosT() / (liq.rho * g * 2 * Math.tan(P.al * Math.PI / 360))) - 1) < .03) found('hyperbola'); }
+    if (ITEMS[6].in && ITEMS[6].h > .06) found('towel');
+    if (ITEMS[7].in && ITEMS[7].h >= TOP.celery - D - .002) found('celery');
+  }
+  if (liq.met && ITEMS.some(it => it.in && it.kind === 'tube' && it.h < -.002)) found('mercury');
+  if (tree.on && tree.h > .5 * Math.min(P.treeH, 2 * .072 / (P.vr * 1e-6) / (1000 * g)) && 2 * .072 / (P.vr * 1e-6) / (1000 * g) < P.treeH) found('tree');
+  // game: settle on the mark
+  if (freeT.in && !liq.met && Math.abs(freeT.v) < 2e-4 && Math.abs(freeT.h - target) / target < .04) { if ((settleT += dt) > .6) judge(false); } else settleT = 0;
+  // t90 measurement on the free tube
+  const Hf = jurin(freeT.r);
+  if (meas && !meas.t90 && freeT.in && soapK === 1 && Hf > 0 && Hf < TOP.tube - D && freeT.h >= .9 * Hf) { meas.t90 = simT - meas.t0; meas.H = Hf; lastMeas = meas; }
+  // readouts
+  tl.textContent = `free tube Ø ${(freeT.r * 2000).toPrecision(3)} mm · jurin ${(Hf * 1000).toFixed(1)} mm · now ${(freeT.h * 1000).toFixed(1)} mm${warp > 1 ? ' · ×' + warp : ''}`;
+  goal(tree.on ? `tree ${P.treeH} m · water in a ${P.vr} µm vessel: ${tree.h.toFixed(2)} m` : liq.met ? 'mercury: everything sinks · l for water' : `set the bore so the free tube settles on the mark: ${(target * 1000).toFixed(1)} mm`);
+  if ((rowT += dt) > .05) { rowT = 0; const pl = platesI; W.record({ t: +simT.toFixed(3), h: freeT.h * 1000, H: Hf * 1000, hx1: pl.hs[6] * plX(6) * 1e6, hx2: pl.hs[12] * plX(12) * 1e6, hx3: pl.hs[20] * plX(20) * 1e6 }); }
+  if ((tick += dt) > .25) {
+    tick = 0;
+    const r = freeT.r, mu = liq.mu, rho = liq.rho, tclose = (h, H, rr, dd = D) => 8 * mu / (rho * g * rr * rr) * (-h - (H + dd) * Math.log(1 - h / H));
+    const t90 = Hf > 0 ? tclose(.9 * Hf, Hf, r) : NaN, fmtT = t => !isFinite(t) ? '—' : t > 7200 ? (t / 3600).toFixed(2) + ' h' : t > 120 ? (t / 60).toFixed(1) + ' min' : t.toPrecision(3) + ' s';
+    const a = P.al * Math.PI / 180, C = 2 * liq.gam * cosT() / (rho * g * 2 * Math.tan(a / 2)), pl = platesI;
+    const pp = ITEMS[6], Hp = jurin(pp.rs), tp = Hp > 0 ? 8 * mu / (rho * g * pp.rf ** 2) * (-.06 - (Hp + D) * Math.log(1 - .06 / Hp)) : NaN;
+    const rv = P.vr * 1e-6, Hv = 2 * .072 / (1000 * g * rv), tv = 8e-3 / (1000 * g * rv * rv) * (-.9 * Math.min(Hv, P.treeH) - (Hv + .01) * Math.log(1 - .9 * Math.min(Hv, P.treeH) / Hv)), Hw = 2 * .072 / (1000 * g * 5e-9);
+    W.check(`${liq.n}: γ = ${(liq.gam * soapK).toFixed(3)} N/m, θ = ${liq.th ?? P.th}°, ρ = ${rho}, μ = ${mu} Pa·s${soapK < 1 ? '  (soap!)' : ''}
+free tube r = ${(r * 1e3).toPrecision(3)} mm: jurin 2γcosθ/ρgr = ${(Hf * 1000).toFixed(3)} mm
+  sim h = ${(freeT.h * 1000).toFixed(3)} mm${freeT.in && Hf > 0 && Hf < TOP.tube - D ? `  ratio ${(freeT.h / Hf).toFixed(4)} ${Math.abs(freeT.h / Hf - 1) < .002 ? '✓' : ''}` : Hf >= TOP.tube - D ? '  (capped at the top: ' + ((TOP.tube - D) * 1000).toFixed(0) + ' mm)' : ''}
+  t to 90 % (viscous closed form) = ${fmtT(t90)}${lastMeas ? `  · last sim ${fmtT(lastMeas.t90)} for r = ${(lastMeas.r * 1e3).toPrecision(3)} mm (ratio ${(lastMeas.t90 / tclose(.9 * lastMeas.H, lastMeas.H, lastMeas.r)).toFixed(3)}; > 1 when inertia matters)` : ''}
+fixed tubes (jurin / sim, mm): ${ITEMS.slice(0, 4).map(it => `${(jurin(it.r) * 1000).toFixed(1)}/${(it.h * 1000).toFixed(1)}`).join(' · ')}
+plates α = ${P.al}°: h·x = 2γcosθ/(ρg·2tan(α/2)) = ${(C * 1e6).toFixed(2)} mm²
+  sim h·x at x = ${[6, 12, 20].map(k => (plX(k) * 1000).toFixed(0)).join(', ')} mm: ${[6, 12, 20].map(k => (pl.hs[k] * plX(k) * 1e6).toFixed(2)).join(', ')} mm²${[6, 12, 20].some(k => pl.hs[k] >= PH - D - 1e-4) ? ' (some capped at the top)' : ''}
+paper towel: suction height ${(Hp * 100).toFixed(1)} cm, Washburn time to 6 cm ≈ ${fmtT(tp)} (fitted radii)
+inspector, tree: vessel r = ${P.vr} µm → jurin ${Hv.toFixed(Hv < 10 ? 3 : 1)} m vs tree ${P.treeH} m
+  utilisation ${(P.treeH / Hv * 100).toFixed(0)} % · capillarity alone: ${Hv >= P.treeH ? 'pass' : 'FAIL'} · rise to 90 % of reach ≈ ${fmtT(tv)}${tree.on && tree.done != null ? ` (sim ${fmtT(tree.done)})` : ''}
+  cell-wall pores r ≈ 5 nm: jurin ${(Hw / 1000).toFixed(2)} km, holds 2γ/r = ${(2 * .072 / 5e-9 / 1e6).toFixed(0)} MPa tension → pass (cohesion–tension)`);
+  }
+});
+</script></body></html>

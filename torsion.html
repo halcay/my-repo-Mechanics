@@ -1,0 +1,302 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.ticks i.yl{background:#f5e08a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1.15" step=".001" value="0"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Torsion', line: '1–4 pick a thing · drag the handle round to twist · slider or space for torque · h hollow / solid · c cuts it open · enter calls the target torque',
+  eq: '$$\\tau(r)=G\\,\\gamma=G\\,r\\,\\frac{d\\varphi}{dx},\\qquad T=\\int_A\\tau\\,r\\,dA\\;\\Rightarrow\\;\\tau_{max}=\\frac{T\\,r_o}{J},\\quad \\varphi=\\frac{TL}{GJ}$$$$J_{solid}=\\frac{\\pi d^4}{32},\\qquad J_{tube}=\\frac{\\pi\\,(D^4-d^4)}{32}$$$$\\text{plastic: } \\tau=\\min(G\\gamma,\\tau_y),\\quad T_y=\\frac{\\tau_yJ}{r_o},\\quad T_p=\\tfrac43T_y\\ (\\text{solid})$$$$\\text{rectangle } b\\ge t:\\ J=k_1bt^3,\\ k_1=\\tfrac13\\Big[1-\\tfrac{192}{\\pi^5}\\tfrac tb\\sum_{n\\,odd}\\tfrac{\\tanh(n\\pi b/2t)}{n^5}\\Big],\\ \\tau_{max}=G\\theta^{\\prime} t\\Big[1-\\tfrac8{\\pi^2}\\sum_{n\\,odd}\\tfrac1{n^2\\cosh(n\\pi b/2t)}\\Big]$$$$\\text{brittle: } \\sigma_1=\\tau\\ \\text{at } 45^\\circ\\Rightarrow\\text{helical crack}$$',
+  notes: '<b>in the world</b> · car drive shafts and half-shafts, wrenches and bolts (a bolt seized in its nut twists off), screwdriver blades, torsion-bar suspension, drill bits, the spring in a clothes peg, the twisted fracture of a skier\'s shin bone (a 45° spiral). Preset P: a rear-drive propeller shaft, steel tube Ø76.2 × 1.65 mm, 1.5 m long, G = 80 GPa, yield 350 MPa → τ_y = 350/√3 ≈ 202 MPa, allowable τ = 101 MPa (factor 2 on yield). Torque at the shaft in first gear: 300 N·m engine × 3.5 gearbox ≈ 1050 N·m. The inspector compares τ_max with the allowable, reports the twist angle and the elastic shell-buckling stress of the thin tube (Donnell, long tube).<br>Circular sections: plane sections rotate rigidly, τ grows linearly with radius; steel is elastic–perfectly plastic (integrated over the radius), unloading is elastic, so a yielded part keeps a permanent twist; it twists off at a surface shear strain of 0.25. Chalk is brittle: it breaks when the largest principal stress (equal to τ, at 45°) reaches its tensile strength, ≈ 2 MPa, along a 45° helix. The eraser block is treated as linear (G ≈ 1 MPa) with Saint-Venant\'s series for the rectangle; it tears at γ ≈ 2.5 (rubber is really nonlinear there). Drawn: cross-sections rotated rigidly (warping of the rectangle ignored), the colour on the rectangle approximate; the twist is drawn exaggerated for stiff things (X toggles ×1).',
+  params: { rate: { v: 15, min: 3, max: 60, step: 1, label: 'twist rate', unit: '% T/s' }, tall: { v: 101, min: 40, max: 202, step: 1, label: 'shaft τ allow', unit: 'MPa' } },
+  plots: [{ label: 'torque T / T_ref and surface strain γ / γ_ref', keys: ['T', 'g'] }, { label: 'torque vs twist (T / T_ref vs φ / φ_ref)', keys: ['phi', 'T'], xy: true }],
+  cam: [.18, .12, .32], target: [0, .9, 0], integrator: null,
+  reset: () => fresh(),
+});
+const { P } = W;
+W.renderer.localClippingEnabled = true;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'torsion', DISC = { helix: 'chalk breaks along a 45° helix', flat: 'a ductile bolt shears off flat', set: 'yielded: it stays twisted', hollow: 'a solid bar of the same mass is far weaker', cut: 'cut open: the centre carries almost nothing', lines45: 'shear strain of one radian: lines at 45°', pothole: 'a pothole: a sudden torque spike', shaft: 'a drive shaft, checked and passed' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- things ----------
+const OBJ = [
+  { key: 'bolt', name: 'bolt M10 8.8, seized in its nut', sec: 'circ', ro: .005, ri: 0, L: .06, G: 80e9, ty: 371e6, gu: .25, col: 0x9aa0a8, handle: 'wrench', Hc: .9, spec: 49 },
+  { key: 'eraser', name: 'rubber eraser', sec: 'rect', b: .022, t: .012, L: .05, G: 1e6, gt: 2.5, col: 0xe8a0a8, handle: 'knob', Hc: .9 },
+  { key: 'chalk', name: 'stick of chalk', sec: 'circ', ro: .005, ri: 0, L: .08, G: 4e9, tf: 2e6, col: 0xf2f0e8, handle: 'knob', Hc: .9 },
+  { key: 'shaft', name: 'car drive shaft', sec: 'circ', ro: .0381, ri: .0381 - .00165, L: 1.5, G: 80e9, ty: 202e6, gu: .25, col: 0x6a7480, handle: 'wheel', Hc: .55 },
+];
+let oi = 0, O = OBJ[0], solid = false;
+function sect() {
+  const o = { ...O };
+  if (o.key === 'shaft' && solid) { o.ro = Math.sqrt(O.ro ** 2 - O.ri ** 2); o.ri = 0; o.name = 'solid bar, same mass as the shaft'; }
+  if (o.sec === 'circ') { o.J = Math.PI / 2 * (o.ro ** 4 - o.ri ** 4); o.rmax = o.ro; }
+  else { const b = Math.max(o.b, o.t), t = Math.min(o.b, o.t), q = b / t; let s1 = 0, s2 = 0; for (let n = 1; n < 40; n += 2) { s1 += Math.tanh(n * Math.PI * q / 2) / n ** 5; s2 += 1 / (n * n * Math.cosh(n * Math.PI * q / 2)); }
+    o.k1 = (1 - 192 / Math.PI ** 5 / q * s1) / 3; o.J = o.k1 * b * t ** 3; o.fac = 1 - 8 / Math.PI ** 2 * s2; o.rmax = Math.hypot(b, t) / 2; }
+  o.k = o.G * o.J / o.L;
+  // shear strain at the surface per unit twist angle
+  o.gPerPhi = o.sec === 'circ' ? o.ro / o.L : Math.min(o.b, o.t) * o.fac / o.L;
+  return o;
+}
+let S = sect();
+
+// ---------- constitutive law T(φ) ----------
+function Tepp(phi) {
+  if (S.sec !== 'circ' || !S.ty) return S.k * phi;
+  const th = phi / S.L, n = 160, h = (S.ro - S.ri) / n; let T = 0;
+  for (let i = 0; i < n; i++) { const r = S.ri + (i + .5) * h, t = S.G * th * r; T += Math.sign(t) * Math.min(Math.abs(t), S.ty) * 2 * Math.PI * r * r * h; }
+  return T;
+}
+let phi = 0, phiMax = 0, yielded = false;
+const Ty = () => S.ty ? S.ty * S.J / S.ro : Infinity;
+function Tof(p) { if (!S.ty || p >= phiMax) return Tepp(p); return Math.max(-Ty(), Tepp(phiMax) - S.k * (phiMax - p)); }
+const phiBreak = () => S.gu ? S.gu / S.gPerPhi : S.tf ? S.tf / S.G / S.gPerPhi : S.gt / S.gPerPhi;
+const Tref = () => Tepp(phiBreak());
+function Tinv(T) {   // twist for a torque on the current branch; null = no equilibrium (runs away)
+  const Tm = Tepp(phiMax);
+  if (S.ty && T < Tm && phiMax > 0) return phiMax - (Tm - T) / S.k;
+  if (!S.ty) return T / S.k;
+  if (T >= Tepp(phiBreak()) * .9995) return null;
+  let a = phiMax, b = phiBreak(); for (let i = 0; i < 50; i++) { const m = (a + b) / 2; if (Tepp(m) < T) a = m; else b = m; } return (a + b) / 2;
+}
+// drawn rotation: exaggerated ×X up to 1.5 φ_y, then true increments (so a twisting-off bolt does not spin dozens of turns)
+const ph1 = () => S.ty ? 1.5 * Ty() / S.k : Infinity;
+const vis = p => { if (X === 1) return p; const a = Math.abs(p), h = ph1(); return Math.sign(p) * (a <= h ? X * a : X * h + a - h); };
+const unvis = v => { if (X === 1) return v; const a = Math.abs(v), h = ph1(); return Math.sign(v) * (a <= X * h ? a / X : h + a - X * h); };
+const tauMax = p => { const g = Math.abs(p) * S.gPerPhi, t = S.G * g; return S.ty ? Math.min(t, S.ty) : t; };   // at the surface (loading branch)
+function tauElastic(T) { return S.sec === 'circ' ? T * S.ro / S.J : T / S.J * Math.min(S.b, S.t) * S.fac; }
+
+// ---------- scene ----------
+W.floor.material.color.set(0x1a1a1e); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const cutPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
+let G = null, mesh = null, base = null, handle = null, grip = null, lines = [], rings = [], piece = null, cutFace = null, ghost = null, X = 1, autoX = true, cut = false, state = 'ok';
+function shapeOf(o) {
+  const sh = new THREE.Shape();
+  if (o.sec === 'rect') { sh.moveTo(-o.b / 2, -o.t / 2); sh.lineTo(o.b / 2, -o.t / 2); sh.lineTo(o.b / 2, o.t / 2); sh.lineTo(-o.b / 2, o.t / 2); sh.closePath(); }
+  else { sh.absarc(0, 0, o.ro, 0, Math.PI * 2, false); if (o.ri > 0) { const h = new THREE.Path(); h.absarc(0, 0, o.ri, 0, Math.PI * 2, true); sh.holes.push(h); } }
+  return sh;
+}
+function bar(o, L) { const geo = new THREE.ExtrudeGeometry(shapeOf(o), { depth: L, steps: 70, bevelEnabled: false, curveSegments: 40 }); geo.rotateY(Math.PI / 2); return geo; }
+function build() {
+  if (G) W.scene.remove(G); G = new THREE.Group(); W.scene.add(G); S = sect();
+  const L = S.L, big = S.key === 'shaft', s = big ? 1 : S.L / .06;
+  G.position.set(-L / 2, S.Hc, 0);
+  // bench / clamp
+  const benchM = M_(0x4a3a2a);
+  if (!big) { const bench = new THREE.Mesh(new THREE.BoxGeometry(.6, .04, .3), benchM); bench.position.set(L / 2, -.1, 0); bench.receiveShadow = true; G.add(bench); const leg = new THREE.Mesh(new THREE.BoxGeometry(.04, S.Hc - .12, .04), benchM); leg.position.set(-.2, -.12 - (S.Hc - .12) / 2, 0); G.add(leg); const leg2 = leg.clone(); leg2.position.x = .35; G.add(leg2); }
+  const vm = M_(big ? 0x3a3e46 : 0x2a4a7a, { metalness: .5, roughness: .4 }), vs = big ? .32 : .05 * Math.max(1, s * .6);
+  const vice = new THREE.Mesh(new THREE.BoxGeometry(vs * .8, vs * (big ? 1.2 : 2), vs * (big ? 1 : 1.2)), vm); vice.position.set(-vs * .4, big ? 0 : -.08 + vs, 0); vice.castShadow = true; G.add(vice);
+  if (big) { for (const x of [.5, 1.0]) { const st = new THREE.Mesh(new THREE.BoxGeometry(.06, S.Hc - .05, .12), M_(0x55524c)); st.position.set(x, -(S.Hc) / 2 - .04, 0); G.add(st); const br = new THREE.Mesh(new THREE.TorusGeometry(S.ro * 1.25, .008, 8, 24), M_(0x222)); br.rotation.y = Math.PI / 2; br.position.x = x; G.add(br); } }
+  // the bar
+  const geo = bar(S, L); base = geo.attributes.position.array.slice(); geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(base.length), 3));
+  mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: S.key === 'chalk' ? .95 : S.key === 'eraser' ? .8 : .35, metalness: S.ty ? .5 : 0, clippingPlanes: [], side: THREE.DoubleSide }));
+  mesh.castShadow = true; G.add(mesh);
+  // strain lines and rings
+  const lm = new THREE.LineBasicMaterial({ color: 0x14141c, clippingPlanes: [] }); lines = []; rings = [];
+  const surf = S.sec === 'circ' ? Array.from({ length: 12 }, (_, k) => { const a = k / 12 * Math.PI * 2; return [S.ro * 1.004 * Math.cos(a), S.ro * 1.004 * Math.sin(a)]; })
+    : [[0, S.t / 2], [0, -S.t / 2], [S.b / 2, 0], [-S.b / 2, 0], [S.b / 4, S.t / 2], [-S.b / 4, S.t / 2], [S.b / 4, -S.t / 2], [-S.b / 4, -S.t / 2]].map(([u, v]) => [u * 1.01, v * 1.01]);
+  for (const [u, v] of surf) { const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(41 * 3), 3)); const l = new THREE.Line(gg, lm); l.userData.uv = [u, v]; l.frustumCulled = false; G.add(l); lines.push(l); }
+  for (const f of [.2, .4, .6, .8]) { const gg = new THREE.BufferGeometry(); const pts = S.sec === 'circ' ? Array.from({ length: 41 }, (_, k) => { const a = k / 40 * Math.PI * 2; return [S.ro * 1.004 * Math.cos(a), S.ro * 1.004 * Math.sin(a)]; }) : [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].map(([a, c]) => [a * S.b / 2 * 1.01, c * S.t / 2 * 1.01]); gg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pts.length * 3), 3)); const r = new THREE.Line(gg, lm); r.userData = { f, pts }; r.frustumCulled = false; G.add(r); rings.push(r); }
+  // handle (rotates with the free end)
+  handle = new THREE.Group(); handle.position.x = L; G.add(handle);
+  const hm = M_(0x8a8e96, { metalness: .7, roughness: .3 });
+  if (S.handle === 'wrench') {
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(.0085, .0085, .0065, 6), hm); head.rotation.z = Math.PI / 2; head.position.x = .003; handle.add(head);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(.012, .004, 8, 18), hm); ring.rotation.y = Math.PI / 2; ring.position.x = .003; handle.add(ring);
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(.006, .2, .016), hm); arm.position.set(.003, .1, 0); handle.add(arm);
+    grip = new THREE.Mesh(new THREE.CylinderGeometry(.011, .011, .07, 14), M_(0xc83a2a)); grip.position.set(.003, .18, 0); handle.add(grip); handle.userData.R = .18;
+  } else if (S.handle === 'knob') {
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .008, 32), M_(0x2a2a32, { roughness: .5 })); disc.rotation.z = Math.PI / 2; disc.position.x = .004; handle.add(disc);
+    const clip = new THREE.Mesh(new THREE.BoxGeometry(.012, (S.t || 2 * S.ro) + .006, (S.b || 2 * S.ro) + .006), M_(0x2a2a32)); clip.position.x = -.004; handle.add(clip);
+    grip = new THREE.Mesh(new THREE.CylinderGeometry(.006, .006, .03, 12), M_(0xf5e6c0)); grip.rotation.z = Math.PI / 2; grip.position.set(.022, .024, 0); handle.add(grip); handle.userData.R = .024;
+  } else {
+    const fl = new THREE.Mesh(new THREE.CylinderGeometry(.07, .07, .02, 24), hm); fl.rotation.z = Math.PI / 2; fl.position.x = .01; handle.add(fl);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(.3, .014, 10, 48), M_(0x2a2a30)); rim.rotation.y = Math.PI / 2; rim.position.x = .03; handle.add(rim);
+    for (let k = 0; k < 3; k++) { const sp = new THREE.Mesh(new THREE.BoxGeometry(.012, .3, .02), hm); const a = k * 2.094; sp.position.set(.03, Math.cos(a) * .15, Math.sin(a) * .15); sp.rotation.x = -a; handle.add(sp); }
+    grip = new THREE.Mesh(new THREE.CylinderGeometry(.02, .02, .1, 12), M_(0xc83a2a)); grip.rotation.z = Math.PI / 2; grip.position.set(.07, .3, 0); handle.add(grip); handle.userData.R = .3;
+  }
+  handle.traverse(q => { q.castShadow = true; q.userData.handle = true; });
+  ghost = new THREE.Mesh(new THREE.BoxGeometry(.002, handle.userData.R * 1.1, .002 * (big ? 6 : 1)), new THREE.MeshBasicMaterial({ color: 0xff6a4a, transparent: true, opacity: .7 })); ghost.geometry.translate(0, handle.userData.R * .55, 0); ghost.position.x = L + (big ? .04 : .009); G.add(ghost);
+  // cut face
+  const fg = S.sec === 'circ' ? (S.ri > 0 ? new THREE.RingGeometry(S.ri, S.ro, 48, 1) : new THREE.CircleGeometry(S.ro, 48)) : new THREE.PlaneGeometry(S.b, S.t, 24, 12);
+  fg.rotateY(Math.PI / 2); const cc = new Float32Array(fg.attributes.position.count * 3); fg.setAttribute('color', new THREE.BufferAttribute(cc, 3));
+  cutFace = new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })); cutFace.position.x = L / 2 - 1e-5; cutFace.visible = false; G.add(cutFace);
+  const fb = fg.attributes.position.array; cutFace.userData.base = fb.slice();
+  applyCut();
+  // camera
+  const d = big ? [1.2, .9, 2.6] : [.3 * Math.max(1, s * .9), .16, .5 * Math.max(1, s * .9)];
+  W.controls.target.set(0, S.Hc + (big ? 0 : .04), 0); W.camera.position.set(d[0], S.Hc + d[1], d[2]);
+  // exaggeration
+  const phiRef = (S.tf ? Tref() : S.ty ? Ty() : Tref()) / S.k; X = autoX ? Math.max(1, Math.round(1.1 / phiRef)) : 1;
+}
+function applyCut() { cutPlane.constant = G ? G.position.x + S.L / 2 : 0; const cp = cut ? [cutPlane] : []; if (mesh) mesh.material.clippingPlanes = cp; lines.forEach(l => l.material.clippingPlanes = cp); if (cutFace) cutFace.visible = cut && state === 'ok'; }
+const colOf = (f, out, i, base, yl) => { const a = Math.min(1, Math.abs(f)), c = yl ? [1, .62, .15] : [.95, .3, .25]; out[i] = base[0] * (1 - a) + c[0] * a; out[i + 1] = base[1] * (1 - a) + c[1] * a; out[i + 2] = base[2] * (1 - a) + c[2] * a; };
+const hexRGB = h => [(h >> 16 & 255) / 255, (h >> 8 & 255) / 255, (h & 255) / 255];
+function tauRel(y, z, p) {   // local shear stress / failure stress at (y, z) of a section, loading branch
+  const th = p / S.L;
+  if (S.sec === 'circ') { const r = Math.hypot(y, z), t = S.G * th * r; return { f: (S.ty ? Math.min(t, S.ty) : t) / (S.ty || S.tf || S.G), yl: S.ty && t >= S.ty }; }
+  const tm = S.G * th * Math.min(S.b, S.t) * S.fac, a = Math.abs(y) / (S.t / 2), c = Math.abs(z) / (S.b / 2), k2 = S.t / S.b * 1.35;   // approximate pattern
+  return { f: tm * Math.max(a * (1 - c ** 6), Math.min(1, k2) * c * (1 - a ** 6)) / (S.G * S.gt), yl: false };
+}
+
+// ---------- break ----------
+function breakAt(kind) {
+  state = 'broken'; const L = S.L, r = S.rmax, xb = kind === 'flat' ? L * .15 : L * .5;
+  const bnd = (y, z) => { const th = Math.atan2(z, y); return kind === 'helix' ? xb + r * th : kind === 'tear' ? xb + .004 * Math.sin(th * 3) + .002 * Math.sin(y * 900) : xb; };
+  const geo = mesh.geometry, pos = geo.attributes.position.array, g2 = geo.clone(), p2 = g2.attributes.position.array, alpha = vis(phi);
+  for (let i = 0; i < base.length; i += 3) {
+    const x = base[i], y = base[i + 1], z = base[i + 2], b = bnd(y, z), x1 = Math.min(x, b), x2 = Math.max(x, b);
+    const set = (arr, xx) => { const a = alpha * xx / L, c = Math.cos(a), s = Math.sin(a); arr[i] = xx; arr[i + 1] = y * c - z * s; arr[i + 2] = y * s + z * c; };
+    set(pos, x1); set(p2, x2);
+  }
+  geo.attributes.position.needsUpdate = true; geo.computeVertexNormals(); g2.computeVertexNormals();
+  piece = new THREE.Group(); G.add(piece); const m2 = new THREE.Mesh(g2, mesh.material); m2.castShadow = true; piece.add(m2); piece.attach(handle); lines.forEach(l => l.visible = false); rings.forEach(l => l.visible = false); ghost.visible = false; cutFace.visible = false;
+  piece.userData = { v: new THREE.Vector3(rnd(.1, .3), rnd(.1, .4), rnd(-.2, .2)).multiplyScalar(S.key === 'shaft' ? 1 : .3), w: rnd(-3, 3) };
+  blip(kind === 'helix' ? 2400 : kind === 'flat' ? 900 : 300, .1, .09, 'square'); setTimeout(() => blip(kind === 'flat' ? 400 : 1600, .08, .06, 'square'), 50);
+  W.toast(kind === 'helix' ? 'cracked along a 45° helix · n for a fresh one' : kind === 'flat' ? 'twisted off: a flat, smeared break · n for a fresh one' : 'torn · n for a fresh one');
+  if (kind === 'helix') found('helix'); if (kind === 'flat' && S.key === 'bolt') found('flat');
+  Tcmd = 0; sl.value = 0;
+}
+
+// ---------- controls ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+let Tcmd = 0, drive = 'T', spike = 0, target = 0, holdTw = false, lastTick = 0;
+function setTicks() {
+  ticksEl.innerHTML = ''; const add = (v, c) => { const i = document.createElement('i'); if (c) i.className = c; i.style.left = Math.min(1, v / 1.15) * 100 + '%'; ticksEl.appendChild(i); };
+  for (let v = .1; v < 1.15; v += .1) add(v); if (S.ty) add(Ty() / Tref(), 'yl'); add(target / Tref(), 'hot');
+}
+function newTarget() { const r = Tref(); target = S.key === 'bolt' && !newTarget.spec ? (newTarget.spec = 1, S.spec) : +(rnd(.25, S.ty ? Math.min(.95, Ty() / r * 1.1) : .85) * r).toPrecision(3); setTicks(); }
+function fresh() { state = 'ok'; phi = phiMax = 0; yielded = false; Tcmd = 0; drive = 'T'; spike = 0; piece = null; sl.value = 0; build(); newTarget(); W.clear(); }
+function setObj(i) { oi = i; O = OBJ[i]; if (O.key !== 'shaft') solid = false; fresh(); W.toast(S.name); }
+sl.oninput = () => { if (state !== 'ok') return; drive = 'T'; Tcmd = +sl.value * Tref(); };
+sl.onchange = () => { const v = +sl.value, r = Math.round(v * 20) / 20; if (Math.abs(r - v) < .008) { sl.value = r; sl.oninput(); } };
+
+let drg = null;
+W.drag(() => state === 'ok' && handle ? [handle] : [], {
+  plane: () => new THREE.Plane(new THREE.Vector3(1, 0, 0), -(G.position.x + S.L)),
+  start: (h) => { const p = h.point; drg = { a: Math.atan2(p.z, p.y - S.Hc), v0: vis(phi), acc: 0 }; drive = 'phi'; },
+  move: p => { if (!drg || state !== 'ok') return; const a = Math.atan2(p.z, p.y - S.Hc); let d = a - drg.a; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; drg.acc += d; drg.a = a; phi = Math.max(-phiBreak() * .5, unvis(drg.v0 + drg.acc)); },
+  end: () => {
+    if (!drg) return; drg = null; if (state !== 'ok') return;
+    // snap the torque to a 5 % mark when close
+    const tr = Tof(phi) / Tref(), r = Math.round(tr * 20) / 20; if (Math.abs(r - tr) < .012 && r > 0) { const p = Tinv(r * Tref()); if (p !== null) { phi = p; blip(880, .04); } }
+    Tcmd = Tof(phi); drive = 'T';
+  },
+});
+OBJ.forEach((o, i) => W.key(String(i + 1), o.name, () => setObj(i)));
+W.key('Space', 'twist steadily', on => { holdTw = on; if (on && state !== 'ok') fresh(); }, true);
+W.key('ArrowUp', 'more torque (1 %)', () => { if (state !== 'ok') return; drive = 'T'; Tcmd = Math.min(1.15 * Tref(), Tcmd + .01 * Tref()); });
+W.key('ArrowDown', 'less torque', () => { if (state !== 'ok') return; drive = 'T'; Tcmd = Math.max(0, Tcmd - .01 * Tref()); });
+W.key('h', 'shaft: hollow / solid of the same mass', () => { if (O.key !== 'shaft') { W.toast('the drive shaft only (4)'); return; } const keepT = Tcmd; solid = !solid; fresh(); Tcmd = Math.min(keepT, 1.15 * Tref()); W.toast(solid ? `solid Ø${(S.ro * 2000).toFixed(1)} mm, same steel per metre` : 'hollow Ø76.2 × 1.65 mm'); if (solid && keepT >= 500) found('hollow'); });
+W.key('c', 'cut it open', () => { cut = !cut; applyCut(); if (cut && state === 'ok' && Math.abs(Tof(phi)) > .3 * Tref()) found('cut'); });
+W.key('x', 'twist drawn true size / exaggerated', () => { autoX = !autoX; const keep = phi; build(); phi = keep; W.toast(X === 1 ? 'twist drawn true size' : `twist drawn ×${X}`); });
+W.key('Enter', 'call the target torque', callIt);
+W.key('n', 'a fresh one', () => fresh());
+W.key('p', 'preset: drive shaft, 1050 N·m', () => { solid = false; setObj(3); Tcmd = 1050; W.toast('300 N·m engine × 3.5 first gear = 1050 N·m'); });
+function callIt() {
+  if (state !== 'ok') return; const T = Tof(phi), err = Math.abs(T - target) / target;
+  if (err < .03) { win(Math.round(10 + 30 * (1 - err / .03)), `${fT(T)} · target ${fT(target)}`); newTarget(); } else W.toast(`${fT(T)} · target ${fT(target)}`);
+}
+const fT = v => { const r = Tref(); return r < 1 ? (v * 1e3).toFixed(2) + ' mN·m' : r < 200 ? v.toFixed(1) + ' N·m' : v.toFixed(0) + ' N·m'; };
+
+// ---------- loop ----------
+const idleT = new Drift(0, .8, 4, 10); let T_ = 0, potNext = rnd(30, 80), idleNext = 0;
+setObj(0);
+const tmpBase = [0, 0, 0];
+W.run(dt => {
+  T_ += dt; W.t += dt;
+  if (W.idle) { idleT.update(dt); if (T_ > idleNext) { idleNext = T_ + rnd(12, 25); if (state !== 'ok' || Math.random() < .35) setObj(Math.floor(Math.random() * 4)); } if (state === 'ok') { drive = 'T'; Tcmd = idleT.v * Math.min(Tref(), S.ty ? Ty() * .95 : Tref() * .9); } }
+  if (state === 'ok') {
+    if (holdTw) { drive = 'T'; Tcmd = Math.min(1.15 * Tref(), Tcmd + P.rate / 100 * Tref() * dt); }
+    // the rare pothole
+    if (S.key === 'shaft' && Tcmd > .2 * Tref() && T_ > potNext) { potNext = T_ + rnd(40, 120); spike = .35; blip(80, .3, .12, 'sawtooth'); W.toast('pothole · torque spike'); found('pothole'); }
+    spike = Math.max(0, spike - dt);
+    if (drive === 'T') {
+      const Tt = Tcmd * (spike > 0 ? 1.8 : 1), p = Tinv(Tt);
+      if (p === null) phi += phiBreak() / 1.2 * dt;   // past the plastic torque: it keeps turning
+      else phi += (p - phi) * Math.min(1, dt * 12);
+    }
+    if (phi > phiMax) phiMax = phi;
+    const T = Tof(phi), te = tauElastic(T);
+    if (S.ty && tauMax(phiMax) >= S.ty * .999 && !yielded) { yielded = true; blip(120, .3, .06, 'sawtooth'); W.toast('yielding at the surface'); }
+    if (S.ty && phi >= phiBreak()) breakAt('flat');
+    else if (S.tf && Math.abs(te) >= S.tf) breakAt('helix');
+    else if (S.gt && Math.abs(phi) * S.gPerPhi >= S.gt) breakAt('tear');
+    if (S.key === 'eraser' && phi * S.gPerPhi >= 1) found('lines45');
+    if (yielded && Math.abs(T) < .02 * Tref() && phiMax - Tepp(phiMax) / S.k > .05 * Ty() / S.k && drive === 'T') found('set');
+    if (drive === 'phi') { Tcmd = Math.max(0, T); }
+    sl.value = Math.max(0, T / Tref());
+    // tick sound every 10° of drawn rotation
+    const vv = vis(phi); if (Math.abs(vv - lastTick) > .1745) { lastTick = vv; blip(S.handle === 'wrench' ? 2200 : 500, .02, .03, 'square'); }
+  }
+  // deform
+  if (state === 'ok' && mesh) {
+    const L = S.L, al = vis(phi), pos = mesh.geometry.attributes.position.array, col = mesh.geometry.attributes.color.array, bc = hexRGB(S.col);
+    for (let i = 0; i < base.length; i += 3) {
+      const x = base[i], y = base[i + 1], z = base[i + 2], a = al * x / L, c = Math.cos(a), s = Math.sin(a);
+      pos[i + 1] = y * c - z * s; pos[i + 2] = y * s + z * c;
+      const t = tauRel(y, z, phi); colOf(Math.sqrt(Math.max(0, t.f)), col, i, bc, t.yl);
+    }
+    mesh.geometry.attributes.position.needsUpdate = true; mesh.geometry.attributes.color.needsUpdate = true; mesh.geometry.computeVertexNormals();
+    for (const l of lines) { const [u, v] = l.userData.uv, a = l.geometry.attributes.position.array; for (let k = 0; k <= 40; k++) { const x = k / 40 * L, an = al * x / L, y = v, z = -u; a[k * 3] = x; a[k * 3 + 1] = y * Math.cos(an) - z * Math.sin(an); a[k * 3 + 2] = y * Math.sin(an) + z * Math.cos(an); } l.geometry.attributes.position.needsUpdate = true; }
+    for (const r of rings) { const a = r.geometry.attributes.position.array, an = al * r.userData.f; r.userData.pts.forEach(([u, v], k) => { const y = v, z = -u; a[k * 3] = r.userData.f * L; a[k * 3 + 1] = y * Math.cos(an) - z * Math.sin(an); a[k * 3 + 2] = y * Math.sin(an) + z * Math.cos(an); }); r.geometry.attributes.position.needsUpdate = true; }
+    handle.rotation.x = al;
+    const pt = Tinv(target); ghost.visible = pt !== null; if (pt !== null) ghost.rotation.x = vis(pt);
+    if (cutFace.visible) { const fb = cutFace.userData.base, ca = cutFace.geometry.attributes.color.array, an = al / 2, fp = cutFace.geometry.attributes.position.array; for (let i = 0; i < fb.length; i += 3) { const y = fb[i + 1], z = fb[i + 2], t = tauRel(y, z, phi); colOf(Math.sqrt(Math.max(0, t.f)) * 1.0, ca, i, [.12, .12, .16], t.yl); fp[i + 1] = y * Math.cos(an) - z * Math.sin(an); fp[i + 2] = y * Math.sin(an) + z * Math.cos(an); } cutFace.geometry.attributes.color.needsUpdate = true; cutFace.geometry.attributes.position.needsUpdate = true; }
+  } else if (piece) {
+    const u = piece.userData; u.v.y -= 9.81 * dt; piece.position.addScaledVector(u.v, dt); piece.rotation.z += u.w * dt;
+    const floorY = -S.Hc + .01; if (piece.position.y < floorY) { piece.position.y = floorY; u.v.multiplyScalar(.3); u.v.y = Math.abs(u.v.y) * .2; u.w *= .5; }
+  }
+  // readouts
+  const T = state === 'ok' ? Tof(phi) : 0, tm = state === 'ok' ? Math.min(Math.abs(tauElastic(T)), S.ty || Infinity) : 0, deg = phi * 180 / Math.PI;
+  const lim = S.ty || S.tf || S.G * S.gt;
+  goal(state === 'ok' ? `${S.name} · twist to ${fT(target)} (±3 %) and press enter${S.key === 'bolt' && target === S.spec ? ' · M10 8.8 tightening spec' : ''}` : `${S.name} · broken · n or space for a fresh one`);
+  tl.textContent = `T ${fT(T)} · φ ${Math.abs(deg) < 10 ? deg.toFixed(3) : deg.toFixed(1)}° · γ ${(phi * S.gPerPhi).toFixed(4)} · τ_max ${(tm / 1e6).toFixed(S.G < 1e8 ? 3 : 1)} MPa${X > 1 ? ` · drawn ×${X}` : ''}${yielded ? ' · yielded' : ''}`;
+  W.record({ t: W.t, T: T / Tref(), g: phi * S.gPerPhi / (lim / S.G), phi: phi / phiBreak() });
+  if (Math.floor(T_ * 4) !== Math.floor((T_ - dt) * 4)) {
+    const n = 4000; let Jn = 0;
+    if (S.sec === 'circ') { const h = (S.ro - S.ri) / n; for (let i = 0; i < n; i++) { const r = S.ri + (i + .5) * h; Jn += 2 * Math.PI * r ** 3 * h; } }
+    const Jc = S.sec === 'circ' ? Math.PI / 32 * ((2 * S.ro) ** 4 - (2 * S.ri) ** 4) : 0;
+    let txt = `${S.name}: L = ${S.L} m, G = ${(S.G / 1e9).toPrecision(3)} GPa, ${S.sec === 'circ' ? (S.ri ? `D = ${(S.ro * 2000).toFixed(1)} mm, d = ${(S.ri * 2000).toFixed(2)} mm` : `d = ${(S.ro * 2000).toFixed(2)} mm`) : `b × t = ${S.b * 1000} × ${S.t * 1000} mm`}\n`;
+    if (S.sec === 'circ') txt += `J closed form π(D⁴−d⁴)/32 = ${Jc.toExponential(5)} m⁴\nJ numeric ∫2πr³dr (${n} rings) = ${Jn.toExponential(5)} m⁴  ratio ${(Jn / Jc).toFixed(6)} ${Math.abs(Jn / Jc - 1) < 1e-5 ? '✓' : ''}\n`;
+    else { const b = S.b, t = S.t, Jr = b * t ** 3 * (1 / 3 - .21 * t / b * (1 - t ** 4 / (12 * b ** 4))); txt += `J series (Saint-Venant, k₁ = ${S.k1.toFixed(5)}) = ${S.J.toExponential(5)} m⁴\nJ Roark approximation = ${Jr.toExponential(5)} m⁴  ratio ${(S.J / Jr).toFixed(4)} ${Math.abs(S.J / Jr - 1) < .01 ? '✓' : ''}\nτ_max factor 1 − 8/π² Σ… = ${S.fac.toFixed(5)}\n`; }
+    txt += `now: T = ${fT(T)}, φ = ${deg.toFixed(4)}°\n  closed form TL/GJ = ${(T * S.L / (S.G * S.J) * 180 / Math.PI).toFixed(4)}°${yielded ? ' (elastic only; it has yielded)' : ''}\n  τ_max = ${S.sec === 'circ' ? 'T r_o/J' : 'T t·fac/J'} = ${(tauElastic(T) / 1e6).toFixed(4)} MPa${yielded ? ` (capped at τ_y ${(S.ty / 1e6).toFixed(0)} MPa)` : ''}`;
+    if (S.ty) txt += `\nT_y = τ_y J/r_o = ${fT(Ty())}, fully plastic T_p = ${fT(Tref())}${S.ri === 0 ? ` (4/3 T_y = ${fT(Ty() * 4 / 3)})` : ''}`;
+    if (S.tf) txt += `\nbreaks at τ = σ_t = ${(S.tf / 1e6).toFixed(1)} MPa → T_f = ${fT(Tref())}`;
+    if (S.key === 'shaft') {
+      const ta = P.tall * 1e6, u = Math.abs(tauElastic(T)) / ta, rr = (S.ro + S.ri) / 2, tw = S.ro - S.ri, tcr = S.ri ? .272 * 200e9 * (tw / rr) ** 1.5 / (1 - .09) ** .75 : Infinity;
+      txt += `\n\ninspector (${solid ? 'solid bar' : 'hollow tube'}): τ_max ${(Math.abs(tauElastic(T)) / 1e6).toFixed(1)} MPa vs allowable ${P.tall} MPa → ${(u * 100).toFixed(0)} % · ${u <= 1 ? 'pass' : 'FAIL'}\n  twist over ${S.L} m: ${(T * S.L / (S.G * S.J) * 180 / Math.PI).toFixed(2)}°${isFinite(tcr) ? `\n  shell buckling τ_cr ≈ 0.272 E (t/r)^1.5/(1−ν²)^0.75 = ${(tcr / 1e6).toFixed(0)} MPa (above τ_y: no wrinkling)` : ''}\n  mass ${(7850 * Math.PI * (S.ro ** 2 - S.ri ** 2)).toFixed(2)} kg/m`;
+      if (!solid && u <= 1 && T >= 1000) found('shaft');
+    } else txt += `\n\nutilisation ${(Math.abs(state === 'ok' ? (S.gt ? phi * S.gPerPhi / S.gt : tauElastic(T) / lim) : 0) * 100).toFixed(0)} % of ${S.ty ? 'yield' : S.tf ? 'tensile strength' : 'tear strain'}`;
+    W.check(txt);
+  }
+});
+</script></body></html>

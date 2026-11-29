@@ -1,0 +1,327 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".001" value=".5"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, RHO = 1.2;
+const W = world({
+  title: 'Magnus Effect', line: '1 tube off a ramp · 2 cup glider · 3 rotor ship · 4 wind tunnel · drag the tube up the ramp, pull the cups back, swing the wind vane, drag the spinning tube · space launches',
+  eq: '$$\\mathbf F=\\tfrac12\\rho U^2 D\\ell\\,\\big(C_L(\\alpha)\\,\\hat{\\mathbf n}-C_D(\\alpha)\\,\\hat{\\mathbf U}\\big),\\qquad \\alpha=\\frac{\\omega R}{U}\\ \\text{(spin ratio)}$$$$\\text{ideal (Kutta–Joukowski): } L\'=\\rho U\\Gamma,\\quad \\Gamma=2\\pi R\\cdot\\omega R\\;\\Rightarrow\\;C_L=2\\pi\\alpha$$$$\\text{potential flow: } \\frac{dF}{dz}=U\\Big(1-\\frac{R^2}{z^2}\\Big)-\\frac{i\\Gamma}{2\\pi z},\\quad \\sin\\theta_s=\\frac{\\Gamma}{4\\pi UR}$$$$\\text{rolling hollow tube: } v=\\sqrt{gh},\\ \\ \\omega=v/R\\qquad m\\dot{\\mathbf v}=\\mathbf F+m\\mathbf g,\\ \\ \\dot\\omega=-\\omega/\\tau_s$$',
+  notes: '<b>in the world</b> · Flettner rotor ships (Buckau 1924, E-Ship 1 2010, today retrofitted bulk carriers and tankers with 24–35 m rotors claiming 5–25 % fuel savings), the cup glider toy, backspin in table tennis and golf, curving free kicks, a rolled cardboard tube that curls back under the table. Preset P: a cargo ship at 12 kn with two 35 × 5 m rotors (end plates), true wind 10 m/s abeam, 6 MW propulsion power; the inspector line asks for a net fuel saving ≥ 5 % with rotor surface speed ωR ≤ 50 m/s (an assumed design limit).<br><b>exact:</b> v = √(gh) of a hollow tube rolling without slip; the Kutta–Joukowski circle test (lift ∝ U ⇒ a circle of radius mU/ρΓℓ) of the integrator; the wind-tunnel potential flow, its stagnation angle and the lift found by integrating Bernoulli pressure round the tube. <b>approximate:</b> C_L(α) and C_D(α) are smooth fits (open tube and cups: C_L = 2.2 tanh(α/1.4), C_D = 1 + 0.3α²; rotors with end plates: C_L = 12 tanh(α/3.2), C_D = 0.7 + 0.12α²) — real values depend on Re, aspect ratio and end plates; spin decays with an assumed τ_s; rotor spin power uses a skin-friction coefficient 0.003; propulsive efficiency 0.7, generator 0.9. The potential flow has no separation or wake. The inverse Magnus dive of a weakly spun cup is a scripted rare event.',
+  params: { tau: { v: 2.5, min: .3, max: 10, step: .1, label: 'spin decay τ_s', unit: 's' }, vw: { v: 10, min: 0, max: 25, step: .5, label: 'true wind (ship)', unit: 'm/s' }, vs: { v: 12, min: 0, max: 20, step: .5, label: 'ship speed', unit: 'kn' }, fan: { v: 3, min: .5, max: 10, step: .1, label: 'tunnel wind', unit: 'm/s' } },
+  plots: [{ label: 'height y (m) — spin and no spin', keys: ['y', 'y0'] }, { label: 'spin ratio α and C_L', keys: ['a', 'cl'] }],
+  cam: [.8, 1.3, 4.2], target: [-.2, .6, 0], integrator: 'rk4', dt: .002,
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'magnus', DISC = { under: 'the tube curls back under the table', loop: 'the cups loop the loop', merge: 'stagnation points meet at α = 2', astern: 'wind from astern: rotors barely help', reverse: 'spin the wrong way: the ship is pushed back', inverse: 'a weakly spun cup dives (inverse magnus)', flettner: 'a rotor ship, checked and passed', ideal: 'ideal lift: a perfect circle' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- aerodynamics ----------
+const CLtube = a => 2.2 * Math.tanh(a / 1.4), CDtube = a => 1 + .3 * Math.min(a, 6) ** 2;
+const CLrot = a => 12 * Math.tanh(a / 3.2), CDrot = a => .7 + .12 * Math.min(a, 8) ** 2;
+// body: {m, R, l}; y = [x, y, phi, vx, vy, w]; o: {cl, cd, grav, tau, inv}
+function deriv(b, o) {
+  return (t, s) => {
+    const [, , , vx, vy, w] = s, U = Math.hypot(vx, vy) || 1e-9, al = w * b.R / U, q = .5 * RHO * U * U * 2 * b.R * b.l;
+    let cl = Math.sign(al) * o.cl(Math.abs(al)); if (o.inv && Math.abs(al) < .5) cl = -cl * .6;
+    const cd = o.cd(Math.abs(al)), nx = -vy / U, ny = vx / U;
+    return [vx, vy, w, (q * (cl * nx - cd * vx / U)) / b.m, (q * (cl * ny - cd * vy / U)) / b.m - (o.grav ? g : 0), o.tau ? -w / o.tau : 0];
+  };
+}
+const TUBE = { m: .012, R: .0225, l: .26 }, CUP = { m: .008, R: .035, l: .18 };
+
+// ---------- scene ----------
+W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const G = [1, 2, 3, 4].map(() => { const gr = new THREE.Group(); W.scene.add(gr); return gr; });
+// 1: table, ramp, tube, bin
+const TH = 20 * Math.PI / 180, RL = 1, dH = new THREE.Vector2(Math.cos(TH), -Math.sin(TH)), nH = new THREE.Vector2(Math.sin(TH), Math.cos(TH));
+const top_ = new THREE.Mesh(new THREE.BoxGeometry(1.6, .05, .8), M_(0x6a4a30)); top_.position.set(-.8, .875, 0); top_.receiveShadow = true; G[0].add(top_);
+[[-1.55, -.35], [-1.55, .35], [-.05, -.35], [-.05, .35]].forEach(([x, z]) => { const l = new THREE.Mesh(new THREE.BoxGeometry(.05, .85, .05), M_(0x4a3020)); l.position.set(x, .425, z); G[0].add(l); });
+const ramp = new THREE.Mesh(new THREE.BoxGeometry(RL, .012, .36), M_(0xb8a080)); ramp.position.set(-RL / 2 * Math.cos(TH), .9 + RL / 2 * Math.sin(TH), 0); ramp.rotation.z = -TH; G[0].add(ramp);
+const wedge = new THREE.Mesh(new THREE.BoxGeometry(.04, RL * Math.sin(TH), .36), M_(0x8a7050)); wedge.position.set(-RL * Math.cos(TH) + .02, .9 + RL * Math.sin(TH) / 2, 0); G[0].add(wedge);
+for (let k = 1; k <= 9; k++) { const t = new THREE.Mesh(new THREE.BoxGeometry(.006, .004, .36), M_(k % 5 ? 0x5a4a3a : 0xf5e6c0)); const d = k / 10; t.position.set(-d * Math.cos(TH), .9 + d * Math.sin(TH) + .008, 0); t.rotation.z = -TH; G[0].add(t); }
+function tubeMesh(R, l, col) {
+  const gq = new THREE.Group(); const c = new THREE.Mesh(new THREE.CylinderGeometry(R, R, l, 28, 1, true), M_(col, { side: THREE.DoubleSide })); c.rotation.x = Math.PI / 2; c.castShadow = true; gq.add(c);
+  const st = new THREE.Mesh(new THREE.BoxGeometry(R * .35, R * .12, l * 1.01), M_(0xf5f0e0)); st.position.y = R; gq.add(st); return gq;
+}
+const tube = tubeMesh(TUBE.R, TUBE.l, 0xa8865a); G[0].add(tube); tube.traverse(q => q.userData.tag = 'tube');
+const bin = new THREE.Mesh(new THREE.CylinderGeometry(.16, .13, .26, 28, 1, true), M_(0x4a7a6a, { side: THREE.DoubleSide })); G[0].add(bin);
+const trailS = W.trail(0xf5e6c0, 600), trailG = W.trail(0x777788, 600);
+// 2: cup glider and launcher
+const L0 = new THREE.Vector3(-3, 1.3, 0);
+const cup = new THREE.Group(); [1, -1].forEach(sg => { const c = new THREE.Mesh(new THREE.CylinderGeometry(.028, .042, .09, 24, 1, true), M_(sg > 0 ? 0xe8e4dc : 0xd8504a, { side: THREE.DoubleSide })); c.rotation.x = sg * Math.PI / 2; c.position.z = -sg * .045; c.castShadow = true; cup.add(c); });
+const tape = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .012, 20), M_(0x8fb8ff)); tape.rotation.x = Math.PI / 2; cup.add(tape);
+const cstripe = new THREE.Mesh(new THREE.BoxGeometry(.01, .006, .18), M_(0x222233)); cstripe.position.y = .036; cup.add(cstripe);
+cup.traverse(q => q.userData.tag = 'cup'); G[1].add(cup);
+const posts = [-.12, .12].map(z => { const p = new THREE.Mesh(new THREE.CylinderGeometry(.012, .012, 1.3, 10), M_(0x8a8a96, { metalness: .6 })); p.position.set(L0.x, .65, z); G[1].add(p); return p; });
+const paddle = new THREE.Mesh(new THREE.BoxGeometry(.02, .3, .34), M_(0x8a5a3a)); paddle.position.set(L0.x - .04, L0.y + .05, 0); G[1].add(paddle);
+const band = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xc89a5a })); G[1].add(band);
+const hoop = new THREE.Mesh(new THREE.TorusGeometry(.25, .015, 8, 40), M_(0xf5e6c0, { emissive: 0x332a10 })); hoop.rotation.y = Math.PI / 2; hoop.userData.tag = 'hoop'; G[1].add(hoop);
+const hoopPole = new THREE.Mesh(new THREE.CylinderGeometry(.01, .01, 1, 8), M_(0x555566)); G[1].add(hoopPole);
+// 3: rotor ship (1:25)
+const SC = 1 / 25;
+const sea = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshStandardMaterial({ color: 0x0e2a44, roughness: .3, metalness: .2 })); sea.rotation.x = -Math.PI / 2; sea.position.y = .01; G[2].add(sea);
+const hull = new THREE.Mesh(new THREE.BoxGeometry(180 * SC, 14 * SC, 30 * SC), M_(0x7a2a24)); hull.position.y = 5 * SC; G[2].add(hull);
+const deck = new THREE.Mesh(new THREE.BoxGeometry(180 * SC, .02, 30 * SC), M_(0x5a6a5a)); deck.position.y = 12 * SC + .01; G[2].add(deck);
+const bow = new THREE.Mesh(new THREE.CylinderGeometry(15 * SC, 15 * SC, 14 * SC, 3, 1, false, 0, Math.PI), M_(0x7a2a24)); bow.position.set(90 * SC, 5 * SC, 0); G[2].add(bow);
+const house = new THREE.Mesh(new THREE.BoxGeometry(14 * SC, 16 * SC, 26 * SC), M_(0xe8e4dc)); house.position.set(-80 * SC, 20 * SC, 0); G[2].add(house);
+const rotors = [40, -20].map(x => { const gq = new THREE.Group(); gq.position.set(x * SC, 12 * SC, 0); const c = new THREE.Mesh(new THREE.CylinderGeometry(2.5 * SC, 2.5 * SC, 35 * SC, 28), M_(0xe8e8ec)); c.position.y = 17.5 * SC; c.castShadow = true; gq.add(c);
+  const ep = new THREE.Mesh(new THREE.CylinderGeometry(4.5 * SC, 4.5 * SC, .3 * SC, 28), M_(0xb8b8c0)); ep.position.y = 35 * SC; gq.add(ep);
+  for (let k = 0; k < 3; k++) { const s = new THREE.Mesh(new THREE.BoxGeometry(.6 * SC, 33 * SC, .4 * SC), M_(0x2a5a9a)); const a = k * 2 * Math.PI / 3; s.position.set(Math.cos(a) * 2.5 * SC, 17.5 * SC, Math.sin(a) * 2.5 * SC); gq.add(s); }
+  gq.traverse(q => q.userData.tag = 'rotor'); G[2].add(gq); return gq; });
+const ring = new THREE.Mesh(new THREE.TorusGeometry(5.2, .015, 6, 120), M_(0x8d8aa8)); ring.rotation.x = Math.PI / 2; ring.position.y = .3; G[2].add(ring);
+const vane = new THREE.Group(); const vc = new THREE.Mesh(new THREE.ConeGeometry(.22, .6, 16), M_(0x8fb8ff, { emissive: 0x112244 })); vc.rotation.z = -Math.PI / 2; vane.add(vc); const vs_ = new THREE.Mesh(new THREE.BoxGeometry(.5, .3, .02), M_(0x8fb8ff)); vs_.position.x = -.4; vane.add(vs_);
+vane.traverse(q => q.userData.tag = 'vane'); G[2].add(vane);
+const arrowT = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 2.4, 0), 1, 0xa8f0b0, .3, .18); G[2].add(arrowT);
+const NWP = 500, wPos = new Float32Array(NWP * 3), wGeo = new THREE.BufferGeometry(); wGeo.setAttribute('position', new THREE.BufferAttribute(wPos, 3));
+for (let i = 0; i < NWP; i++) wPos.set([rnd(-9, 9), rnd(.2, 2.6), rnd(-9, 9)], i * 3);
+G[2].add(new THREE.Points(wGeo, new THREE.PointsMaterial({ color: 0xcfe0ff, size: .05, transparent: true, opacity: .5, depthWrite: false })));
+// 4: wind tunnel (potential flow with circulation)
+const TA = .3, TC = new THREE.Vector3(0, 1.2, 0);
+const ttube = tubeMesh(TA, 1.0, 0xa8865a); ttube.position.copy(TC); ttube.traverse(q => q.userData.tag = 'ttube'); G[3].add(ttube);
+const fan = new THREE.Group(); const fb = new THREE.Mesh(new THREE.CylinderGeometry(.8, .8, .2, 32, 1, true), M_(0x3a3a44, { side: THREE.DoubleSide })); fb.rotation.z = Math.PI / 2; fan.add(fb);
+const blades = new THREE.Group(); for (let k = 0; k < 4; k++) { const bl = new THREE.Mesh(new THREE.BoxGeometry(.02, .7, .16), M_(0x8a8a96)); bl.rotation.x = k * Math.PI / 2; blades.add(bl); } fan.add(blades);
+fan.position.set(-2.9, 1.2, 0); fan.traverse(q => q.userData.tag = 'fan'); G[3].add(fan);
+const NTP = 900, tPos = new Float32Array(NTP * 3), tGeo = new THREE.BufferGeometry(); tGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
+const seedT = i => tPos.set([rnd(-2.6, 2.6), TC.y + rnd(-1.1, 1.1), rnd(-.45, .45)], i * 3);
+for (let i = 0; i < NTP; i++) seedT(i);
+G[3].add(new THREE.Points(tGeo, new THREE.PointsMaterial({ color: 0xcfe0ff, size: .03, transparent: true, opacity: .7, depthWrite: false })));
+const stag = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.SphereGeometry(.035, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff6a4a })); G[3].add(m); return m; });
+const arrowL = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), TC.clone().add(new THREE.Vector3(0, 0, .55)), .5, 0xa8f0b0, .15, .1); G[3].add(arrowL);
+
+// ---------- state ----------
+let mode = 1, fl = null, rampD = .5, pull = new THREE.Vector3(-.3, -.08, 0), angDeg = 15, spinSign = 1, rpm = 0, beta = 90, alT = 1, binX = .4, hoopP = new THREE.Vector2(3, 1.4), tubePhi = 0, lastCheck = '', idealRes = null;
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+const RANGE = { 1: [.1, 1, .1], 2: [2, 9, 1], 3: [0, 200, 20], 4: [0, 3, .5] };
+function setTicks() { const [a, b, st] = RANGE[mode]; ticksEl.innerHTML = ''; for (let v = a + st; v < b - 1e-9; v += st) { const i = document.createElement('i'); i.style.left = (v - a) / (b - a) * 100 + '%'; ticksEl.appendChild(i); } if (mode === 4) { const h = document.createElement('i'); h.className = 'hot'; h.style.left = 2 / 3 * 100 + '%'; ticksEl.appendChild(h); } }
+const slV = () => { const [a, b] = RANGE[mode]; return a + (+sl.value) * (b - a); };
+const setSl = v => { const [a, b] = RANGE[mode]; sl.value = (v - a) / (b - a); };
+function onSlider() { const v = slV(); if (mode === 1) { rampD = v; if (fl) fl = null; } if (mode === 2) pull.setLength(v / 22); if (mode === 3) rpm = v; if (mode === 4) alT = v; }
+sl.oninput = onSlider;
+sl.onchange = () => { const [a, b, st] = RANGE[mode], v = slV(), r = a + Math.round((v - a) / st) * st; if (Math.abs(r - v) < st * .2) { setSl(r); onSlider(); blip(500, .05, .04, 'triangle'); } };
+const CAMS = { 1: [[.8, 1.3, 4.2], [-.2, .6, 0]], 2: [[1.5, 2.2, 9.5], [1.5, 1.3, 0]], 3: [[8, 6.5, 11], [0, 1, 0]], 4: [[.6, 1.6, 5.4], [0, 1.2, 0]] };
+function setMode(m) {
+  mode = m; G.forEach((gr, i) => gr.visible = i === m - 1); fl = null; trailS.reset(); trailG.reset(); trailS.visible = trailG.visible = m <= 2;
+  W.floor.material.color.set(m === 3 ? 0x0e2a44 : 0x16151c);
+  const [c, t] = CAMS[m]; W.controls.target.set(...t); W.camera.position.set(...c);
+  setSl(m === 1 ? rampD : m === 2 ? pull.length() * 22 : m === 3 ? rpm : alT); setTicks(); newTarget();
+  W.toast(['tube off a ramp', 'cup glider', 'rotor ship', 'wind tunnel'][m - 1]);
+}
+function fresh() { fl = null; trailS.reset(); trailG.reset(); newTarget(); }
+function newTarget() { binX = +(rnd(-.7, 1.2)).toFixed(2); hoopP.set(rnd(2, 6.5), rnd(.7, 2.4)); }
+
+// ---------- launches ----------
+const rampPos = d => new THREE.Vector2(-d * Math.cos(TH), .9 + d * Math.sin(TH)).addScaledVector(nH, TUBE.R);
+function releaseTube() { if (mode !== 1 || (fl && fl.phase !== 'done')) return; fl = { phase: 'ramp', sr: rampD, v: 0, t: 0, d0: rampD }; trailS.reset(); trailG.reset(); blip(400, .06); }
+function launchCup() {
+  if (mode !== 2 || (fl && fl.phase === 'fly')) return; const v0 = pull.length() * 22, a = angDeg * Math.PI / 180, R = CUP.R;
+  const slip = Math.random() < 1 / 12, w0 = (slip ? .3 : 1) * v0 / R;
+  fl = { phase: 'fly', body: CUP, y: [L0.x, L0.y, 0, v0 * Math.cos(a), v0 * Math.sin(a), w0], g0: [L0.x, L0.y, 0, v0 * Math.cos(a), v0 * Math.sin(a), 0], t: 0, inv: slip, turn: 0, prevAng: a, hoopDone: false, loop: false, v0, al0: slip ? .3 : 1 };
+  trailS.reset(); trailG.reset(); blip(220, .12, .07, 'triangle'); if (slip) W.toast('the band slipped · little spin');
+}
+
+// ---------- pointer ----------
+let drg = null;
+const tagOf = o => { while (o && o.userData.tag === undefined) o = o.parent; return o ? o.userData.tag : null; };
+W.drag(() => mode === 1 ? [tube] : mode === 2 ? [cup, hoop] : mode === 3 ? [vane, ...rotors] : [ttube, fan], {
+  plane: h => tagOf(h.object) === 'vane' ? new THREE.Plane(new THREE.Vector3(0, 1, 0), -.3) : new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: (h, e) => { drg = { tag: tagOf(h.object), sx: e.clientX, sy: e.clientY, moved: 0, y0: h.point.y, a0: alT }; },
+  move: (p, h, e) => {
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.moved < 5) return;
+    if (drg.tag === 'tube') { fl = null; const rel = new THREE.Vector2(p.x, p.y - .9); rampD = Math.max(.1, Math.min(1, -rel.dot(dH))); setSl(rampD); }
+    if (drg.tag === 'cup' && (!fl || fl.phase !== 'fly')) { fl = null; const d = new THREE.Vector3(p.x - L0.x, p.y - L0.y, 0); if (d.x > -.03) d.x = -.03; d.clampLength(2 / 22, 9 / 22); pull.copy(d); angDeg = Math.max(-10, Math.min(80, Math.round(Math.atan2(-d.y, -d.x) * 180 / Math.PI / 5) * 5)); setSl(pull.length() * 22); }
+    if (drg.tag === 'vane') { beta = Math.round(((Math.atan2(p.z, p.x) * 180 / Math.PI) + 360) % 360 / 15) * 15; }
+    if (drg.tag === 'ttube') { alT = Math.max(0, Math.min(3, drg.a0 + (p.y - drg.y0) * 3)); setSl(alT); }
+  },
+  end: () => {
+    const d = drg; drg = null; if (!d) return;
+    if (d.tag === 'tube') { if (d.moved < 5) releaseTube(); else { rampD = Math.round(rampD * 10) / 10; setSl(rampD); blip(500, .05, .04, 'triangle'); } }
+    if (d.tag === 'cup') { if (d.moved >= 5 || !fl || fl.phase !== 'fly') launchCup(); }
+    if (d.tag === 'hoop' && d.moved < 5) newTarget();
+    if (d.tag === 'rotor' && d.moved < 5) flipSpin();
+    if (d.tag === 'vane') blip(500, .05, .04, 'triangle');
+    if (d.tag === 'fan' && d.moved < 5) { W.setParam('fan', P.fan >= 6 ? 3 : P.fan + 1.5); W.toast(`fan ${P.fan} m/s`); }
+  },
+});
+function flipSpin() { spinSign = -spinSign; W.toast(spinSign > 0 ? 'rotors spin to drive the ship' : 'rotors spin the wrong way'); blip(300, .1); }
+
+// ---------- keyboard ----------
+[1, 2, 3, 4].forEach(m => W.key(String(m), ['tube off a ramp', 'cup glider', 'rotor ship', 'wind tunnel'][m - 1], () => setMode(m)));
+const go = () => mode === 1 ? releaseTube() : mode === 2 ? launchCup() : mode === 3 ? callRpm() : null;
+W.key('Space', 'release / launch (ship: call best rpm)', go);
+W.key('Enter', 'release / launch (ship: call best rpm)', go);
+W.key('ArrowLeft', 'ramp lower · launch angle down · wind turns · less spin', () => nudge(-1));
+W.key('ArrowRight', 'ramp higher · launch angle up · wind turns · more spin', () => nudge(1));
+W.key('v', 'reverse the rotor spin', flipSpin);
+W.key('n', 'new target', newTarget);
+W.key('i', 'ideal-lift test (no gravity, no drag)', idealTest);
+W.key('p', 'preset: rotor ship, 2 × 35 × 5 m', () => { setMode(3); W.setParam('vw', 10); W.setParam('vs', 12); beta = 90; spinSign = 1; rpm = 160; setSl(rpm); presetOn = true; W.toast('2 rotors 35 × 5 m · 160 rpm · wind 10 m/s abeam · 12 kn · 6 MW'); });
+let presetOn = false;
+function nudge(s) {
+  if (mode === 1) { rampD = Math.max(.1, Math.min(1, Math.round(rampD * 10 + s) / 10)); fl = null; setSl(rampD); }
+  if (mode === 2) angDeg = Math.max(-10, Math.min(80, angDeg + 5 * s)), pull.set(-Math.cos(angDeg * Math.PI / 180), -Math.sin(angDeg * Math.PI / 180), 0).multiplyScalar(pull.length());
+  if (mode === 3) beta = (beta + 15 * s + 360) % 360;
+  if (mode === 4) { alT = Math.max(0, Math.min(3, Math.round(alT * 4 + s) / 4)); setSl(alT); }
+  blip(500 + s * 60, .04, .03, 'triangle');
+}
+
+// ---------- rotor ship ----------
+const SHIP = { N: 2, D: 5, H: 35, P: 6e6, etaP: .7, etaG: .9, cf: .003, lim: 50 };
+function ship(rpmV, sgn = spinSign) {
+  const Vs = P.vs * .5144, b = beta * Math.PI / 180, wx = -P.vw * Math.cos(b), wz = -P.vw * Math.sin(b), ux = wx - Vs, uz = wz, U = Math.hypot(ux, uz) || 1e-9;
+  const om = rpmV * 2 * Math.PI / 60, R = SHIP.D / 2, al = om * R / U, q = .5 * 1.225 * U * U * SHIP.D * SHIP.H;
+  let nx = -uz / U, nz = ux / U; if (nx < 0) { nx = -nx; nz = -nz; } nx *= sgn; nz *= sgn;
+  const Lf = q * CLrot(al), Df = q * CDrot(al), Fx = SHIP.N * (Lf * nx + Df * ux / U), Fz = SHIP.N * (Lf * nz + Df * uz / U);
+  const Ps = SHIP.cf * .5 * 1.225 * (om * R) ** 3 * Math.PI * SHIP.D * SHIP.H, save = (Fx * Vs / SHIP.etaP - SHIP.N * Ps / SHIP.etaG) / (SHIP.P / SHIP.etaP);
+  return { U, al, Fx, Fz, Ps, save, tip: om * R, ux, uz, Vs, Lf };
+}
+function bestRpm() { let b = 0, bs = -1e9; for (let r = 0; r <= 200; r += 1) { const s = ship(r, 1).save; if (s > bs) { bs = s; b = r; } } return [b, bs]; }
+function callRpm() { const [b, bs] = bestRpm(), s = ship(rpm).save; if (bs <= 0) { W.toast('no saving possible in this wind'); return; } const e = (bs - s) / bs; if (e < .03 && spinSign > 0) { win(Math.round(10 + 20 * (1 - e / .03)), `saving ${(s * 100).toFixed(1)} % (best ${(bs * 100).toFixed(1)} % at ${b} rpm)`); beta = Math.round(rnd(1, 23)) * 15 % 360; W.setParam('vw', Math.round(rnd(5, 18))); } else W.toast(`saving ${(s * 100).toFixed(1)} % · more is possible`); }
+
+// ---------- ideal-lift circle test ----------
+function idealTest() {
+  const b = TUBE, U = 3, w = 1.5 * U / b.R, f = deriv(b, { cl: a => 2 * Math.PI * a, cd: () => 0, grav: false, tau: 0 });
+  const Gm = 2 * Math.PI * b.R * w * b.R, Om = RHO * Gm * b.l / b.m, rC = U / Om, T = 2 * Math.PI / Om;
+  let s = [0, 0, 0, U, 0, w], t = 0, h = T / 4000, maxY = 0; for (let k = 0; k < 4000; k++) { s = W.integrate(f, s, t, h); t += h; maxY = Math.max(maxY, Math.abs(s[1])); }
+  idealRes = `ideal-lift circle (C_L = 2πα, no g, no drag, ${W.method}, 4000 steps):\n  closed form r = mU/(ρΓℓ) = ${rC.toPrecision(5)} m, T = ${T.toPrecision(4)} s\n  integrated diameter/2 = ${(maxY / 2).toPrecision(5)} m · ratio ${(maxY / 2 / rC).toFixed(5)} · closure error ${Math.hypot(s[0], s[1]).toExponential(2)} m${Math.abs(maxY / 2 / rC - 1) < 1e-3 ? ' ✓' : ''}`;
+  if (Math.abs(maxY / 2 / rC - 1) < 1e-3) found('ideal'); W.toast('ideal-lift test · see the expert panel');
+}
+
+// ---------- potential flow ----------
+const flow = (x, y, U, Gm) => { const r2 = x * x + y * y, a2 = TA * TA; // dF/dz = U(1 - a²/z²) - iΓ/(2πz)
+  const zx = x / r2, zy = -y / r2, z2x = (x * x - y * y) / (r2 * r2), z2y = -2 * x * y / (r2 * r2);
+  const Wx = U * (1 - a2 * z2x) + Gm / (2 * Math.PI) * zy, Wy = -U * a2 * z2y - Gm / (2 * Math.PI) * zx; return [Wx, -Wy]; };
+
+// ---------- idle ----------
+const idleD = new Drift(0, 1, 6, 14); let idleNext = 0;
+
+// ---------- loop ----------
+setMode(1);
+let ck = 0, rare = 0;
+W.run(dt => {
+  W.t += dt;
+  if (W.idle && W.t > idleNext) { idleNext = W.t + rnd(6, 12); if (Math.random() < .2) setMode(1 + Math.floor(Math.random() * 4)); idleD.update(5); sl.value = idleD.v; onSlider(); if (mode <= 2) go(); }
+  const o = { cl: CLtube, cd: CDtube, grav: true, tau: P.tau };
+  // --- tube ---
+  if (mode === 1) {
+    if (!fl || fl.phase === 'pre') { const c = rampPos(rampD); tube.position.set(c.x, c.y, 0); tube.rotation.z = 0; }
+    else if (fl.phase === 'ramp') { const a = g * Math.sin(TH) / 2; fl.v += a * dt; fl.sr -= fl.v * dt; tubePhi -= fl.v / TUBE.R * dt;
+      if (fl.sr <= 0) { const c = rampPos(0), v = Math.sqrt(2 * a * fl.d0); fl.phase = 'fly'; fl.vEdge = v; fl.y = [c.x, c.y, 0, v * dH.x, v * dH.y, -v / TUBE.R]; fl.g0 = [...fl.y]; fl.g0[5] = 0; fl.t = 0; fl.body = TUBE; fl.minX = 0; }
+      const c = rampPos(Math.max(0, fl.sr)); tube.position.set(c.x, c.y, 0); }
+  }
+  if (fl && fl.phase === 'fly') {
+    const b = fl.body, f = deriv(b, { ...o, inv: fl.inv, cl: CLtube }), f0 = deriv(b, { ...o, cl: () => 0 });
+    W.substeps(dt, h => { fl.y = W.integrate(f, fl.y, fl.t, h); if (fl.g0[1] > b.R) fl.g0 = W.integrate(f0, fl.g0, fl.t, h); fl.t += h; });
+    const [x, y, , vx, vy, w] = fl.y; tubePhi += w * dt; trailS.push(new THREE.Vector3(x, y, 0)); if (fl.g0[1] > b.R) trailG.push(new THREE.Vector3(fl.g0[0], fl.g0[1], 0));
+    const U = Math.hypot(vx, vy), al = Math.abs(w) * b.R / U;
+    W.record({ t: fl.t, y, y0: fl.g0[1], a: al, cl: CLtube(al) });
+    if (mode === 1) {
+      tube.position.set(x, y, 0); fl.minX = Math.min(fl.minX, x);
+      const inBin = Math.abs(x - binX) < .13 && y < .26 && vy < 0;
+      if (x < 0 && x > -1.6 && y + b.R > .85 && y < .9) { fl.phase = 'done'; W.toast('hit the table'); }
+      if (y <= b.R || inBin) { fl.phase = 'done'; tube.position.y = inBin ? .05 : b.R; blip(inBin ? 880 : 300, .12);
+        if (x < -.02) found('under');
+        if (inBin) win(x < 0 ? 30 : 20, `in the bin${x < 0 ? ' · under the table' : ''} from ${(fl.d0 * 100).toFixed(0)} cm`), newTarget(); else W.toast(`landed at x = ${(x * 100).toFixed(0)} cm · no spin would land at ${(fl.g0[0] * 100).toFixed(0)} cm`); }
+    } else {
+      cup.position.set(x, y, 0); const ang = Math.atan2(vy, vx); let da = ang - fl.prevAng; if (da > Math.PI) da -= 2 * Math.PI; if (da < -Math.PI) da += 2 * Math.PI; fl.turn += da; fl.prevAng = ang;
+      if (fl.turn > 2 * Math.PI * .95 && !fl.loop) { fl.loop = true; found('loop'); blip(1100, .2); W.toast('a loop'); }
+      if (!fl.hoopDone && fl.lastX !== undefined && (fl.lastX - hoopP.x) * (x - hoopP.x) <= 0) { fl.hoopDone = true; if (Math.abs(y - hoopP.y) < .22) { win(15 + (fl.loop ? 10 : 0), `through the hoop${fl.loop ? ' after a loop' : ''}`); setTimeout(newTarget, 600); } }
+      fl.lastX = x;
+      if (fl.inv && y < L0.y - .5) found('inverse');
+      if (y <= b.R || fl.t > 8 || x > 14) { fl.phase = 'done'; cup.position.y = Math.max(b.R, y); blip(300, .1); }
+    }
+  }
+  tube.rotation.z = tubePhi;
+  if (fl && fl.phase !== 'fly' && mode === 1 && fl.phase !== 'ramp') {}
+  bin.position.set(binX, .13, 0);
+  // --- cup ---
+  if (mode === 2) {
+    if (!fl || fl.phase !== 'fly') { if (!fl || fl.phase !== 'done') cup.position.copy(L0).add(pull); }
+    else cup.rotation.z = fl.y[2];
+    const pa = band.geometry.attributes.position; const ctr = fl && fl.phase === 'fly' ? L0 : cup.position;
+    pa.setXYZ(0, L0.x, L0.y, -.12); pa.setXYZ(1, ctr.x, ctr.y, 0); pa.setXYZ(2, L0.x, L0.y, .12); pa.needsUpdate = true;
+    hoop.position.set(hoopP.x, hoopP.y, 0); hoopPole.position.set(hoopP.x, (hoopP.y - .25) / 2, 0); hoopPole.scale.y = Math.max(.01, hoopP.y - .25);
+  }
+  // --- ship ---
+  let S = null;
+  if (mode === 3) {
+    S = ship(rpm); const b = beta * Math.PI / 180; vane.position.set(5.2 * Math.cos(b), .5, 5.2 * Math.sin(b)); vane.rotation.y = -b + Math.PI;
+    rotors.forEach(r => r.rotation.y += spinSign * rpm * 2 * Math.PI / 60 * dt * .25 * (r.position.x > 0 ? 1 : 1));
+    const F = Math.hypot(S.Fx, S.Fz); if (F > 1) { arrowT.setDirection(new THREE.Vector3(S.Fx, 0, S.Fz).normalize()); arrowT.setLength(Math.max(.4, F / 1e5), .3, .18); arrowT.setColor(S.Fx >= 0 ? 0xa8f0b0 : 0xff6a4a); arrowT.visible = true; } else arrowT.visible = false;
+    for (let i = 0; i < NWP; i++) { wPos[i * 3] += S.ux * dt * .3; wPos[i * 3 + 2] += S.uz * dt * .3; if (Math.abs(wPos[i * 3]) > 9 || Math.abs(wPos[i * 3 + 2]) > 9) wPos.set([rnd(-9, 9), rnd(.2, 2.6), rnd(-9, 9)], i * 3); }
+    wGeo.attributes.position.needsUpdate = true;
+    if (Math.abs(beta - 180) < 20 && rpm > 50) found('astern');
+    if (spinSign < 0 && rpm > 60 && S.Fx < 0) found('reverse');
+    W.record({ t: W.t, y: S.Fx / 1e3, y0: S.Fz / 1e3, a: S.al, cl: CLrot(S.al) });
+  }
+  // --- tunnel ---
+  let T4 = null;
+  if (mode === 4) {
+    const U = 1, Gm = -alT * 2 * Math.PI * TA * U; // Γ = −2πR·ωR (ω clockwise): lift up
+    blades.rotation.x += P.fan * dt * 3; ttube.rotation.z -= alT * U / TA * dt;
+    for (let i = 0; i < NTP; i++) { const x = tPos[i * 3], y = tPos[i * 3 + 1] - TC.y; const r = Math.hypot(x, y); if (r < TA * 1.01 || x > 2.6 || Math.abs(y) > 1.2) { seedT(i); tPos[i * 3] = -2.6 + Math.random() * .1; continue; } const [u, v] = flow(x, y, U, Gm); tPos[i * 3] += u * dt * .7; tPos[i * 3 + 1] += v * dt * .7; }
+    tGeo.attributes.position.needsUpdate = true;
+    const sn = Gm / (4 * Math.PI * U * TA);
+    if (Math.abs(sn) <= 1) { const th = Math.asin(sn); [th, Math.PI - th].forEach((a, k) => stag[k].position.set(TA * Math.cos(a), TC.y + TA * Math.sin(a), .5)); }
+    else { const c = Gm / (2 * Math.PI), yy = (c - Math.sqrt(c * c - 4 * U * U * TA * TA)) / (2 * U); stag.forEach(m => m.position.set(0, TC.y + yy, .5)); }
+    if (alT >= 1.98) found('merge');
+    arrowL.setLength(Math.max(.05, alT * .35), .12, .08);
+    T4 = { U, Gm, sn };
+    W.record({ t: W.t, y: alT, y0: 0, a: alT, cl: 2 * Math.PI * alT });
+  }
+  // readouts
+  const vEdge = Math.sqrt(g * rampD * Math.sin(TH));
+  if (mode === 1) { goal(`roll the tube into the bin · drag it up the ramp, tap to let go${binX < 0 ? ' · the bin is under the table' : ''}`); tl.textContent = `release ${(rampD * 100).toFixed(0)} cm up the ramp · h ${(rampD * Math.sin(TH) * 100).toFixed(1)} cm · edge speed ${vEdge.toFixed(2)} m/s · spin ratio 1`; }
+  if (mode === 2) { const v0 = pull.length() * 22; goal('launch the cups through the hoop · pull back and let go · tap the hoop to move it'); tl.textContent = `launch ${v0.toFixed(1)} m/s at ${angDeg}° · backspin ${(v0 / CUP.R * 60 / (2 * Math.PI)).toFixed(0)} rpm`; }
+  if (mode === 3) { goal('find the rpm that saves the most fuel and call it (space)'); tl.textContent = `${rpm.toFixed(0)} rpm · wind from ${beta}° · apparent ${S.U.toFixed(1)} m/s · α ${S.al.toFixed(2)} · thrust ${(S.Fx / 1e3).toFixed(0)} kN · saving ${(S.save * 100).toFixed(1)} %`; }
+  if (mode === 4) { goal('spin the tube (drag it, or the slider) and watch the stagnation points'); tl.textContent = `spin ratio α ${alT.toFixed(2)} · ${alT < 2 ? 'two stagnation points on the tube' : 'one stagnation point, off the tube'}`; }
+  if ((ck += dt) > .25) {
+    ck = 0; let txt = '';
+    if (mode === 1 || mode === 2) {
+      const b = mode === 1 ? TUBE : CUP;
+      txt = `${mode === 1 ? 'paper towel tube' : 'cup glider'}: m = ${b.m * 1000} g, R = ${b.R * 1000} mm, ℓ = ${b.l * 100} cm\n`;
+      if (mode === 1) txt += `rolling hollow tube from h = ${(rampD * Math.sin(TH) * 100).toFixed(1)} cm: √(gh) = ${vEdge.toFixed(4)} m/s${fl && fl.vEdge ? ` · simulated at the edge ${fl.vEdge.toFixed(4)} m/s ${Math.abs(fl.vEdge / Math.sqrt(g * fl.d0 * Math.sin(TH)) - 1) < 1e-9 ? '✓' : ''}` : ''}\n`;
+      if (fl && fl.phase !== 'ramp' && fl.y) { const [x, y, , vx, vy, w] = fl.y, U = Math.hypot(vx, vy), al = Math.abs(w) * b.R / U, q = .5 * RHO * U * U * 2 * b.R * b.l; txt += `now: U = ${U.toFixed(2)} m/s, α = ${al.toFixed(3)}, C_L = ${CLtube(al).toFixed(3)} (ideal 2πα = ${(2 * Math.PI * al).toFixed(2)}), lift ${(q * CLtube(al) / (b.m * g)).toFixed(2)} × weight\nx = ${(x * 100).toFixed(1)} cm, y = ${(y * 100).toFixed(1)} cm · no-spin ghost x = ${(fl.g0[0] * 100).toFixed(1)} cm`; }
+    }
+    if (mode === 3) { const [b, bs] = bestRpm(), st = SHIP; txt = `rotor ship: ${st.N} rotors ${st.H} × ${st.D} m, ship ${P.vs} kn, true wind ${P.vw} m/s from ${beta}° (90 = abeam)\napparent wind U = ${S.U.toFixed(2)} m/s, ωR = ${S.tip.toFixed(1)} m/s, α = ${S.al.toFixed(2)}, C_L = ${CLrot(S.al).toFixed(2)}, C_D = ${CDrot(S.al).toFixed(2)}\nlift per rotor ½ρU²DH·C_L = ${(S.Lf / 1e3).toFixed(1)} kN (Kutta–Joukowski ideal ${(.5 * 1.225 * S.U ** 2 * st.D * st.H * 2 * Math.PI * S.al / 1e3).toFixed(0)} kN)\nthrust ${(S.Fx / 1e3).toFixed(1)} kN · side force ${(S.Fz / 1e3).toFixed(1)} kN · spin power ${(st.N * S.Ps / 1e3).toFixed(0)} kW\nfuel saving = (T·V/η_p − P_spin/η_g)/(P/η_p) = ${(S.save * 100).toFixed(1)} % · best ${(bs * 100).toFixed(1)} % at ${b} rpm\ninspector: saving ≥ 5 % → ${S.save >= .05 ? 'pass' : 'FAIL'} · ωR / 50 m/s = ${(S.tip / st.lim * 100).toFixed(0)} % → ${S.tip <= st.lim ? 'pass' : 'FAIL'}`; if (presetOn && S.save >= .05 && S.tip <= st.lim) found('flettner'); }
+    if (mode === 4) {
+      const { U, Gm, sn } = T4; let z = []; const N = 7200, ut = k => { const th = (k + .5) / N * 2 * Math.PI; return -2 * U * Math.sin(th) + Gm / (2 * Math.PI * TA); };
+      for (let k = 0; k < N; k++) if (Math.sign(ut(k)) !== Math.sign(ut((k + 1) % N))) z.push(((k + 1) / N * 360) % 360);
+      let Fy = 0; for (let k = 0; k < N; k++) { const th = (k + .5) / N * 2 * Math.PI, u = ut(k), p = -.5 * RHO * u * u; Fy += -p * Math.sin(th) * TA * 2 * Math.PI / N; }
+      const rr = (P.fan / .0225) * alT * 60 / (2 * Math.PI);
+      txt = `potential flow round a spinning tube, Γ = −2πR·ωR, α = ${alT.toFixed(3)}\nstagnation (closed form) sin θ = Γ/(4πUR) = ${sn.toFixed(4)} → ${Math.abs(sn) <= 1 ? `θ = ${((Math.asin(sn) * 180 / Math.PI + 360) % 360).toFixed(2)}°, ${((180 - Math.asin(sn) * 180 / Math.PI + 360) % 360).toFixed(2)}°` : 'off the surface'}\nsurface scan (7200 points): zeros at ${z.length ? z.map(v => v.toFixed(2) + '°').join(', ') : 'none'}\nlift from ∮ Bernoulli pressure = ${(Fy / (RHO * U)).toFixed(5)} ρU · Kutta–Joukowski −ρUΓ = ${(-Gm).toFixed(5)} ρU ${Math.abs(Fy / (RHO * U) + Gm) < 1e-6 + 1e-4 * Math.abs(Gm) ? '✓' : ''}\nreal tunnel: paper tube R 22.5 mm in ${P.fan} m/s → ${rr.toFixed(0)} rpm (real flow separates: no wake here)`;
+    }
+    W.check(txt + (idealRes ? '\n' + idealRes : '\n(press I for the ideal-lift circle test of the integrator)'));
+  }
+});
+</script></body></html>

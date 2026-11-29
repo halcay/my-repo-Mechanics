@@ -1,0 +1,317 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".002" value=".15"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, RC = 2300;
+const W = world({
+  title: 'Reynolds Number', line: 'drag the red tap lever (or the slider) · tap the pipe to knock it · drag a coin, feather or grain into the tank · tap the scallop · 1–3 water · honey · air · p: aorta / water main',
+  eq: '$$Re=\\frac{\\rho V D}{\\mu}=\\frac{VD}{\\nu}\\quad(V=\\text{mean speed})$$$$\\text{laminar: } u(r)=2V\\Big(1-\\frac{r^2}{R^2}\\Big),\\quad Q=\\pi R^2V,\\quad \\frac{\\Delta p}{L}=\\frac{32\\mu V}{D^2}\\ \\big(f=\\tfrac{64}{Re}\\big)$$$$\\text{turbulent (Blasius): } f=0.316\\,Re^{-1/4},\\quad \\frac{\\Delta p}{L}=f\\frac{\\rho V^2}{2D},\\quad u\\approx \\tfrac{60}{49}V\\big(1-\\tfrac rR\\big)^{1/7}$$$$\\text{falling: } (m+\\tfrac12\\rho_f V_b)\\dot v=(m-\\rho_fV_b)g-\\tfrac12\\rho_f C_D A v|v|,\\quad v_{Stokes}=\\frac{(m-\\rho_fV_b)g}{3\\pi\\mu d}$$',
+  notes: '<b>in the world</b> · household plumbing and water mains (always turbulent), blood in the aorta (laminar on average, briefly transitional at peak systole), oil pipelines, smoke rising from incense (a laminar thread that suddenly breaks up), microfluidic chips and bacteria (Re ≪ 1, where inertia is irrelevant and a scallop that only opens and closes cannot swim, Purcell 1977). Preset P switches between the thoracic aorta (D 25 mm, mean V 0.20 m/s, μ 3.5 mPa·s, ρ 1060) and a 300 mm water main at 1 m/s, and checks a laminar requirement Re &lt; 2300.<br><b>exact:</b> Re, the Poiseuille profile and flow rate, laminar Δp, Stokes settling, the integration of the falling objects. <b>approximate / scripted:</b> transition is a toy model — puffs born at the inlet with a rate set by the disturbance level and Re, decaying below Re ≈ 2040, long-lived up to ≈ 2300, growing and spreading as slugs above; the wavy thread is a drawn wobble, turbulent mixing is a random walk with eddy diffusivity 0.04·V·D. Objects use a sphere-equivalent drag (Clift–Gauvin C_D(Re)) with the feather and coin given an effective drag diameter; the coin wobble and edge landing are scripted. The scallop rule (net stroke ∝ Re/(Re+20)) is a cartoon of the scallop theorem. Long pipes are shown in slow motion.',
+  params: { bore: { v: 2, min: .5, max: 5, step: .1, label: 'lab pipe bore', unit: 'cm' }, noise: { v: 1, min: 0, max: 3, step: .1, label: 'lab disturbance', unit: '×' } },
+  plots: [{ label: 'Re and 2300', keys: ['Re', 'Rc'] }, { label: 'turbulent fraction of the pipe', keys: ['tf'], range: [0, 1] }],
+  cam: [.2, 2.1, 7.2], target: [-.4, .95, 0], integrator: null,
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'reynolds', DISC = { thread: 'a straight dye thread', turb: 'the whole pipe turbulent', relam: 'turbulence dies when the tap closes', honey: 'tap fully open, honey still laminar', quiet: 'a still tank: laminar far past 2300', split: 'a puff that splits in two', purcell: 'a bacterium cannot coast', scallop: 'a scallop in honey goes nowhere', float: 'the feather floats in honey', edge: 'a coin landed on its edge', aorta: 'blood in the aorta, checked' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- fluids ----------
+const FL = [
+  { k: 'water', n: 'water', rho: 1000, mu: 1.0e-3, vmax: .6, tank: 0x3a78c8, ta: .16, dye: 0xff4a6a },
+  { k: 'honey', n: 'honey', rho: 1420, mu: 10, vmax: .6, tank: 0xd89a2a, ta: .45, dye: 0x3ab0ff },
+  { k: 'air', n: 'air (smoke)', rho: 1.2, mu: 1.8e-5, vmax: 4, tank: 0x8899aa, ta: .02, dye: 0xeeeeee },
+  { k: 'aorta', n: 'blood in the aorta', rho: 1060, mu: 3.5e-3, D: .025, vmax: 1, tank: 0x8a1020, ta: .5, dye: 0xf0f0ff, pre: .2 },
+  { k: 'main', n: 'water main, 300 mm', rho: 1000, mu: 1.0e-3, D: .3, vmax: 2, tank: 0x3a78c8, ta: .16, dye: 0xff4a6a, pre: .5 },
+];
+let fi = 0; const F = () => FL[fi];
+const Dm = () => F().D || P.bore / 100;
+const Lreal = () => 60 * Dm();
+let s = .15, sT = .15;                  // tap opening (actual, target) 0..1
+const Vm = () => s * F().vmax;
+const Re = () => F().rho * Vm() * Dm() / F().mu;
+const pb = () => Math.min(1, .4 * Lreal() / Math.max(1e-6, Vm()));   // playback factor
+
+// ---------- scene ----------
+W.floor.material.color.set(0x16151c); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .55, ...o });
+const glassM = new THREE.MeshStandardMaterial({ color: 0xcfe0ff, transparent: true, opacity: .14, roughness: .05, metalness: 0, depthWrite: false, side: THREE.DoubleSide });
+const X0 = -1.6, X1 = 2.4, PY = 1.0, RV = .12, LV = X1 - X0, TX = -2.6, TOP = 1.68, TBOT = .27, HREAL = .45;
+const pipe = new THREE.Mesh(new THREE.CylinderGeometry(RV + .014, RV + .014, LV, 40, 1, true), glassM); pipe.rotation.z = Math.PI / 2; pipe.position.set((X0 + X1) / 2, PY, 0); pipe.userData.tag = 'pipe'; W.scene.add(pipe);
+const pipeFluidM = new THREE.MeshStandardMaterial({ transparent: true, opacity: .15, depthWrite: false });
+const pipeFluid = new THREE.Mesh(new THREE.CylinderGeometry(RV, RV, LV, 32, 1, true), pipeFluidM); pipeFluid.rotation.z = Math.PI / 2; pipeFluid.position.copy(pipe.position); W.scene.add(pipeFluid);
+[X0 + .4, X1 - .4].forEach(x => { const st = new THREE.Mesh(new THREE.BoxGeometry(.06, PY - RV, .2), M_(0x3a3a44)); st.position.set(x, (PY - RV) / 2, 0); st.castShadow = true; W.scene.add(st); });
+const tankG = new THREE.Mesh(new THREE.BoxGeometry(1, 1.5, .9), glassM); tankG.position.set(TX, 1.0, 0); W.scene.add(tankG);
+const tankFM = new THREE.MeshStandardMaterial({ transparent: true, opacity: .15, depthWrite: false });
+const tankF = new THREE.Mesh(new THREE.BoxGeometry(.97, TOP - TBOT, .87), tankFM); tankF.position.set(TX, (TOP + TBOT) / 2, 0); W.scene.add(tankF);
+const stand = new THREE.Mesh(new THREE.BoxGeometry(.9, .25, .8), M_(0x2c2c36)); stand.position.set(TX, .125, 0); W.scene.add(stand);
+const bell = new THREE.Mesh(new THREE.CylinderGeometry(RV + .014, RV * 2, .12, 32, 1, true), glassM); bell.rotation.z = Math.PI / 2; bell.position.set(X0 - .05, PY, 0); W.scene.add(bell);
+const res = new THREE.Mesh(new THREE.CylinderGeometry(.07, .05, .18, 16), M_(0x222233)); res.position.set(-2.25, 2.0, 0); W.scene.add(res);
+const needle1 = W.rod(0xaaaabb, .006), needle2 = W.rod(0xaaaabb, .006);
+W.setRod(needle1, new THREE.Vector3(-2.25, 1.9, 0), new THREE.Vector3(-2.25, PY, 0)); W.setRod(needle2, new THREE.Vector3(-2.25, PY, 0), new THREE.Vector3(X0 + .02, PY, 0));
+const valve = new THREE.Mesh(new THREE.BoxGeometry(.16, .24, .28), M_(0x8a8a96, { metalness: .7, roughness: .3 })); valve.position.set(X1 + .08, PY, 0); W.scene.add(valve);
+const lever = new THREE.Group(); lever.position.set(X1 + .08, PY + .13, .0); W.scene.add(lever);
+const lm = new THREE.Mesh(new THREE.BoxGeometry(.06, .46, .06), M_(0xd8402a)); lm.position.y = .23; lm.castShadow = true; lever.add(lm);
+const knob = new THREE.Mesh(new THREE.SphereGeometry(.06, 16, 12), M_(0xd8402a)); knob.position.y = .46; lever.add(knob);
+lever.traverse(m => m.userData.tag = 'lever');
+const spout = new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, .25, 16), M_(0x8a8a96, { metalness: .7 })); spout.rotation.z = Math.PI / 2; spout.position.set(X1 + .28, PY, 0); W.scene.add(spout);
+const bucket = new THREE.Mesh(new THREE.CylinderGeometry(.28, .22, .4, 24, 1, true), M_(0x4a6a8a, { side: THREE.DoubleSide })); bucket.position.set(X1 + .7, .2, 0); W.scene.add(bucket);
+// lever dial ticks
+for (let k = 0; k <= 4; k++) { const a = k / 4 * Math.PI / 2, t = new THREE.Mesh(new THREE.BoxGeometry(.015, .05, .01), M_(0xf5e6c0)); t.position.set(X1 + .08 + Math.sin(a) * .56, PY + .13 + Math.cos(a) * .56, 0); t.rotation.z = -a; W.scene.add(t); }
+
+// dye particles
+const NP = 3000, px = new Float32Array(NP), py = new Float32Array(NP), pz = new Float32Array(NP), alive = new Uint8Array(NP);
+const dPos = new Float32Array(NP * 3), dGeo = new THREE.BufferGeometry(); dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
+const dyeM = new THREE.PointsMaterial({ size: .028, transparent: true, opacity: .85, depthWrite: false });
+const dye = new THREE.Points(dGeo, dyeM); dye.frustumCulled = false; W.scene.add(dye);
+let pk = 0, dyeOn = true;
+const NS2 = 260, sPos = new Float32Array(NS2 * 3), sVel = new Float32Array(NS2 * 3), sGeo = new THREE.BufferGeometry(); sGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+const streamM = new THREE.PointsMaterial({ size: .035, transparent: true, opacity: .6, depthWrite: false }); const stream = new THREE.Points(sGeo, streamM); stream.frustumCulled = false; W.scene.add(stream); let sk = 0;
+for (let i = 0; i < NS2; i++) sPos[i * 3 + 1] = -5;
+
+// turbulence along the pipe (toy model)
+const NC = 100, I = new Float32Array(NC); let shiftAcc = 0, pend = 0, dist = 0, settled = 0, laminarHigh = 0, hadTurb = false;
+
+// things to drop into the tank (sphere-equivalent: m, buoyant volume V, drag diameter d)
+const OB = [
+  { n: 'coin', m: 7.5e-3, V: 9.6e-7, d: .0122 },
+  { n: 'feather', m: 5e-6, V: 4e-9, d: .03 },
+  { n: 'grain of sand', m: 1.73e-7, V: 6.5e-11, d: 5e-4 },
+];
+const shelf = new THREE.Mesh(new THREE.BoxGeometry(.7, .05, .6), M_(0x5a3a24)); shelf.position.set(-3.9, .8, 0); W.scene.add(shelf);
+const shelfLeg = new THREE.Mesh(new THREE.BoxGeometry(.08, .8, .08), M_(0x3a2a1a)); shelfLeg.position.set(-3.9, .4, 0); W.scene.add(shelfLeg);
+const items = OB.map((o, i) => {
+  let m;
+  if (i === 0) { m = new THREE.Mesh(new THREE.CylinderGeometry(.075, .075, .014, 28), M_(0xd8b048, { metalness: .8, roughness: .3 })); }
+  else if (i === 1) { m = new THREE.Group(); const sh = new THREE.Mesh(new THREE.CylinderGeometry(.004, .006, .32, 6), M_(0xeeeeee)); m.add(sh); const vane = new THREE.Mesh(new THREE.PlaneGeometry(.09, .24), M_(0xf4f0ea, { side: THREE.DoubleSide })); vane.position.y = .03; m.add(vane); m.rotation.z = Math.PI / 2.4; }
+  else m = new THREE.Mesh(new THREE.DodecahedronGeometry(.022), M_(0xc8b090));
+  m.traverse(q => { q.userData.tag = 'item'; q.userData.i = i; q.castShadow = true; }); W.scene.add(m);
+  const home = new THREE.Vector3(-4.12 + i * .22, .84 + (i === 1 ? .02 : .01), 0); m.position.copy(home);
+  return { o, m, home, st: 'shelf', y: 0, v: 0, x: 0, t: 0, edge: false, rz: m.rotation.z };
+});
+// swimmers (click to compare)
+const SW = [
+  { n: 'bacterium', L: 2e-6, v: 3e-5, col: 0x7ad07a }, { n: 'fish', L: .2, v: 1, col: 0x8aaad8 }, { n: 'swimmer', L: 1.8, v: 1, col: 0xe8c4a0 },
+];
+const swimG = new THREE.Group(); swimG.position.set(-.3, 0, 1.6); W.scene.add(swimG);
+const plank = new THREE.Mesh(new THREE.BoxGeometry(1.7, .04, .3), M_(0x3a3a44)); plank.position.y = .1; swimG.add(plank);
+SW.forEach((w, i) => {
+  const gq = new THREE.Group(); gq.position.set(-.55 + i * .55, .22, 0);
+  if (i === 0) { const c = new THREE.Mesh(new THREE.CapsuleGeometry(.03, .06, 6, 12), M_(w.col)); c.rotation.z = Math.PI / 2; gq.add(c); const ring = new THREE.Mesh(new THREE.TorusGeometry(.09, .005, 6, 30), M_(0x8d8aa8)); ring.rotation.x = Math.PI / 2; gq.add(ring); const fl = W.rod(0x7ad07a, .003); W.scene.remove(fl); W.setRod(fl, new THREE.Vector3(-.06, 0, 0), new THREE.Vector3(-.16, .02, 0)); gq.add(fl); }
+  else if (i === 1) { const b = new THREE.Mesh(new THREE.SphereGeometry(.06, 16, 10), M_(w.col)); b.scale.set(2, .8, .6); gq.add(b); const t = new THREE.Mesh(new THREE.ConeGeometry(.05, .08, 4), M_(w.col)); t.rotation.z = Math.PI / 2; t.position.x = -.15; gq.add(t); }
+  else { const b = new THREE.Mesh(new THREE.CapsuleGeometry(.035, .2, 6, 12), M_(w.col)); b.rotation.z = Math.PI / 2; gq.add(b); const h = new THREE.Mesh(new THREE.SphereGeometry(.04, 12, 10), M_(w.col)); h.position.x = .17; gq.add(h); }
+  gq.traverse(q => { q.userData.tag = 'swim'; q.userData.i = i; }); swimG.add(gq); w.g = gq;
+});
+// scallop in the tank
+const scal = new THREE.Group(); scal.position.set(TX - .25, .45, .18); W.scene.add(scal);
+const shellM = M_(0xe0a890, { side: THREE.DoubleSide });
+const shA = new THREE.Mesh(new THREE.SphereGeometry(.09, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), shellM); shA.scale.set(1, .3, 1);
+const shB = shA.clone(); shB.rotation.z = Math.PI;
+const hA = new THREE.Group(), hB = new THREE.Group(); hA.position.x = -.09; hB.position.x = -.09; shA.position.x = .09; shB.position.x = .09; hA.add(shA); hB.add(shB); scal.add(hA, hB);
+scal.traverse(q => q.userData.tag = 'scallop');
+let flap = null, scX = TX - .25, scX0 = scX, flaps = 0;
+
+function applyFluid() {
+  const f = F(); dyeM.color.set(f.dye); streamM.color.set(f.tank === 0x8899aa ? 0x8899aa : f.tank); pipeFluidM.color.set(f.tank); pipeFluidM.opacity = f.ta; tankFM.color.set(f.tank); tankFM.opacity = f.ta;
+  stream.visible = f.k !== 'air';
+}
+function clearDye() { alive.fill(0); for (let i = 0; i < NP; i++) dPos[i * 3 + 1] = -9; dGeo.attributes.position.needsUpdate = true; front = { x: 0, tr: 0, est: null }; }
+function setFluid(i, quiet) { fi = i; applyFluid(); I.fill(0); pend = 0; dist = 1; settled = 0; laminarHigh = 0; clearDye(); items.forEach(it => { if (it.st !== 'held') home(it); }); scX = scX0 = TX - .25; flaps = 0; if (!quiet) W.toast(F().n + ` · D ${(Dm() * 1000).toFixed(0)} mm`); }
+function home(it) { it.st = 'shelf'; it.m.position.copy(it.home); it.m.rotation.set(0, 0, it.rz); }
+let front = { x: 0, tr: 0, est: null };
+
+// ---------- slider / tap ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() { ticksEl.innerHTML = ''; for (let v = .25; v < 1; v += .25) { const i = document.createElement('i'); i.style.left = v * 100 + '%'; ticksEl.appendChild(i); } const sc = RC / (F().rho * F().vmax * Dm() / F().mu); if (sc < 1) { const h = document.createElement('i'); h.className = 'hot'; h.style.left = sc * 100 + '%'; ticksEl.appendChild(h); } }
+sl.oninput = () => { sT = +sl.value; };
+sl.onchange = () => { const r = Math.round(+sl.value * 4) / 4; if (Math.abs(r - +sl.value) < .03) { sl.value = r; sT = r; blip(500, .05, .04, 'triangle'); } };
+
+// ---------- pointer ----------
+let drg = null;
+const tagOf = o => { while (o && o.userData.tag === undefined) o = o.parent; return o ? o.userData : {}; };
+W.drag(() => [lever, pipe, scal, swimG, ...items.filter(it => it.st !== 'fall').map(it => it.m)], {
+  start: (h, e) => { const u = tagOf(h.object); drg = { tag: u.tag, i: u.i, sx: e.clientX, sy: e.clientY, moved: 0, pt: h.point.clone() }; },
+  move: (p, h, e) => {
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy));
+    if (drg.tag === 'lever') { const a = Math.atan2(p.x - lever.position.x, p.y - lever.position.y); sT = Math.max(0, Math.min(1, a / (Math.PI / 2))); sl.value = sT; }
+    if (drg.tag === 'item' && drg.moved > 4) { const it = items[drg.i]; it.st = 'held'; it.m.position.set(p.x, Math.max(.3, p.y), 0); }
+  },
+  end: () => {
+    const d = drg; drg = null; if (!d) return;
+    if (d.tag === 'lever') { const r = Math.round(sT * 4) / 4; if (Math.abs(r - sT) < .04) { sT = r; sl.value = r; blip(500, .05, .04, 'triangle'); } return; }
+    if (d.tag === 'item') { const it = items[d.i]; if (it.st === 'held') { const p = it.m.position; if (Math.abs(p.x - TX) < .5 && p.y > TBOT + .3) drop(it, p.x); else home(it); } else if (d.moved < 5) drop(it, TX + (d.i - 1) * .22); return; }
+    if (d.moved >= 5) return;
+    if (d.tag === 'pipe') knock((d.pt.x - X0) / LV);
+    if (d.tag === 'swim') swimInfo(d.i);
+    if (d.tag === 'scallop') doFlap();
+  },
+});
+function knock(xn) { xn = Math.max(0, Math.min(.99, xn)); const c = Math.floor(xn * NC); for (let k = Math.max(0, c - 3); k < Math.min(NC, c + 4); k++) I[k] = Math.max(I[k], .4); dist += 1.5; settled = 0; blip(140, .12, .08, 'triangle'); }
+function drop(it, x) { it.st = 'fall'; it.y = 0; it.v = 0; it.x = Math.max(TX - .38, Math.min(TX + .38, x)); it.t = 0; it.edge = false; it.wob = F().k !== 'honey' && it.o.n === 'coin'; it.m.position.set(it.x, TOP, 0); blip(800, .05); }
+function swimInfo(i) {
+  const w = SW[i], f = FL[0], r = f.rho * w.v * w.L / f.mu; let msg;
+  if (i === 0) { const a = w.L / 2, m = 1100 * 4 / 3 * Math.PI * a ** 3, tau = m / (6 * Math.PI * f.mu * a), coast = w.v * tau; msg = `bacterium · Re = ${r.toExponential(1)} · coasts ${(coast * 1e9).toExponential(1)} nm in ${(tau * 1e6).toFixed(2)} µs`; found('purcell'); swimLast = `bacterium (E. coli-like, sphere a = 1 µm, 1100 kg/m³) in water: Re = ρvL/μ = ${r.toExponential(2)}\n  coast time τ = m/(6πμa) = ${tau.toExponential(2)} s, coast distance v·τ = ${coast.toExponential(2)} m`; }
+  else { msg = `${w.n} · Re = ${r.toExponential(1)} · glides on its own inertia`; swimLast = `${w.n}: L = ${w.L} m, v = ${w.v} m/s in water → Re = ${r.toExponential(2)} (inertia dominates)`; }
+  W.toast(msg); blip(600 + i * 200, .1);
+}
+let swimLast = '';
+function doFlap() {
+  if (flap) return; if (F().k === 'air') { W.toast('no water to push against'); return; }
+  flap = { t: 0, x0: scX }; blip(300, .08, .04, 'triangle');
+}
+
+// ---------- keyboard ----------
+FL.slice(0, 3).forEach((f, i) => W.key(String(i + 1), f.n, () => { setFluid(i); setTicks(); }));
+let holdOpen = false, holdClose = false;
+W.key('Space', 'open the tap slowly', on => holdOpen = on, true);
+W.key('c', 'close the tap slowly', on => holdClose = on, true);
+W.key('ArrowUp', 'tap a little more', () => { sT = Math.min(1, sT + .01); sl.value = sT; });
+W.key('ArrowDown', 'tap a little less', () => { sT = Math.max(0, sT - .01); sl.value = sT; });
+W.key('k', 'knock the pipe', () => knock(rnd(.1, .4)));
+W.key('d', 'dye on / off', () => { dyeOn = !dyeOn; if (dyeOn) clearDye(); W.toast(dyeOn ? 'dye on · fresh thread' : 'dye off'); });
+W.key('z', 'drop the coin', () => { const it = items[0]; if (it.st !== 'fall') drop(it, TX - .2); });
+W.key('f', 'drop the feather', () => { const it = items[1]; if (it.st !== 'fall') drop(it, TX); });
+W.key('g', 'drop a grain of sand', () => { const it = items[2]; if (it.st !== 'fall') drop(it, TX + .2); });
+W.key('s', 'flap the scallop', doFlap);
+['7', '8', '9'].forEach((k, i) => W.key(k, 'Re of a ' + SW[i].n, () => swimInfo(i)));
+function fresh() { setFluid(fi, true); sT = s = .15; sl.value = sT; newTarget(); setTicks(); }
+W.key('Enter', 'call it: Re on target', callIt);
+W.key('p', 'preset: aorta / water main', () => { const i = fi === 3 ? 4 : 3; setFluid(i, true); sT = s = FL[i].pre; sl.value = sT; setTicks(); W.toast(i === 3 ? 'thoracic aorta · D 25 mm · mean 0.20 m/s · μ 3.5 mPa·s' : 'water main · D 300 mm · 1.0 m/s'); if (i === 3) found('aorta'); });
+
+// ---------- game ----------
+let target = 0;
+function newTarget() { const f = F(), mx = f.rho * f.vmax * Dm() / f.mu; target = +(mx * rnd(.12, .92)).toPrecision(2); }
+function callIt() {
+  const r = Re(), e = Math.abs(r / target - 1);
+  if (e < .05) { const lam = Math.max(...I) < .5, bonus = lam && r > RC ? 15 : 0; win(Math.round(10 + 10 * (1 - e / .05)) + bonus, `Re ${fmtRe(r)}${bonus ? ' · and still laminar' : ''}`); newTarget(); }
+  else W.toast(`Re ${fmtRe(r)} · target ${fmtRe(target)} · off by ${(e * 100).toFixed(0)} %`);
+}
+const fmtRe = r => r < .01 || r >= 1e5 ? r.toExponential(2) : r < 10 ? r.toPrecision(3) : Math.round(r).toString();
+
+// ---------- physics of falling things ----------
+const dragF = (o, f, v) => { const Re_ = f.rho * Math.abs(v) * o.d / f.mu; if (Re_ < 1e-12) return 0; const Cd = 24 / Re_ * (1 + .15 * Re_ ** .687) + .42 / (1 + 42500 * Re_ ** -1.16); return .5 * f.rho * Cd * Math.PI * o.d * o.d / 4 * v * Math.abs(v); };
+const netW = (o, f) => (o.m - f.rho * o.V) * g;
+function vTerm(o, f) { const B = netW(o, f), sg = Math.sign(B); let a = 0, b = 200; for (let k = 0; k < 80; k++) { const m = (a + b) / 2; if (dragF(o, f, m) < Math.abs(B)) a = m; else b = m; } return sg * (a + b) / 2; }
+function fallStep(it, dt) {
+  const o = it.o, f = F(), mE = o.m + .5 * f.rho * o.V, B = netW(o, f), tau = mE / (3 * Math.PI * f.mu * o.d);
+  if (tau < 3e-4) { it.v = vTerm(o, f); it.y += it.v * dt; }
+  else { const n = Math.min(4000, Math.ceil(dt / Math.min(tau / 4, 2e-3))), h = dt / n, a = v => (B - dragF(o, f, v)) / mE;
+    for (let k = 0; k < n; k++) { const k1 = a(it.v), k2 = a(it.v + h / 2 * k1), k3 = a(it.v + h / 2 * k2), k4 = a(it.v + h * k3); it.y += h * (it.v + h / 6 * (k1 + k2 + k3)); it.v += h / 6 * (k1 + 2 * k2 + 2 * k3 + k4); } }
+  const bottom = HREAL - .005;
+  if (it.y < 0) { it.y = 0; it.v = 0; if (o.n === 'feather' && f.k === 'honey') found('float'); }
+  if (it.y >= bottom) { it.y = bottom; it.v = 0; it.st = 'rest'; blip(it.o.n === 'coin' ? 1500 : 400, .08, .04); if (o.n === 'coin' && f.k !== 'air' && Math.random() < .04) { it.edge = true; found('edge'); W.toast('the coin stands on its edge'); } }
+}
+
+// ---------- idle ----------
+const idleS = new Drift(.05, .9, 6, 16); let idleNext = 0;
+
+// ---------- loop ----------
+setFluid(0, true); newTarget(); setTicks();
+const gauss = () => { let u = 0; for (let k = 0; k < 4; k++) u += Math.random(); return (u - 2) * 1.732; };
+let checkT = 0, tt = 0, lastLam = true;
+W.run(dt => {
+  W.t += dt; tt += dt;
+  if (W.idle) { idleS.update(dt); sT = idleS.v; sl.value = sT; if (W.t > idleNext) { idleNext = W.t + rnd(14, 30); if (Math.random() < .3) setFluid(Math.floor(Math.random() * 3), true); else if (Math.random() < .5) knock(rnd(.1, .6)); } }
+  if (holdOpen) { sT = Math.min(1, sT + .03 * dt); sl.value = sT; }
+  if (holdClose) { sT = Math.max(0, sT - .03 * dt); sl.value = sT; }
+  const ds = Math.max(-.25 * dt, Math.min(.25 * dt, sT - s)); s += ds; const rate = Math.abs(ds) / dt;
+  if (rate > .08) { dist += rate * dt * 4; settled = 0; } else settled += dt;
+  const f = F(), V = Vm(), D = Dm(), L = Lreal(), R = Re(), p = pb(), tr = p * dt;
+  dist *= Math.exp(-dt / 4); const floor_ = P.noise * (settled > 8 ? .002 : .25), a = dist + floor_;
+  lever.rotation.z = -s * Math.PI / 2;
+  // turbulence cells
+  shiftAcc += V * tr / L * NC;
+  while (shiftAcc >= 1) { for (let c = NC - 1; c > 0; c--) I[c] = I[c - 1]; I[0] = pend > 0 ? 1 : 0; if (pend > 0) pend--; shiftAcc--; }
+  if (R > 2000 && Math.random() < a * 3 * Math.min(3, (R - 2000) / 2000) * dt) pend = 6;
+  const gam = R < 2040 ? -1.2 : R < RC ? -.12 : .3 + 1.5 * Math.min(1, (R - RC) / 1500);
+  for (let c = 0; c < NC; c++) { if (I[c] <= 0) continue; I[c] = gam < 0 ? I[c] * Math.exp(gam * tr) : Math.min(1, I[c] + gam * I[c] * (1 - I[c]) * tr + (I[c] > .3 ? .5 * tr : 0)); if (I[c] < .01) I[c] = 0; }
+  if (R > 2600) { const k = Math.min(.45, 6 * Math.min(1, (R - 2600) / 2000) * tr); const J = I.slice(); for (let c = 1; c < NC - 1; c++) I[c] = Math.min(1, J[c] + k * Math.max(0, J[c - 1] + J[c + 1] - 2 * J[c])); }
+  if (R > 2150 && R < 2500 && Math.random() < .05 * dt) { let c0 = -1; for (let c = 30; c < NC; c++) if (I[c] > .7) { c0 = c; break; } if (c0 > 0) { for (let c = c0 - 18; c > c0 - 24 && c >= 0; c--) I[c] = 1; found('split'); W.toast('a puff splits'); } }
+  let tf = 0, mx = 0; for (let c = 0; c < NC; c++) { tf += I[c] > .5 ? 1 : 0; mx = Math.max(mx, I[c]); } tf /= NC;
+  const lam = mx < .5;
+  if (lam && !lastLam) blip(220, .2, .05, 'sawtooth'); lastLam = lam;
+  if (tf > .95) { found('turb'); hadTurb = true; } if (hadTurb && R < 2000 && tf === 0) { found('relam'); hadTurb = false; }
+  if (lam && R > 8000 && f.k === 'water') { laminarHigh += tr; if (laminarHigh > 4) found('quiet'); } else laminarHigh = 0;
+  if (f.k === 'honey' && s > .99) found('honey');
+  // dye
+  if (dyeOn && V > 1e-6) { const n = Math.min(80, Math.ceil(NP * 2 * V * tr / L * .9)); for (let k = 0; k < n; k++) { const i = pk; pk = (pk + 1) % NP; alive[i] = 1; px[i] = .002 + Math.random() * 2 * V * tr / L; py[i] = gauss() * .012; pz[i] = gauss() * .012; } }
+  const sig = Math.sqrt(2 * .04 * V * D * tr) / (D / 2), mol = f.k === 'honey' ? 0 : 3e-4 * Math.sqrt(dt);
+  for (let i = 0; i < NP; i++) {
+    if (!alive[i]) continue; const c = Math.min(NC - 1, Math.floor(px[i] * NC)), Ii = I[c];
+    if (Ii > .5) { py[i] += sig * gauss(); pz[i] += sig * gauss(); } else if (mol) { py[i] += mol * gauss(); pz[i] += mol * gauss(); }
+    let r = Math.hypot(py[i], pz[i]); if (r > .98) { const k = (1.96 - r) / r; py[i] *= k; pz[i] *= k; r = Math.hypot(py[i], pz[i]); }
+    const u = Ii > .5 ? 60 / 49 * V * Math.pow(Math.max(0, 1 - r), 1 / 7) : 2 * V * (1 - r * r);
+    px[i] += u * tr / L; if (px[i] > 1) { alive[i] = 0; dPos[i * 3 + 1] = -9; continue; }
+    let wy = 0; if (Ii > .03 && Ii <= .5) wy = Ii * .7 * Math.sin(2 * Math.PI * 6 * px[i] - 7 * tt);
+    dPos[i * 3] = X0 + px[i] * LV; dPos[i * 3 + 1] = PY + Math.max(-.97, Math.min(.97, py[i] + wy)) * RV; dPos[i * 3 + 2] = pz[i] * RV;
+  }
+  dGeo.attributes.position.needsUpdate = true;
+  // tip speed of the dye thread
+  let fx = 0; for (let i = 0; i < NP; i++) if (alive[i] && px[i] > fx) fx = px[i];
+  if (Math.abs(V - (front.V ?? V)) > .005 * V + 1e-9) front.est = null; front.V = V;
+  front.tr += tr; if (front.tr > .3) { if (lam && fx > .08 && fx < .95 && front.x > .05 && V > 1e-6) { const e = (fx - front.x) * L / front.tr; front.est = front.est == null ? e : front.est * .7 + e * .3; } front.x = fx; front.tr = 0; }
+  // outlet stream
+  if (f.k !== 'air' && V > 1e-4) { const n = Math.min(6, Math.ceil(s * 5)); for (let k = 0; k < n; k++) { const i = sk; sk = (sk + 1) % NS2; sPos.set([X1 + .4, PY + rnd(-.03, .03), rnd(-.03, .03)], i * 3); sVel.set([.4 + 1.5 * s * Math.min(1, p * 2), 0, 0], i * 3); } }
+  for (let i = 0; i < NS2; i++) { if (sPos[i * 3 + 1] < -1) continue; sVel[i * 3 + 1] -= g * dt; sPos[i * 3] += sVel[i * 3] * dt; sPos[i * 3 + 1] += sVel[i * 3 + 1] * dt; if (sPos[i * 3 + 1] < .35 && Math.abs(sPos[i * 3] - bucket.position.x) < .3) sPos[i * 3 + 1] = -5; }
+  sGeo.attributes.position.needsUpdate = true;
+  // falling things
+  const vs = (TOP - TBOT) / HREAL;
+  for (const it of items) {
+    if (it.st === 'fall') { it.t += dt; fallStep(it, dt); const wob = it.wob && f.k === 'water' ? Math.sin(it.t * 9) : 0; it.m.position.set(it.x + wob * .05, TOP - it.y * vs, 0); it.m.rotation.set(wob * .5, 0, it.o.n === 'feather' ? it.rz + Math.sin(it.t * 3) * .3 : 0); }
+    if (it.st === 'rest') { const y = TOP - it.y * vs; it.m.position.y = it.edge ? TBOT + .075 : y; if (it.edge) it.m.rotation.set(Math.PI / 2, 0, 0); else if (it.o.n === 'coin') it.m.rotation.set(0, 0, 0); }
+  }
+  // scallop
+  if (flap) {
+    flap.t += dt; const to = .9, tc = .15, fr = F(), ReS = fr.rho * (.03 / tc) * .03 / fr.mu, wgt = ReS / (ReS + 20);
+    let open; if (flap.t < to) open = flap.t / to; else open = Math.max(0, 1 - (flap.t - to) / tc);
+    const lowRe = -.08 * open, hi = flap.t >= to + tc ? .06 * wgt * (1 - tc / to) : 0;
+    scX = Math.max(TX - .38, Math.min(TX + .3, flap.x0 + lowRe * (1 - wgt) + hi + (flap.t < to ? -.02 * open * wgt : 0)));
+    hA.rotation.z = open * .5; hB.rotation.z = -open * .5;
+    if (flap.t >= to + tc + .1) { flap = null; flaps++; blip(260, .06, .04); if (fr.k === 'honey' && flaps >= 3 && Math.abs(scX - scX0) < .01) found('scallop'); W.toast(`scallop · Re ≈ ${fmtRe(ReS)} · moved ${((scX - scX0) / vs * 100).toFixed(1)} cm in ${flaps} flaps`); }
+  }
+  scal.position.x = scX;
+  swimG.children.forEach((q, i) => { if (q.userData.tag) q.position.y = .22 + Math.sin(tt * 2 + i) * .01; });
+  // readouts
+  const reg = R < 2000 ? 'laminar' : lam ? (R < RC ? 'laminar, puffs die' : 'laminar (undisturbed)') : tf > .9 ? 'turbulent' : 'transitional';
+  goal(`set Re = ${fmtRe(target)} ± 5 % and call it (enter) · bonus if past 2300 and still laminar`);
+  tl.textContent = `${f.n} · V ${V.toPrecision(3)} m/s · Re ${fmtRe(R)} · ${reg}${p < .99 ? ` · slow ×${(1 / p).toFixed(p < .1 ? 0 : 1)}` : ''}`;
+  W.record({ t: W.t, Re: R, Rc: RC, tf });
+  if ((checkT += dt) > .25) {
+    checkT = 0; const Rr = D / 2;
+    let Q = 0; const Nr = 400; for (let k = 0; k < Nr; k++) { const r = (k + .5) / Nr * Rr; Q += 2 * V * (1 - r * r / (Rr * Rr)) * 2 * Math.PI * r * Rr / Nr; }
+    const Qc = Math.PI * Rr * Rr * V, dpl = 32 * f.mu * V / (D * D), fb = .316 * Math.pow(Math.max(R, 1), -.25), dpt = fb * f.rho * V * V / (2 * D);
+    const fallTxt = items.filter(it => it.st !== 'shelf' && it.st !== 'held').map(it => { const o = it.o, vt = vTerm(o, f), vS = netW(o, f) / (3 * Math.PI * f.mu * o.d), Rp = f.rho * Math.abs(vt) * o.d / f.mu; return `  ${o.n}: v = ${(it.v * 1000).toPrecision(3)} mm/s, terminal ${(vt * 1000).toPrecision(3)} mm/s, Re_p = ${fmtRe(Rp)}${Rp < 1 ? `\n    Stokes (2(ρs−ρf)gr²/9μ eq.) ${(vS * 1000).toPrecision(3)} mm/s · ratio ${(vt / vS).toFixed(3)}${Math.abs(vt / vS - 1) < .1 ? ' ✓' : ''}` : ''}${vt < 0 ? ' · floats' : Math.abs(vt) > 0 ? ` · ${(HREAL / Math.abs(vt) > 3600 ? (HREAL / Math.abs(vt) / 3600).toFixed(1) + ' h' : (HREAL / Math.abs(vt)).toFixed(1) + ' s')} to the bottom` : ''}`; }).join('\n');
+    const req = R < RC;
+    W.check(`${f.n}: ρ = ${f.rho} kg/m³, μ = ${f.mu} Pa·s, D = ${(D * 1000).toFixed(1)} mm, V = ${V.toPrecision(3)} m/s\nRe = ρVD/μ = ${fmtRe(R)} → ${reg}\nPoiseuille: ∫u·2πr dr (400 rings) = ${Q.toExponential(4)} m³/s, πR²V = ${Qc.toExponential(4)} m³/s ${Qc > 0 && Math.abs(Q / Qc - 1) < 1e-4 ? '✓' : ''}\ndye-thread tip speed (sim) ${front.est != null ? front.est.toPrecision(4) : '—'} m/s vs 2V = ${(2 * V).toPrecision(4)} m/s${front.est != null && V > 0 ? `  ratio ${(front.est / (2 * V)).toFixed(3)}` : ' (d: fresh thread)'}\nΔp/L laminar 32μV/D² = ${dpl.toPrecision(3)} Pa/m · turbulent (Blasius) ${dpt.toPrecision(3)} Pa/m → in use: ${lam ? 'laminar' : 'turbulent'}\ndisturbance ${a.toFixed(3)}${settled > 8 ? ' (tank settled)' : ''} · turbulent fraction ${(tf * 100).toFixed(0)} %${fallTxt ? '\nfalling (sphere-equivalent, Clift–Gauvin drag):\n' + fallTxt : ''}${swimLast ? '\n' + swimLast : ''}\ninspector · laminar requirement Re < ${RC}: utilisation ${(R / RC * 100).toFixed(0)} % · ${req ? 'pass' : 'FAIL'}${f.k === 'aorta' ? '\n  (mean flow; at peak systole V ≈ 1 m/s gives Re ≈ 7600, briefly transitional — slide up to see)' : f.k === 'main' ? '\n  (a water main never meets it, and need not: turbulence keeps it mixed)' : ''}`);
+  }
+});
+</script></body></html>

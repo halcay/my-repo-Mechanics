@@ -1,0 +1,349 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#9ee7f0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#9ee7f055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".01" value=".5"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, RHO = 1000, RA = 1.2, KT = .514444, FT = .3048;
+const W = world({
+  title: 'Bernoulli', line: '1–5 pick a scene · slider: flow or air speed · drag the nozzle, the throat, the cans or the aircraft · hold space to blow · enter: call it · p: pitot tube on a light aircraft',
+  eq: '$$p+\\tfrac12\\rho v^2+\\rho g z=\\text{const (along a streamline)},\\qquad Q=A_1v_1=A_2v_2$$$$\\text{nozzle: }v=\\frac QA,\\quad R=\\frac{v\\cos\\theta}{g}\\Big(v\\sin\\theta+\\sqrt{v^2\\sin^2\\theta+2gh}\\Big),\\quad \\tan\\theta^*=\\frac{v}{\\sqrt{v^2+2gh}}$$$$\\text{venturi: }h_1-h_2=\\frac{v_2^2-v_1^2}{2g},\\qquad Q=C_dA_2\\sqrt{\\frac{2\\Delta p}{\\rho(1-\\beta^4)}}$$$$\\text{pitot: }\\Delta p=p_0-p_s=\\tfrac12\\rho v^2,\\quad \\text{IAS}=\\sqrt{2\\Delta p/\\rho_0},\\quad \\text{TAS}=\\text{IAS}\\sqrt{\\rho_0/\\rho}$$',
+  notes: '<b>in the world</b> · thumb over a garden hose; venturi flow meters in water mains and the venturi in a carburettor that pulls fuel into the air; water-jet aspirators in labs; perfume atomisers; pitot-static tubes on every aircraft (airspeed indicator reads dynamic pressure, so it reads low at altitude; iced pitot tubes have caused accidents, hence pitot heat); race-car and building wind pressures. Preset P: a light aircraft pitot tube, ISA atmosphere, arcs of a typical four-seat trainer (stall 48 kt, flaps white arc to 85, green to 129, never-exceed 163 kt IAS); the inspector line says whether the indicated airspeed is inside the green arc.<br><b>exact</b> · continuity and Bernoulli for steady, incompressible, inviscid flow: nozzle speed, the hose pressure needed, ballistic reach and best angle (no air drag), venturi manometer heads, meter equation, pitot Δp, IAS/TAS with ISA density.<br><b>approximate / scripted</b> · hose friction and jet break-up ignored, so the real reach is shorter; the venturi throat reading carries a true discharge coefficient of 0.985 (convergent friction) and the diffuser loses 10 % of the head difference; the meter passes when the C_d typed in matches within ±1 %; the paper strip and the cans use a lift coefficient times ½ρv² — the real lift on the strip comes mostly from the jet curving over it (streamline curvature), not from “fast air has low pressure” alone; pitot ignores compressibility (under 1 % below about 150 kt; shown in the check) and position error.',
+  params: { hose: { v: 16, min: 10, max: 25, step: 1, label: 'hose bore', unit: 'mm' }, H: { v: .6, min: .3, max: 1.2, step: .05, label: 'header head', unit: 'm' }, Cd: { v: .98, min: .9, max: 1, step: .005, label: 'meter C_d', unit: '' }, C: { v: .6, min: .2, max: 1.2, step: .05, label: 'lift coef.', unit: '' } },
+  plots: [{ label: 'speed (m/s, or kt for the aircraft)', keys: ['v'] }, { label: 'pressure difference (kPa, mm water for the venturi)', keys: ['dp'] }],
+  cam: [0, 1.2, 3], target: [0, 1, 0], integrator: null,
+  reset: () => enter(st),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'bernoulli', DISC = { thumb: 'thumb over the hose: a fast, far jet', angle: 'from waist height the best angle is under 45°', rainbow: 'sun behind: a rainbow in the spray', suck: 'throat below atmospheric: the venturi sucks air in', under: 'blowing under the strip lifts it too', clink: 'blow between the cans and they meet', tas: 'up high the airspeed indicator reads slow', iced: 'iced pitot tube: the airspeed falls to nothing' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false, hiss = null;
+const snd = W.addBtn('♪', 'sounds', () => {
+  if (!actx) { actx = new AudioContext(); const buf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate), d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const src = actx.createBufferSource(); src.buffer = buf; src.loop = true; const bp = actx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1800; bp.Q.value = .7; hiss = actx.createGain(); hiss.gain.value = 0; src.connect(bp).connect(hiss).connect(actx.destination); src.start(); hiss.bp = bp; }
+  actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; if (!soundOn) hiss.gain.value = 0; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+const setHiss = (a, f = 1800) => { if (hiss && soundOn) { hiss.gain.setTargetAtTime(Math.min(.06, a), actx.currentTime, .05); hiss.bp.frequency.setTargetAtTime(f, actx.currentTime, .1); } };
+
+W.floor.material.color.set(0x14141a); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .5, ...o });
+const glassM = new THREE.MeshPhysicalMaterial({ color: 0xd8f0ff, transparent: true, opacity: .18, roughness: .05, depthWrite: false, side: THREE.DoubleSide });
+const waterM = new THREE.MeshStandardMaterial({ color: 0x4a9ad8, transparent: true, opacity: .75, roughness: .2 });
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+let blowing = false;
+
+// =============== 1 · garden hose ===============
+const NOZ = [3, 5, 7, 9, 12];
+const hose = { g: new THREE.Group(), Q: 12, ni: 2, ang: 30, bx: 5, fill: 0, land: [], rb: 0, h: 1 };
+{ const G = hose.g;
+  const lawn = new THREE.Mesh(new THREE.PlaneGeometry(16, 6), M_(0x2a4a24, { roughness: 1 })); lawn.rotation.x = -Math.PI / 2; lawn.position.set(5, .002, 0); lawn.receiveShadow = true; G.add(lawn);
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, 1, 10), M_(0x6a5a4a)); post.position.set(-.15, .5, 0); G.add(post);
+  hose.noz = new THREE.Group(); hose.noz.position.set(0, hose.h, 0); G.add(hose.noz);
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(.012, .02, .14, 16), M_(0x2a8a3a)); body.rotation.z = -Math.PI / 2; body.position.x = .02; hose.noz.add(body);
+  hose.tip = new THREE.Mesh(new THREE.CylinderGeometry(.008, .013, .04, 16), M_(0xd0a030, { metalness: .7 })); hose.tip.rotation.z = -Math.PI / 2; hose.tip.position.x = .11; hose.noz.add(hose.tip);
+  hose.noz.traverse(m => m.userData.noz = true);
+  const pts = []; for (let i = 0; i <= 20; i++) { const t = i / 20; pts.push(new THREE.Vector3(-.05 - t * 1.4, hose.h - Math.sin(t * Math.PI) * .3 - t * .95, Math.sin(t * 3) * .3)); }
+  const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 40, .012, 8), M_(0x2a7a3a)); G.add(tube);
+  hose.bucket = new THREE.Group(); const bk = new THREE.Mesh(new THREE.CylinderGeometry(.16, .13, .28, 24, 1, true), M_(0x3a6ab8, { side: THREE.DoubleSide })); bk.position.y = .14; hose.bucket.add(bk);
+  const bb = new THREE.Mesh(new THREE.CircleGeometry(.13, 24), M_(0x3a6ab8)); bb.rotation.x = -Math.PI / 2; bb.position.y = .005; hose.bucket.add(bb);
+  hose.bw = new THREE.Mesh(new THREE.CylinderGeometry(.145, .13, 1, 24), waterM); hose.bucket.add(hose.bw); G.add(hose.bucket);
+  hose.bucket.traverse(m => m.userData.bucket = true);
+  const N = 500; hose.inst = new THREE.InstancedMesh(new THREE.SphereGeometry(.014, 6, 4), new THREE.MeshStandardMaterial({ color: 0xa8d8ff, transparent: true, opacity: .8 }), N); hose.inst.frustumCulled = false; G.add(hose.inst);
+  hose.P = Array.from({ length: N }, () => ({ p: new THREE.Vector3(0, -9, 0), v: new THREE.Vector3(), on: false }));
+  hose.rain = new THREE.Group(); ['#ff4040', '#ffa040', '#ffff60', '#60ff60', '#60a0ff', '#a060ff'].forEach((c, i) => { const t = new THREE.Mesh(new THREE.TorusGeometry(2.2 - i * .05, .025, 6, 48, Math.PI), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: .0, depthWrite: false })); hose.rain.add(t); });
+  hose.rain.position.set(3, 0, -1); G.add(hose.rain);
+}
+const hoseV = () => { const A = Math.PI * (NOZ[hose.ni] / 2000) ** 2, Ah = Math.PI * (P.hose / 2000) ** 2; let Q = hose.Q / 60000; const Qmax = A * Math.sqrt(2 * 300e3 / (RHO * (1 - (A / Ah) ** 2))); const lim = Q > Qmax; Q = Math.min(Q, Qmax); const v = Q / A, vh = Q / Ah; return { A, Ah, Q, v, vh, dp: .5 * RHO * (v * v - vh * vh), lim }; };
+const reach = (v, th, h) => v * Math.cos(th) / g * (v * Math.sin(th) + Math.sqrt(v * v * Math.sin(th) ** 2 + 2 * g * h));
+const newBucket = () => { hose.bx = Math.round(rnd(2, 9) * 4) / 4; hose.fill = 0; hose.bucket.position.set(hose.bx, 0, 0); };
+newBucket();
+
+// =============== 2 · venturi tube ===============
+const ven = { g: new THREE.Group(), Q: .3, beta: .5, R1: .015, y: .8, dh: 150, h: [0, 0, 0] };
+const VX = [-.25, 0, .28];
+{ const G = ven.g;
+  const bench = new THREE.Mesh(new THREE.BoxGeometry(1.3, .04, .3), M_(0x4a3a2a)); bench.position.y = .6; G.add(bench);
+  ven.mano = VX.map(x => { const t = new THREE.Mesh(new THREE.CylinderGeometry(.006, .006, .9, 12, 1, true), glassM); t.position.set(x, ven.y + .45, 0); G.add(t);
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(.0048, .0048, 1, 10), waterM); G.add(w); return w; });
+  for (let k = 0; k <= 18; k++) { const m = new THREE.Mesh(new THREE.BoxGeometry(k % 2 ? .02 : .04, .0015, .002), new THREE.MeshBasicMaterial({ color: 0x8d8aa8 })); m.position.set(-.38, ven.y + k * .05, -.03); G.add(m); }
+  const board = new THREE.Mesh(new THREE.BoxGeometry(.8, .95, .01), M_(0x1e1e28)); board.position.set(0, ven.y + .47, -.04); G.add(board);
+  ven.valve = new THREE.Group(); ven.valve.position.set(-.5, ven.y, 0); const vb = new THREE.Mesh(new THREE.BoxGeometry(.05, .05, .05), M_(0x8a6a3a, { metalness: .6 })); ven.valve.add(vb);
+  ven.wheel = new THREE.Mesh(new THREE.TorusGeometry(.04, .008, 8, 20), M_(0xc83a2a)); ven.wheel.position.y = .07; ven.wheel.rotation.x = Math.PI / 2; ven.valve.add(ven.wheel); G.add(ven.valve);
+  ven.valve.traverse(m => m.userData.valve = true);
+  const N = 220; ven.inst = new THREE.InstancedMesh(new THREE.SphereGeometry(.003, 5, 4), new THREE.MeshBasicMaterial({ color: 0xcfefff }), N); ven.inst.frustumCulled = false; G.add(ven.inst);
+  ven.P = Array.from({ length: N }, () => ({ x: rnd(-.45, .45), r: Math.sqrt(Math.random()) * .85, a: rnd(0, 6.28) }));
+  ven.bub = new THREE.InstancedMesh(new THREE.SphereGeometry(.0035, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .9 }), 40); ven.bub.frustumCulled = false; G.add(ven.bub);
+  ven.B = Array.from({ length: 40 }, () => ({ x: 9, r: 0, a: 0 }));
+}
+function venR(x) { const r1 = ven.R1, r2 = ven.beta * r1, s = t => t * t * (3 - 2 * t); if (x < -.12) return r1; if (x < -.03) return r1 + (r2 - r1) * s((x + .12) / .09); if (x < .03) return r2; if (x < .2) return r2 + (r1 - r2) * s((x - .03) / .17); return r1; }
+function buildVen() {
+  if (ven.tube) ven.g.remove(ven.tube); const pts = []; for (let i = 0; i <= 90; i++) { const x = -.45 + i * .01; pts.push(new THREE.Vector2(venR(x) + .0015, x)); }
+  ven.tube = new THREE.Mesh(new THREE.LatheGeometry(pts, 32), glassM); ven.tube.rotation.z = -Math.PI / 2; ven.tube.position.y = ven.y; ven.tube.userData.throat = true; ven.g.add(ven.tube);
+  if (!ven.ring) { ven.ring = new THREE.Mesh(new THREE.TorusGeometry(1, .12, 8, 24), M_(0xd0a030, { metalness: .7 })); ven.ring.rotation.y = Math.PI / 2; ven.ring.position.set(0, ven.y, 0); ven.ring.userData.throat = true; ven.g.add(ven.ring); }
+  ven.ring.scale.setScalar(ven.beta * ven.R1 + .003);
+}
+buildVen();
+function venNums() {
+  const Q = ven.Q / 1000, A1 = Math.PI * ven.R1 ** 2, A2 = A1 * ven.beta ** 2, v1 = Q / A1, v2 = Q / A2, H = P.H;
+  const h1 = H - v1 * v1 / (2 * g), h2 = H - v1 * v1 / (2 * g) - (v2 * v2 - v1 * v1) / (2 * g * CDT * CDT), h3 = H - v1 * v1 / (2 * g) - .1 * (v2 - v1) ** 2 / (2 * g);
+  const dp = RHO * g * (h1 - h2), Qm = P.Cd * A2 * Math.sqrt(2 * Math.max(0, dp) / (RHO * (1 - ven.beta ** 4)));
+  return { Q, A1, A2, v1, v2, h1, h2, h3, dp, Qm };
+}
+const CDT = .985; // the tube's true discharge coefficient (friction in the convergent)
+const newDh = () => { ven.dh = Math.round(rnd(60, 450) / 10) * 10; };
+newDh();
+
+// =============== 3 · paper strip ===============
+const strip = { g: new THREE.Group(), v: 8, under: false, th: .9, y: .9 };
+{ const G = strip.g;
+  const book = new THREE.Mesh(new THREE.BoxGeometry(.18, .04, .22), M_(0x7a2a2a)); book.position.set(-.09, strip.y - .02, 0); G.add(book);
+  const table = new THREE.Mesh(new THREE.BoxGeometry(.6, .04, .5), M_(0x4a3a2a)); table.position.set(-.1, strip.y - .06, 0); G.add(table);
+  strip.segs = []; for (let i = 0; i < 16; i++) { const m = new THREE.Mesh(new THREE.BoxGeometry(.0126, .0006, .05), M_(0xf4f0e6, { roughness: .9, side: THREE.DoubleSide })); m.castShadow = true; m.userData.strip = true; G.add(m); strip.segs.push(m); }
+  strip.straw = new THREE.Mesh(new THREE.CylinderGeometry(.004, .004, .2, 10), M_(0xe85a8a)); strip.straw.rotation.z = Math.PI / 2; strip.straw.userData.straw = true; G.add(strip.straw);
+  const N = 120; strip.inst = new THREE.InstancedMesh(new THREE.SphereGeometry(.0018, 4, 3), new THREE.MeshBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: .6 }), N); strip.inst.frustumCulled = false; G.add(strip.inst);
+  strip.P = Array.from({ length: N }, () => ({ s: Math.random(), z: rnd(-.02, .02), o: rnd(-.004, .004) }));
+}
+const PAPER_W = .080 * g; // 80 g/m² paper, N/m²
+
+// =============== 4 · two cans ===============
+const cans = { g: new THREE.Group(), v: 8, gap: .03, x: [0, 0], u: [0, 0], L: .45, m: .015, r: .033, h: .115, top: 1.4, touch: false };
+{ const G = cans.g;
+  const bar = new THREE.Mesh(new THREE.CylinderGeometry(.008, .008, .6, 10), M_(0x8a8a9a, { metalness: .7 })); bar.rotation.z = Math.PI / 2; bar.position.y = cans.top; G.add(bar);
+  [-1, 1].forEach(s => { const leg = new THREE.Mesh(new THREE.CylinderGeometry(.008, .008, cans.top, 10), bar.material); leg.position.set(s * .3, cans.top / 2, 0); G.add(leg); });
+  cans.mesh = [0, 1].map(i => { const c = new THREE.Group(); const b = new THREE.Mesh(new THREE.CylinderGeometry(cans.r, cans.r, cans.h, 28), M_(i ? 0xc83a3a : 0x3a7ac8, { metalness: .8, roughness: .3 })); b.castShadow = true; c.add(b);
+    const tp = new THREE.Mesh(new THREE.CylinderGeometry(cans.r * .92, cans.r * .92, .004, 28), M_(0xcccccc, { metalness: .9, roughness: .2 })); tp.position.y = cans.h / 2; c.add(tp); c.traverse(m => m.userData.can = i); G.add(c); return c; });
+  cans.str = [0, 1].map(() => W.rod(0xdddddd, .0008)); cans.str.forEach(s => { W.scene.remove(s); G.add(s); });
+  cans.straw = new THREE.Mesh(new THREE.CylinderGeometry(.004, .004, .25, 10), M_(0xe8d05a)); cans.straw.rotation.x = Math.PI / 2; cans.straw.position.set(0, cans.top - cans.L - .01, .17); cans.straw.userData.straw = true; G.add(cans.straw);
+}
+const canFx = (v, gap) => P.C * .1 * .5 * RA * v * v * cans.h * cans.r * 2 * Math.exp(-gap / .04); // scripted suction force, 10 % of the face feels the drop
+
+// =============== 5 · pitot tube (real preset) ===============
+const ARC = { stall: 48, white: 85, green: 129, vne: 163 };
+const pit = { g: new THREE.Group(), tas: 100, alt: 3000, iced: 0, heat: false, dpH: 0, tgt: 65, tAlt: 6000, iceRoll: false };
+const isa = hft => { const T = 288.15 - .0065 * hft * FT; return { T, rho: 1.225 * (T / 288.15) ** 4.2559, a: Math.sqrt(1.4 * 287.05 * T) }; };
+{ const G = pit.g, wm = M_(0xe8e8ee, { metalness: .2, roughness: .4 });
+  pit.ac = new THREE.Group(); G.add(pit.ac);
+  const fus = new THREE.Mesh(new THREE.CylinderGeometry(.14, .07, 1.6, 16), wm); fus.rotation.z = Math.PI / 2; pit.ac.add(fus);
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(.14, 16, 10), wm); nose.position.x = .8; nose.scale.set(.8, 1, 1); pit.ac.add(nose);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(.32, .03, 2.4), wm); wing.position.set(.25, .14, 0); pit.ac.add(wing);
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(.2, .02, .7), wm); tail.position.set(-.75, .05, 0); pit.ac.add(tail);
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(.22, .3, .02), wm); fin.position.set(-.75, .2, 0); pit.ac.add(fin);
+  const strut = new THREE.Mesh(new THREE.BoxGeometry(.25, .01, .015), M_(0x666670)); strut.position.set(.3, .11, .5); pit.ac.add(strut);
+  pit.prop = new THREE.Mesh(new THREE.BoxGeometry(.01, .5, .04), M_(0x333338)); pit.prop.position.x = .93; pit.ac.add(pit.prop);
+  pit.tube = new THREE.Mesh(new THREE.CylinderGeometry(.008, .008, .18, 10), M_(0xb0b0b8, { metalness: .8 })); pit.tube.rotation.z = Math.PI / 2; pit.tube.position.set(.42, .08, .7); pit.tube.userData.pitot = true; pit.ac.add(pit.tube);
+  pit.ice = new THREE.Mesh(new THREE.SphereGeometry(.02, 10, 8), new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: .85, roughness: .3 })); pit.ice.position.set(.52, .08, .7); pit.ice.visible = false; pit.ac.add(pit.ice);
+  pit.ac.traverse(m => { m.castShadow = true; if (!m.userData.pitot) m.userData.ac = true; });
+  const N = 60; pit.cl = new THREE.InstancedMesh(new THREE.SphereGeometry(.25, 8, 6), new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: .3, depthWrite: false }), N); pit.cl.frustumCulled = false; G.add(pit.cl);
+  pit.C = Array.from({ length: N }, () => ({ x: rnd(-8, 8), y: rnd(-1.5, 3), z: rnd(-5, -1), s: rnd(.5, 2) }));
+  // airspeed dial
+  const cv = document.createElement('canvas'); cv.width = cv.height = 512; const c = cv.getContext('2d'), cx = 256, R = 230, ang = kt => (-.75 + Math.min(kt, 200) / 200 * 1.5) * Math.PI - Math.PI / 2;
+  c.fillStyle = '#111116'; c.beginPath(); c.arc(cx, cx, 250, 0, 7); c.fill();
+  const arc = (a, b, r, col, w) => { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); c.arc(cx, cx, r, ang(a), ang(b)); c.stroke(); };
+  arc(40, ARC.white, R - 34, '#eeeeee', 12); arc(ARC.stall, ARC.green, R - 18, '#3ac85a', 14); arc(ARC.green, ARC.vne, R - 18, '#e8c83a', 14); arc(ARC.vne, ARC.vne + 1.2, R - 18, '#e83a3a', 22);
+  c.fillStyle = '#ddd'; c.font = '28px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  for (let k = 0; k <= 200; k += 10) { const a = ang(k); c.strokeStyle = '#ddd'; c.lineWidth = k % 20 ? 2 : 4; c.beginPath(); c.moveTo(cx + Math.cos(a) * (R - 4), cx + Math.sin(a) * (R - 4)); c.lineTo(cx + Math.cos(a) * (R - (k % 20 ? 16 : 28)), cx + Math.sin(a) * (R - (k % 20 ? 16 : 28))); c.stroke(); if (k % 40 === 0) c.fillText(k, cx + Math.cos(a) * (R - 62), cx + Math.sin(a) * (R - 62)); }
+  c.font = '22px sans-serif'; c.fillText('airspeed', cx, cx + 70); c.fillText('knots', cx, cx + 98);
+  pit.dial = new THREE.Group(); pit.dial.position.set(-1.6, 1.9, .6); G.add(pit.dial);
+  const face = new THREE.Mesh(new THREE.CircleGeometry(.4, 48), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv) })); pit.dial.add(face);
+  pit.needle = new THREE.Mesh(new THREE.BoxGeometry(.32, .015, .005), new THREE.MeshBasicMaterial({ color: 0xffffff })); pit.needle.geometry.translate(.14, 0, .006); pit.dial.add(pit.needle);
+  pit.ang = ang;
+}
+const newApproach = () => { pit.tAlt = Math.round(rnd(0, 11000) / 500) * 500; pit.tgt = 65; pit.iceRoll = pit.tAlt >= 6000 && Math.random() < 1 / 5; pit.iceT = pit.iceRoll ? rnd(4, 9) : 0; };
+newApproach();
+function pitNums() {
+  const A = isa(pit.alt), v = pit.tas * KT, dpT = .5 * A.rho * v * v;
+  const dp = pit.iced > .5 && !pit.heat ? pit.dpH : dpT;
+  const ias = Math.sqrt(2 * dp / 1.225) / KT, M = v / A.a;
+  return { ...A, v, dpT, dp, ias, M, comp: M * M / 4 };
+}
+
+// =============== stations ===============
+const ST = {
+  hose: { g: hose.g, name: 'garden hose', cam: [4, 2.2, 8], tgt: [4, .6, 0], bar: [2, 30, .5, () => hose.Q, v => hose.Q = v, [6, 12, 20]] },
+  venturi: { g: ven.g, name: 'venturi tube', cam: [.15, 1.25, 1.35], tgt: [0, 1.1, 0], bar: [0, 1.2, .01, () => ven.Q, v => ven.Q = v, [.3, .6, .9]] },
+  strip: { g: strip.g, name: 'paper strip', cam: [.25, 1.05, .55], tgt: [.05, .87, 0], bar: [0, 20, .1, () => strip.v, v => strip.v = v, [5, 10, 15]] },
+  cans: { g: cans.g, name: 'two cans', cam: [.2, 1.15, .9], tgt: [0, .95, 0], bar: [0, 25, .1, () => cans.v, v => cans.v = v, [5, 10, 15, 20]] },
+  pitot: { g: pit.g, name: 'pitot tube · light aircraft', cam: [1.6, 2.2, 4.6], tgt: [-.4, 1.4, 0], bar: [0, 200, 1, () => pit.tas, v => pit.tas = v, [ARC.stall, ARC.green, ARC.vne]] },
+};
+Object.values(ST).forEach(s => { s.g.visible = false; W.scene.add(s.g); });
+let st = 'hose';
+function enter(k) {
+  st = k; Object.entries(ST).forEach(([n, s]) => s.g.visible = n === k); const S = ST[k];
+  W.controls.target.set(...S.tgt); W.camera.position.set(...S.cam);
+  const [mn, mx, step, get] = S.bar; sl.min = mn; sl.max = mx; sl.step = step; sl.value = get(); setTicks(); blowing = false;
+  if (k === 'hose') { hose.rb = Math.random() < 1 / 8 ? 12 : 0; }
+  if (k === 'pitot') { pit.ac.position.y = 1.2; }
+  W.toast(S.name); W.clear();
+}
+function setTicks() { ticksEl.innerHTML = ''; const S = ST[st]; const [mn, mx] = S.bar; S.bar[5].forEach(v => { const i = document.createElement('i'); i.style.left = (v - mn) / (mx - mn) * 100 + '%'; ticksEl.appendChild(i); });
+  if (st === 'pitot') { const i = document.createElement('i'); i.className = 'hot'; i.style.left = Math.min(1, pit.tgt * Math.sqrt(1.225 / isa(pit.tAlt).rho) / 200) * 100 + '%'; ticksEl.appendChild(i); } }
+sl.oninput = () => ST[st].bar[4](+sl.value);
+sl.onchange = () => { const S = ST[st]; for (const v of S.bar[5]) if (Math.abs(+sl.value - v) < (S.bar[1] - S.bar[0]) * .015) { sl.value = v; S.bar[4](v); blip(700, .04); } };
+const syncBar = () => sl.value = ST[st].bar[3]();
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => st === 'hose' ? [hose.noz, hose.bucket] : st === 'venturi' ? [ven.valve, ven.tube, ven.ring] : st === 'strip' ? [strip.straw, ...strip.segs] : st === 'cans' ? [cans.straw, ...cans.mesh] : [pit.ac, pit.tube], {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, 0, 1), -h.point.z),
+  start: (h, e) => { const u = h.object.userData; drg = { u, sx: e.clientX, sy: e.clientY, moved: 0, p0: h.point.clone(), ang: hose.ang, beta: ven.beta, Q: ven.Q, gap: cans.gap, alt: pit.alt };
+    if (u.straw) { blowing = true; } },
+  move: (p, h, e) => {
+    if (!drg) return; const d = drg, u = d.u; d.moved = Math.max(d.moved, Math.hypot(e.clientX - d.sx, e.clientY - d.sy)); if (d.moved < 5) return;
+    if (u.noz) { hose.ang = Math.max(0, Math.min(75, Math.round((d.ang + (d.sy - e.clientY) / 4) / 5) * 5)); }
+    else if (u.throat) { ven.beta = Math.max(.3, Math.min(.8, Math.round((d.beta + (d.sy - e.clientY) / 400) * 20) / 20)); buildVen(); }
+    else if (u.valve) { ven.Q = Math.max(0, Math.min(1.2, Math.round((d.Q + (e.clientX - d.sx) / 300) * 100) / 100)); syncBar(); }
+    else if (u.can !== undefined) { cans.gap = Math.max(.01, Math.min(.08, Math.round((d.gap + (u.can ? 1 : -1) * (p.x - d.p0.x) * 2) * 200) / 200)); }
+    else if (u.ac) { pit.alt = Math.max(0, Math.min(12000, Math.round((d.alt + (d.sy - e.clientY) * 40) / 500) * 500)); setTicks(); }
+  },
+  end: () => { const d = drg; drg = null; if (!d) return; const u = d.u; if (u.straw) blowing = false;
+    if (d.moved < 5) { if (u.noz) { hose.ni = (hose.ni + 1) % NOZ.length; W.toast(`nozzle ${NOZ[hose.ni]} mm${hose.ni === 0 ? ' (a thumb over the end)' : ''}`); blip(500, .05); }
+      else if (u.bucket) newBucket(); else if (u.strip) { strip.under = !strip.under; W.toast(strip.under ? 'blowing under the strip' : 'blowing over the strip'); }
+      else if (u.pitot) heat(); }
+    else if (u.throat) W.toast(`throat β = d/D = ${ven.beta.toFixed(2)}`); else if (u.can !== undefined) W.toast(`gap ${(cans.gap * 100).toFixed(1)} cm`); else if (u.ac) W.toast(`${pit.alt} ft`); },
+});
+function heat() { pit.heat = !pit.heat; W.toast(pit.heat ? 'pitot heat on' : 'pitot heat off'); blip(pit.heat ? 880 : 440, .08); }
+
+// ---------- keyboard ----------
+Object.keys(ST).forEach((k, i) => W.key(String(i + 1), ST[k].name, () => enter(k)));
+W.key('p', 'preset: pitot tube on a light aircraft', () => enter('pitot'));
+W.key('Space', 'blow (strip, cans)', on => { blowing = on; }, true);
+W.key('ArrowUp', 'hose angle up · venturi throat wider · aircraft climbs', () => step(1));
+W.key('ArrowDown', 'hose angle down · throat narrower · aircraft descends', () => step(-1));
+W.key('ArrowLeft', 'hose nozzle smaller · can gap smaller', () => side(-1));
+W.key('ArrowRight', 'hose nozzle larger · can gap larger', () => side(1));
+W.key('b', 'strip: blow over / under', () => { strip.under = !strip.under; W.toast(strip.under ? 'blowing under the strip' : 'blowing over the strip'); });
+W.key('h', 'pitot heat', heat);
+W.key('n', 'new target', () => { if (st === 'hose') newBucket(); else if (st === 'venturi') newDh(); else if (st === 'pitot') { newApproach(); setTicks(); } });
+W.key('Enter', 'call it', callIt);
+function step(d) {
+  if (st === 'hose') hose.ang = Math.max(0, Math.min(75, hose.ang + 5 * d));
+  else if (st === 'venturi') { ven.beta = Math.max(.3, Math.min(.8, Math.round((ven.beta + .05 * d) * 20) / 20)); buildVen(); W.toast(`β = ${ven.beta.toFixed(2)}`); }
+  else if (st === 'pitot') { pit.alt = Math.max(0, Math.min(12000, pit.alt + 500 * d)); W.toast(`${pit.alt} ft`); }
+}
+function side(d) {
+  if (st === 'hose') { hose.ni = Math.max(0, Math.min(NOZ.length - 1, hose.ni + d)); W.toast(`nozzle ${NOZ[hose.ni]} mm`); }
+  else if (st === 'cans') { cans.gap = Math.max(.01, Math.min(.08, cans.gap + .005 * d)); W.toast(`gap ${(cans.gap * 100).toFixed(1)} cm`); }
+}
+function callIt() {
+  if (st === 'venturi') { const n = venNums(), got = (n.h1 - n.h2) * 1000, e = Math.abs(got / ven.dh - 1); if (e < .03) { win(Math.round(15 * (1 - e / .03)) + 3, `Δh ${got.toFixed(0)} mm for ${ven.dh}`); newDh(); } else W.toast(`Δh ${got.toFixed(0)} mm, target ${ven.dh} mm`); }
+  else if (st === 'pitot') { const n = pitNums(); if (Math.abs(pit.alt - pit.tAlt) > 1) { W.toast(`fly at ${pit.tAlt} ft first (↑ ↓)`); return; } const e = Math.abs(n.ias - pit.tgt); if (e <= 2 && !(pit.iced > .5 && !pit.heat)) { win(Math.round(15 - e * 5), `${n.ias.toFixed(1)} kt IAS at ${pit.alt} ft (TAS ${pit.tas} kt)`); newApproach(); setTicks(); } else W.toast(`IAS ${n.ias.toFixed(1)} kt, wanted ${pit.tgt}${pit.iced > .5 && !pit.heat ? ' · the reading is wrong' : ''}`); }
+  else if (st === 'hose') W.toast(`bucket at ${hose.bx} m · reach ${reach(hoseV().v, hose.ang * Math.PI / 180, hose.h).toFixed(2)} m`);
+  else W.toast('hold space to blow');
+}
+
+// ---------- idle ----------
+const idleV = new Drift(0, 1, 4, 10); let idleNext = 0;
+
+// ---------- loop ----------
+enter('hose');
+const dum = new THREE.Object3D(), tv = new THREE.Vector3();
+let emitAcc = 0, lastChk = 0;
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { idleV.update(dt); if (W.t > idleNext) { idleNext = W.t + rnd(12, 25); enter(Object.keys(ST)[Math.floor(Math.random() * 5)]); } const S = ST[st]; S.bar[4](S.bar[0] + (S.bar[1] - S.bar[0]) * (.2 + .6 * idleV.v)); syncBar(); blowing = idleV.v > .4; }
+  let row = { t: W.t, v: 0, dp: 0 }, chk = '', tlt = '', gl = '';
+  if (st === 'hose') {
+    const n = hoseV(), th = hose.ang * Math.PI / 180, R = reach(n.v, th, hose.h), ths = Math.atan(n.v / Math.sqrt(n.v * n.v + 2 * g * hose.h)), Rmax = reach(n.v, ths, hose.h);
+    hose.noz.rotation.z = th; const tipW = new THREE.Vector3(.13, 0, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), th).add(hose.noz.position);
+    hose.tip.scale.set(NOZ[hose.ni] / 7, 1, NOZ[hose.ni] / 7);
+    emitAcc += dt * Math.min(400, n.Q * 60000 * 18);
+    for (const q of hose.P) { if (emitAcc < 1) break; if (q.on) continue; q.on = true; emitAcc -= 1; q.p.copy(tipW); const s = 1 + rnd(-.015, .015), a = th + rnd(-.01, .01); q.v.set(Math.cos(a) * n.v * s, Math.sin(a) * n.v * s, rnd(-.05, .05)); q.p.addScaledVector(q.v, rnd(0, dt)); }
+    emitAcc = Math.min(emitAcc, 5);
+    let landed = 0;
+    hose.P.forEach((q, i) => { if (q.on) { const h = dt; q.p.addScaledVector(q.v, h); q.p.y -= .5 * g * h * h; q.v.y -= g * h; if (q.p.y <= 0) { q.on = false; landed++; hose.land.push(q.p.x); if (hose.land.length > 200) hose.land.shift(); if (Math.abs(q.p.x - hose.bx) < .14 && Math.abs(q.p.z) < .14) hose.fill += .0012 * NOZ[hose.ni] / 7; } }
+      dum.position.copy(q.on ? q.p : tv.set(0, -9, 0)); dum.updateMatrix(); hose.inst.setMatrixAt(i, dum.matrix); });
+    hose.inst.instanceMatrix.needsUpdate = true;
+    hose.bw.scale.y = Math.max(.001, hose.fill * .26); hose.bw.position.y = hose.bw.scale.y / 2 + .005;
+    if (hose.fill >= 1) { win(10, `bucket at ${hose.bx} m filled`); if (hose.ang < 44 && R > .99 * Rmax && hose.bx > .97 * Rmax) found('angle'); newBucket(); }
+    if (hose.ni === 0 && n.Q > .0001) found('thumb');
+    if (hose.rb > 0 && hose.ang > 15 && n.Q > 0) { hose.rb -= dt; hose.rain.position.x = R * .55; hose.rain.children.forEach(m => m.material.opacity = .18 * Math.min(1, hose.rb, 12 - hose.rb)); if (hose.rb < 9) found('rainbow'); } else hose.rain.children.forEach(m => m.material.opacity = 0);
+    setHiss(n.v * .004, 2500);
+    const mean = hose.land.length > 30 ? hose.land.reduce((a, b) => a + b, 0) / hose.land.length : NaN;
+    gl = `fill the bucket at ${hose.bx} m · drag the nozzle to aim, tap it for a smaller hole`;
+    tlt = `${hose.Q.toFixed(1)} L/min · nozzle ${NOZ[hose.ni]} mm · ${hose.ang}° · jet ${n.v.toFixed(1)} m/s · reach ${R.toFixed(2)} m · tap ${(n.dp / 1000).toFixed(0)} kPa of 300 · ${n.lim ? 'FAIL: tap cannot supply' : 'pass'}`;
+    row = { t: W.t, v: n.v, dp: n.dp / 1000 };
+    chk = `Q = ${(n.Q * 60000).toFixed(2)} L/min${n.lim ? ' (limited by 300 kPa mains)' : ''}\nhose ${P.hose} mm: v₁ = Q/A = ${n.vh.toFixed(3)} m/s · nozzle ${NOZ[hose.ni]} mm: v₂ = ${n.v.toFixed(3)} m/s (A₁/A₂ = ${(n.Ah / n.A).toFixed(2)})\nBernoulli: p₁ − p_atm = ½ρ(v₂² − v₁²) = ${(n.dp / 1000).toFixed(2)} kPa · utilisation of a 300 kPa tap ${(n.dp / 3000).toFixed(0)} %\nreach from h = ${hose.h} m at ${hose.ang}°: analytic ${R.toFixed(3)} m · particles land at ${isNaN(mean) ? '—' : mean.toFixed(3) + ' m'} ${Math.abs(mean / R - 1) < .02 ? '✓' : ''}\nbest angle θ* = ${(ths * 180 / Math.PI).toFixed(1)}° (not 45°) · max reach ${Rmax.toFixed(3)} m\nno air drag, no friction loss: real jets fall short`;
+  } else if (st === 'venturi') {
+    const n = venNums(), vs = .25;
+    ven.wheel.rotation.z = ven.Q * 4;
+    ven.mano.forEach((w, i) => { const h = Math.max(0, [n.h1, n.h2, n.h3][i]); w.scale.y = Math.max(.001, h); w.position.set(VX[i], ven.y + h / 2, 0); });
+    ven.P.forEach((q, i) => { const r = venR(q.x), A = Math.PI * r * r; q.x += dt * vs * n.Q / A; if (q.x > .45) q.x -= .9; dum.position.set(q.x, ven.y + Math.cos(q.a) * q.r * r, Math.sin(q.a) * q.r * r); dum.updateMatrix(); ven.inst.setMatrixAt(i, dum.matrix); });
+    ven.inst.instanceMatrix.needsUpdate = true;
+    const suck = n.h2 < 0; ven.B.forEach((b, i) => { if (b.x > .45 && suck && Math.random() < dt * 20) { b.x = 0; b.r = Math.random() * .7; b.a = rnd(0, 6.28); } if (b.x <= .45) b.x += dt * vs * n.Q / (Math.PI * venR(b.x) ** 2); const r = venR(b.x); dum.position.set(b.x <= .45 ? b.x : 9, ven.y + Math.cos(b.a) * b.r * r, Math.sin(b.a) * b.r * r); dum.updateMatrix(); ven.bub.setMatrixAt(i, dum.matrix); });
+    ven.bub.instanceMatrix.needsUpdate = true;
+    if (suck) found('suck'); setHiss(suck ? .03 : n.v2 * .004, 900);
+    const dh = (n.h1 - n.h2) * 1000;
+    gl = `make Δh = ${ven.dh} mm between inlet and throat · enter to call · drag the throat or the valve`;
+    tlt = `Q ${ven.Q.toFixed(2)} L/s · β ${ven.beta.toFixed(2)} · v throat ${n.v2.toFixed(2)} m/s · Δh ${dh.toFixed(0)} mm · meter reads ${(n.Qm * 1000).toFixed(3)} L/s · error ${((n.Qm / n.Q - 1) * 100).toFixed(1)} %${suck ? ' · throat below atmospheric' : ''}`;
+    row = { t: W.t, v: n.v2, dp: dh };
+    chk = `D = ${ven.R1 * 2000} mm, d = ${(ven.R1 * 2000 * ven.beta).toFixed(1)} mm, β = ${ven.beta.toFixed(2)}, header head H = ${P.H} m\nv₁ = ${n.v1.toFixed(3)} m/s, v₂ = ${n.v2.toFixed(3)} m/s (continuity A₁v₁ = A₂v₂)\nheads: h₁ = H − v₁²/2g = ${(n.h1 * 1000).toFixed(1)} mm · h₂ = ${(n.h2 * 1000).toFixed(1)} mm · h₃ = ${(n.h3 * 1000).toFixed(1)} mm (10 % diffuser loss assumed)\nΔh = ${dh.toFixed(1)} mm vs (v₂² − v₁²)/(2g·C_d,true²) = ${((n.v2 ** 2 - n.v1 ** 2) / (2 * g * CDT * CDT) * 1000).toFixed(1)} mm ✓ (ideal ${((n.v2 ** 2 - n.v1 ** 2) / (2 * g) * 1000).toFixed(1)} mm, true C_d ${CDT})\nmeter: Q = C_d A₂ √(2Δp/ρ(1−β⁴)) = ${(n.Qm * 1000).toFixed(4)} L/s with C_d ${P.Cd} vs true ${(n.Q * 1000).toFixed(4)} L/s\ninspector: meter error ${((n.Qm / n.Q - 1) * 100).toFixed(2)} % · ISO 5167 venturi tolerance ≈ ±1 % · ${Math.abs(n.Qm / n.Q - 1) <= .01 || n.Q === 0 ? 'pass' : 'FAIL (set C_d)'}${n.h2 < 0 ? '\nthroat gauge pressure ' + (n.h2 * RHO * g / 1000).toFixed(2) + ' kPa: a side hole here sucks (aspirator, carburettor)' : ''}`;
+  } else if (st === 'strip') {
+    const v = blowing ? strip.v : 0, q = .5 * RA * v * v, s = P.C * q / PAPER_W, th0 = 1.15, thT = th0 * (1 - Math.min(1.15, s));
+    strip.th += (thT - strip.th) * Math.min(1, dt * 6);
+    let x = 0, y = strip.y + .0003; strip.segs.forEach((m, i) => { const a = -strip.th * (.25 + .75 * (i + 1) / 16) ** 1.3; const nx = x + Math.cos(a) * .0125, ny = y + Math.sin(a) * .0125; m.position.set((x + nx) / 2, (y + ny) / 2, 0); m.rotation.z = a; x = nx; y = ny; });
+    const sy = strip.under ? strip.y - .012 : strip.y + .008; strip.straw.position.set(-.13, sy, 0);
+    strip.P.forEach((p, i) => { if (v > 0) { p.s += dt * v * .08; if (p.s > 1) p.s -= 1; } const X = -.03 + p.s * .25, seg = strip.segs[Math.min(15, Math.max(0, Math.floor(X / .0125)))], yb = X < 0 ? sy : seg.position.y + (strip.under ? -.004 : .004); dum.position.set(v > 0 ? X : 9, yb + p.o * (1 + p.s * 2), p.z); dum.updateMatrix(); strip.inst.setMatrixAt(i, dum.matrix); });
+    strip.inst.instanceMatrix.needsUpdate = true;
+    if (strip.under && s > .8) found('under'); setHiss(v * .004, 1400);
+    const vb = Math.sqrt(2 * PAPER_W / (RA * P.C));
+    gl = `hold space or press the straw to blow · tap the strip to blow under it`;
+    tlt = `breath ${strip.v.toFixed(1)} m/s ${blowing ? '(blowing)' : ''} · ½ρv² ${q.toFixed(2)} Pa vs paper ${PAPER_W.toFixed(3)} Pa · strip ${(-strip.th * 180 / Math.PI).toFixed(0)}°`;
+    row = { t: W.t, v, dp: q / 1000 };
+    chk = `paper 80 g/m²: weight per area w = ${PAPER_W.toFixed(3)} N/m²\ndynamic pressure ½ρv² = ${q.toFixed(3)} Pa (ρ_air ${RA})\nlift ≈ C·½ρv² with C = ${P.C} (assumed) → lift/weight = ${s.toFixed(2)}\nstrip level at v = √(2w/ρC) = ${vb.toFixed(2)} m/s\nscripted shape · the real lift comes from the jet bending over the curved strip`;
+  } else if (st === 'cans') {
+    const v = blowing ? cans.v : 0, F0 = canFx(v, cans.gap), w0 = g / cans.L; let F = F0;
+    const nS = Math.ceil(dt / .002), h = dt / nS; for (let k = 0; k < nS; k++) { F = canFx(v, Math.max(.002, cans.gap + cans.x[1] - cans.x[0])); for (let i = 0; i < 2; i++) { const sgn = i ? -1 : 1, a = -w0 * cans.x[i] + sgn * F / cans.m - 1.2 * cans.u[i]; cans.u[i] += a * h; cans.x[i] += cans.u[i] * h; }
+      const gap = cans.gap + cans.x[1] - cans.x[0]; if (gap < 0) { const mid = (cans.x[0] + cans.x[1]) / 2; cans.x[0] = mid + cans.gap / 2 - 1e-5; cans.x[1] = mid - cans.gap / 2 + 1e-5; const vi = cans.u[0] - cans.u[1]; if (vi > .01) { blip(2400 + rnd(-200, 200), .15, Math.min(.08, vi * .3), 'triangle'); if (!cans.touch) { cans.touch = true; found('clink'); win(Math.max(2, Math.round(cans.gap * 300)), `cans met from ${(cans.gap * 100).toFixed(1)} cm`); } } cans.u[0] = cans.u[1] = 0; } }
+    if (!blowing) cans.touch = false;
+    cans.mesh.forEach((c, i) => { const x0 = (i ? 1 : -1) * (cans.gap / 2 + cans.r) + cans.x[i]; const yb = cans.top - cans.L; c.position.set(x0, yb - cans.h / 2, 0); c.rotation.z = -cans.x[i] / cans.L * .3; W.setRod(cans.str[i], new THREE.Vector3((i ? 1 : -1) * (cans.gap / 2 + cans.r), cans.top, 0), new THREE.Vector3(x0, yb, 0)); });
+    setHiss(v * .003, 1200);
+    const xs = F0 * cans.L / (cans.m * g);
+    gl = `make the cans meet · wider gaps score more · drag a can to set the gap`;
+    tlt = `breath ${cans.v.toFixed(1)} m/s ${blowing ? '(blowing)' : ''} · gap ${(cans.gap * 100).toFixed(1)} cm → ${((cans.gap + cans.x[1] - cans.x[0]) * 100).toFixed(1)} cm · pull ${(F * 1000).toFixed(2)} mN`;
+    row = { t: W.t, v, dp: .5 * RA * v * v / 1000 };
+    chk = `can 15 g on a ${cans.L} m string: restoring force m g x / L\nsuction F ≈ C·0.1·½ρv²·(h·2r)·e^(−gap/40 mm) at the set gap = ${(F0 * 1000).toFixed(3)} mN, now ${(F * 1000).toFixed(3)} mN (scripted shape, C = ${P.C})\nstatic swing each x = F L/(m g) = ${(xs * 1000).toFixed(2)} mm vs half gap ${(cans.gap * 500).toFixed(1)} mm (linear estimate, the pull grows as they close) → ${xs * 2 > cans.gap ? 'they meet' : 'they stay apart'}\nsim swing ${(cans.x[0] * 1000).toFixed(2)} mm · pendulum period 2π√(L/g) = ${(2 * Math.PI * Math.sqrt(cans.L / g)).toFixed(3)} s`;
+  } else {
+    if (pit.iceRoll && pit.alt >= 6000 && !pit.heat) { pit.iceT -= dt; if (pit.iceT <= 0 && pit.iced <= .5) { pit.iced = 1; pit.dpH = pitNums().dpT; W.toast('cloud · something is off'); } }
+    if (pit.iced > .5) { if (pit.heat) { pit.iced -= dt * .3; if (pit.iced <= .5) { pit.iced = 0; pit.iceRoll = false; W.toast('pitot clear'); } } else { pit.dpH *= Math.exp(-dt / 3); if (pit.dpH < 5) found('iced'); } }
+    pit.ice.visible = pit.iced > .5; pit.ice.scale.setScalar(Math.max(.3, pit.iced));
+    const n = pitNums(); pit.needle.rotation.z = -pit.ang(n.ias); pit.prop.rotation.x += dt * (20 + pit.tas);
+    pit.ac.position.y += (1.2 + (pit.alt - 6000) / 12000 * .6 - pit.ac.position.y) * Math.min(1, dt * 2); pit.ac.rotation.z = Math.sin(W.t * .7) * .01;
+    pit.C.forEach((c, i) => { c.x -= dt * pit.tas * .05; if (c.x < -8) { c.x = 8; c.y = rnd(-1.5, 3); } dum.position.set(c.x, c.y + 1.2 - (pit.alt - 6000) / 3000, c.z); dum.scale.setScalar(c.s); dum.updateMatrix(); pit.cl.setMatrixAt(i, dum.matrix); }); dum.scale.setScalar(1);
+    pit.cl.instanceMatrix.needsUpdate = true;
+    if (pit.alt >= 8000 && n.v / KT - n.ias > 10 && !(pit.iced > .5)) found('tas');
+    setHiss(pit.tas * .0002, 600);
+    const zone = n.ias < ARC.stall ? 'FAIL: below stall' : n.ias <= ARC.green ? 'pass: green arc' : n.ias <= ARC.vne ? 'caution: yellow arc' : 'FAIL: over V_NE';
+    gl = `approach: ${pit.tgt} kt indicated at ${pit.tAlt} ft · ↑ ↓ or drag the aircraft for height · enter to call`;
+    tlt = `${pit.alt} ft · TAS ${pit.tas} kt · Δp ${(n.dp / 1000).toFixed(3)} kPa · IAS ${n.ias.toFixed(1)} kt · ${zone} (${(n.ias / ARC.vne * 100).toFixed(0)} % V_NE)${pit.heat ? ' · heat on' : ''}`;
+    row = { t: W.t, v: n.ias, dp: n.dp / 1000 };
+    chk = `ISA at ${pit.alt} ft: T = ${n.T.toFixed(2)} K, ρ = ${n.rho.toFixed(4)} kg/m³ (ρ₀ 1.225)\nTAS ${pit.tas} kt = ${n.v.toFixed(2)} m/s → Δp = ½ρv² = ${n.dpT.toFixed(1)} Pa${n.dp !== n.dpT ? ` · tube reads ${n.dp.toFixed(1)} Pa (blocked)` : ''}\nIAS = √(2Δp/ρ₀) = ${n.ias.toFixed(2)} kt · TAS/IAS = ${(n.v / KT / Math.max(n.ias, 1e-6)).toFixed(4)} vs √(ρ₀/ρ) = ${Math.sqrt(1.225 / n.rho).toFixed(4)} ${n.dp === n.dpT && n.ias > 1 ? '✓' : ''}\nMach ${n.M.toFixed(3)} · compressibility would add ≈ M²/4 = ${(n.comp * 100).toFixed(2)} % to Δp (ignored)\ninspector: ${zone} · arcs ${ARC.stall}/${ARC.white}/${ARC.green}/${ARC.vne} kt`;
+  }
+  goal(gl); tl.textContent = tlt; W.record(row);
+  if (W.t < lastChk) { lastChk = 0; idleNext = 0; }
+  if (W.t - lastChk > .3) { lastChk = W.t; W.check(chk); }
+});
+</script></body></html>

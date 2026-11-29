@@ -1,0 +1,272 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="10" max="150" step="1" value="40"><span id="sv">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const EA = 2e4, ZS = .45;
+const W = world({
+  title: 'Trusses', line: 'tap two joints to add a stick, tap a stick to remove it · tap a joint twice to drop a weight · tap a support to pin it · tap the truck to drive',
+  eq: '$$\\text{joint } k:\\;\\sum_{e\\ni k}N_e\\,\\hat{\\mathbf e}_{k\\to}+\\mathbf R_k+\\mathbf F_k=\\mathbf 0\\qquad(2j\\text{ equations})$$$$m+r=2j\\;\\text{(determinate)},\\quad m+r<2j\\;\\text{(mechanism)},\\quad m+r>2j\\;\\text{(redundant)}$$$$K\\mathbf u=\\mathbf F,\\quad N_e=\\frac{EA}{L_e}\\,\\hat{\\mathbf e}\\cdot(\\mathbf u_j-\\mathbf u_i)$$$$\\text{fails if }N_e>T_{\\max}\\;\\text{or}\\;-N_e>P_{cr}=\\frac{\\pi^2EI}{L_e^2}$$',
+  notes: 'Pin-jointed plane truss, small displacements. The live solution uses the direct stiffness method (works for determinate and redundant trusses; a singular stiffness matrix means a mechanism). Tension is blue, compression red, brightness ∝ |N| / capacity. When m + r = 2j and the truss is stable, the check also solves the 2j × 2j method-of-joints system directly — without any stiffness — and compares; it always checks global equilibrium (ΣFx, ΣFy, ΣM about the pin) with the reactions. The truck puts half its weight on each axle; an axle on a deck stick is shared between its two joints by the lever rule. Self-weight of the sticks is neglected; the drawn deflection is exaggerated.<br><br><b>in the world</b> · pratt and howe trusses carried 19th-century railways (pratt: verticals in compression, diagonals in tension; howe: the reverse, suited to timber diagonals) · warren girders in steel rail and road bridges and crane jibs · king-post and fink trusses in house roofs · the eiffel tower is a three-dimensional lattice truss. preset 6 is a 60 m single-track pratt rail span (10 m panels, 10 m deep) as a 1 : 10 model with the truck at 120 N; forces in a determinate truss scale with load, so the check also restates the largest member force for a 4000 kN train on the full-size span. The check reports utilisation and a safety factor like an inspection sheet.',
+  params: { Tmax: { v: 90, min: 20, max: 300, step: 5, label: 'stick tension limit', unit: 'N' }, EI: { v: 20, min: 1, max: 60, step: .5, label: 'stick EI', unit: 'N·m²' }, amp: { v: 40, min: 0, max: 200, step: 5, label: 'deflection ×', unit: '' }, speed: { v: .8, min: .2, max: 2, step: .1, label: 'truck speed', unit: 'm/s' } },
+  plots: [{ label: 'largest tension and compression (N)', keys: ['Nt', 'Nc'] }, { label: 'mid-span deflection (mm)', keys: ['dmid'] }],
+  cam: [0, 1.4, 9.5], target: [0, .5, 0], integrator: null,
+  reset: () => { preset(0); clearWeights(); stopRun(); },
+});
+const { P } = W;
+
+// ---------- discoveries & score ----------
+const PAGE = 'truss', DISC = { zero: 'a stick that carries nothing', fold: 'not enough sticks: it folds', redundant: 'more sticks than needed, and it still works', buckle: 'a stick buckled', tear: 'a stick pulled apart', splash: 'the truck in the river', lean: 'across on 15 sticks or fewer', pins: 'two pins: one reaction too many' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- scenery ----------
+W.grid.visible = false; W.floor.position.y = -2.6; W.floor.material.color.set(0x0d1a12);
+const water = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), new THREE.MeshStandardMaterial({ color: 0x1c4a6a, roughness: .15, metalness: .2, transparent: true, opacity: .85 })); water.rotation.x = -Math.PI / 2; water.position.y = -2.3; W.scene.add(water);
+for (const s of [-1, 1]) { const b = new THREE.Mesh(new THREE.BoxGeometry(5, 2.6, 4), W.mat(0x4a3b2a, { metalness: 0, roughness: .95 })); b.position.set(s * 5.5, -1.3, 0); b.receiveShadow = true; W.scene.add(b);
+  const road = new THREE.Mesh(new THREE.BoxGeometry(5, .04, 1), W.mat(0x3a3a40, { metalness: 0 })); road.position.set(s * 5.5, .01, 0); W.scene.add(road); }
+
+// ---------- joints ----------
+const J = [];
+for (let i = 0; i < 7; i++) J.push({ x: i - 3, y: 0 });
+for (let i = 0; i < 7; i++) J.push({ x: i - 3, y: 1 });
+for (let i = 0; i < 3; i++) J.push({ x: i - 1, y: 2 });
+const NJ = J.length, D = i => i, T = i => 7 + i, A = i => 14 + i, PIN = 0, ROL = 6;
+const jGeo = new THREE.SphereGeometry(.07, 14, 10), jMat = W.mat(0x8a8aa0, { metalness: .6 }), jSel = W.mat(0xffe08a, { metalness: .4, emissive: 0x443300 }), jCur = W.mat(0x8fb8ff, { emissive: 0x112244 });
+const jm = J.map((p, k) => { const g = new THREE.Group(); for (const z of [-ZS, ZS]) { const m = new THREE.Mesh(jGeo, jMat); m.position.z = z; m.userData.j = k; g.add(m); } const hit = new THREE.Mesh(new THREE.CylinderGeometry(.18, .18, 2 * ZS + .3, 8), new THREE.MeshBasicMaterial({ visible: false })); hit.rotation.x = Math.PI / 2; hit.userData.j = k; g.add(hit); g.userData.hit = hit; W.scene.add(g); return g; });
+// supports
+let pinPin = false;
+const supM = W.mat(0x6a7a8a, { metalness: .5 });
+const sup = [PIN, ROL].map(k => { const g = new THREE.Group(); for (const z of [-ZS, ZS]) { const tri = new THREE.Mesh(new THREE.ConeGeometry(.16, .22, 3), supM); tri.position.set(0, -.12, z); g.add(tri); const rl = new THREE.Mesh(new THREE.CylinderGeometry(.05, .05, .12, 10), supM); rl.rotation.x = Math.PI / 2; rl.position.set(0, -.27, z); rl.userData.roller = true; g.add(rl); } g.position.set(J[k].x, J[k].y, 0); g.userData.sup = k; g.traverse(m => m.userData.sup = k); W.scene.add(g); return g; });
+function setSupports() { sup[0].traverse(m => { if (m.userData.roller) m.visible = false; }); sup[1].traverse(m => { if (m.userData.roller) m.visible = !pinPin; }); }
+
+// ---------- members ----------
+let mem = []; // {a,b,meshes:[2],broken}
+const rodGeo = new THREE.CylinderGeometry(.035, .035, 1, 8);
+const key2 = (a, b) => a < b ? a + ',' + b : b + ',' + a;
+function addMem(a, b) {
+  if (a === b) return; const k = key2(a, b); const ex = mem.find(e => e.k === k); if (ex) { removeMem(ex); return; }
+  const L = Math.hypot(J[a].x - J[b].x, J[a].y - J[b].y); if (L > 2.3) { W.toast('too long for one stick'); return; }
+  const e = { a, b, k, L, N: 0, broken: false, meshes: [] };
+  for (const z of [-ZS, ZS]) { const m = new THREE.Mesh(rodGeo, new THREE.MeshStandardMaterial({ color: 0xc8b48a, roughness: .7 })); m.castShadow = true; m.userData.e = e; m.userData.z = z; W.scene.add(m); e.meshes.push(m); }
+  mem.push(e); dirty = true; blip(520 + mem.length * 8, .05, .04, 'triangle');
+}
+function removeMem(e) { e.meshes.forEach(m => { W.scene.remove(m); m.material.dispose(); }); mem = mem.filter(q => q !== e); dirty = true; blip(300, .05); }
+function clearMem() { [...mem].forEach(removeMem); }
+const PRESETS = [
+  { name: 'pratt', m: () => { const L = []; for (let i = 0; i < 6; i++) L.push([D(i), D(i + 1)]); for (let i = 1; i < 5; i++) L.push([T(i), T(i + 1)]); for (let i = 1; i < 6; i++) L.push([D(i), T(i)]); L.push([D(0), T(1)], [D(6), T(5)], [T(1), D(2)], [T(2), D(3)], [T(4), D(3)], [T(5), D(4)]); return L; } },
+  { name: 'warren', m: () => { const L = []; for (let i = 0; i < 6; i++) L.push([D(i), D(i + 1)]); L.push([T(1), T(3)], [T(3), T(5)], [D(0), T(1)], [T(1), D(2)], [D(2), T(3)], [T(3), D(4)], [D(4), T(5)], [T(5), D(6)], [D(1), T(1)], [D(3), T(3)], [D(5), T(5)]); return L; } },
+  { name: 'howe', m: () => { const L = []; for (let i = 0; i < 6; i++) L.push([D(i), D(i + 1)]); for (let i = 1; i < 5; i++) L.push([T(i), T(i + 1)]); for (let i = 1; i < 6; i++) L.push([D(i), T(i)]); L.push([D(0), T(1)], [D(6), T(5)], [D(1), T(2)], [D(2), T(3)], [D(4), T(3)], [D(5), T(4)]); return L; } },
+  { name: 'king post', m: () => { const L = []; for (let i = 0; i < 6; i++) L.push([D(i), D(i + 1)]); L.push([D(0), T(1)], [T(1), A(0)], [A(0), A(1)], [A(1), A(2)], [A(2), T(5)], [T(5), D(6)], [D(1), T(1)], [D(5), T(5)], [T(1), D(2)], [T(5), D(4)], [D(2), A(0)], [D(4), A(2)], [D(3), A(1)], [D(2), A(1)], [D(4), A(1)]); return L; } },
+  { name: 'deck only', m: () => { const L = []; for (let i = 0; i < 6; i++) L.push([D(i), D(i + 1)]); return L; } },
+];
+PRESETS.push({ name: 'rail span 1:10 · 60 m pratt', m: PRESETS[0].m, w: 120 });
+function preset(n) { if (PRESETS[n].w) { TW = PRESETS[n].w; sl.value = TW; sl.oninput(); } clearMem(); PRESETS[n].m().forEach(([a, b]) => addMem(a, b)); W.toast(PRESETS[n].name + ` · ${mem.length} sticks`); }
+
+// ---------- loads ----------
+const wts = new Array(NJ).fill(0), WT = 10; let wMeshes = [];
+const crateM = W.mat(0x9a6a3a, { metalness: 0, roughness: .9 });
+function addWeight(k) { if (wts[k] >= 4) { W.toast('four weights is the most'); return; } wts[k]++; drawWeights(); dirty = true; blip(200, .1, .06, 'square'); }
+function clearWeights() { wts.fill(0); drawWeights(); dirty = true; }
+function drawWeights() { wMeshes.forEach(m => W.scene.remove(m)); wMeshes = []; wts.forEach((n, k) => { for (let i = 0; i < n; i++) { const c = new THREE.Mesh(new THREE.BoxGeometry(.22, .16, .22), crateM); c.castShadow = true; c.userData.wj = k; c.userData.wi = i; W.scene.add(c); wMeshes.push(c); } }); }
+
+// truck
+const truck = new THREE.Group(); W.scene.add(truck);
+{ const y = W.mat(0xf2c230, { metalness: .2 }), dk = W.mat(0x222228), add = (g, m, x, yy, z) => { const o = new THREE.Mesh(g, m); o.position.set(x, yy, z); o.castShadow = true; truck.add(o); return o; };
+  add(new THREE.BoxGeometry(.7, .06, .44), dk, 0, .14, 0); add(new THREE.BoxGeometry(.22, .24, .4), y, .26, .3, 0); add(new THREE.BoxGeometry(.1, .12, .38), new THREE.MeshStandardMaterial({ color: 0x9ad0ff, roughness: .1 }), .34, .33, 0);
+  truck.userData.cargo = add(new THREE.BoxGeometry(.44, .26, .42), W.mat(0xd0402a, { metalness: .1 }), -.1, .3, 0);
+  for (const x of [-.25, .25]) for (const z of [-.22, .22]) { const w = add(new THREE.CylinderGeometry(.08, .08, .06, 14), dk, x, .08, z); w.rotation.x = Math.PI / 2; } }
+truck.traverse(m => m.userData.truck = true);
+const AX = .25; // half axle spacing
+let tx = -4.6, running = false, fail = null, failT = 0, ty = 0, tvy = 0, troll = 0;
+function startRun() { if (fail) return; running = true; tx = Math.min(tx, -3.6); blip(400, .1); }
+function stopRun() { running = false; tx = -4.6; ty = 0; tvy = 0; troll = 0; truck.rotation.set(0, 0, 0); }
+function toggleRun() { if (running) { running = false; W.toast('stopped'); } else startRun(); }
+
+// ---------- solvers ----------
+let dirty = true, sol = null;
+function gauss(Am, b) { // in place, partial pivoting; returns null if singular
+  const n = b.length; let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, Math.abs(Am[i][i]));
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(Am[r][c]) > Math.abs(Am[p][c])) p = r;
+    if (Math.abs(Am[p][c]) < 1e-9 * (mx || 1)) return null;
+    [Am[c], Am[p]] = [Am[p], Am[c]]; [b[c], b[p]] = [b[p], b[c]];
+    for (let r = c + 1; r < n; r++) { const f = Am[r][c] / Am[c][c]; if (!f) continue; for (let k = c; k < n; k++) Am[r][k] -= f * Am[c][k]; b[r] -= f * b[c]; }
+  }
+  const x = new Float64Array(n); for (let r = n - 1; r >= 0; r--) { let s = b[r]; for (let k = r + 1; k < n; k++) s -= Am[r][k] * x[k]; x[r] = s / Am[r][r]; } return x;
+}
+const live = () => mem.filter(e => !e.broken);
+function fixedDofs() { const f = new Set([2 * PIN, 2 * PIN + 1, 2 * ROL + 1]); if (pinPin) f.add(2 * ROL); return f; }
+function structure() {
+  const ms = live(), used = new Set(); ms.forEach(e => { used.add(e.a); used.add(e.b); });
+  const fx = fixedDofs(), react = [...fx].filter(d => used.has(d >> 1));
+  return { ms, used, fx, react, j: used.size, m: ms.length, r: react.length };
+}
+function solve(F) {
+  const S = structure(), idx = new Map(); let n = 0;
+  for (const k of S.used) for (const d of [2 * k, 2 * k + 1]) if (!S.fx.has(d)) idx.set(d, n++);
+  const K = Array.from({ length: n }, () => new Float64Array(n)), f = new Float64Array(n);
+  for (const [d, i] of idx) f[i] = F[d];
+  for (const e of S.ms) { const dx = J[e.b].x - J[e.a].x, dy = J[e.b].y - J[e.a].y, L = Math.hypot(dx, dy), c = dx / L, s = dy / L, k = EA / L; e.c = c; e.s = s; e.L = L;
+    const ds = [2 * e.a, 2 * e.a + 1, 2 * e.b, 2 * e.b + 1], v = [-c, -s, c, s];
+    for (let p = 0; p < 4; p++) { const ip = idx.get(ds[p]); if (ip === undefined) continue; for (let q = 0; q < 4; q++) { const iq = idx.get(ds[q]); if (iq !== undefined) K[ip][iq] += k * v[p] * v[q]; } } }
+  // loads on joints that are not part of the structure cannot be carried
+  let orphan = false; for (let k = 0; k < NJ; k++) if ((F[2 * k] || F[2 * k + 1]) && !S.used.has(k)) orphan = true;
+  const x = n ? gauss(K, f) : new Float64Array(0);
+  if (!x || orphan) return { ok: false, S };
+  const u = new Float64Array(2 * NJ); for (const [d, i] of idx) u[d] = x[i];
+  for (const e of S.ms) e.N = EA / e.L * (e.c * (u[2 * e.b] - u[2 * e.a]) + e.s * (u[2 * e.b + 1] - u[2 * e.a + 1]));
+  // reactions from joint equilibrium at supports
+  const R = {}; for (const d of S.react) { const k = d >> 1, ax = d & 1; let s = F[d]; for (const e of S.ms) { if (e.a === k) s += e.N * (ax ? e.s : e.c); if (e.b === k) s -= e.N * (ax ? e.s : e.c); } R[d] = -s; }
+  return { ok: true, S, u, R };
+}
+function methodOfJoints(S, F) { // equilibrium matrix only, no stiffness
+  const rows = [...S.used].flatMap(k => [2 * k, 2 * k + 1]), cols = S.ms.length + S.react.length;
+  if (rows.length !== cols) return null;
+  const ri = new Map(rows.map((d, i) => [d, i])), Am = rows.map(() => new Float64Array(cols)), b = new Float64Array(rows.length);
+  S.ms.forEach((e, c) => { Am[ri.get(2 * e.a)][c] += e.c; Am[ri.get(2 * e.a + 1)][c] += e.s; Am[ri.get(2 * e.b)][c] -= e.c; Am[ri.get(2 * e.b + 1)][c] -= e.s; });
+  S.react.forEach((d, c) => { Am[ri.get(d)][S.ms.length + c] = 1; });
+  rows.forEach((d, i) => b[i] = -F[d]);
+  return gauss(Am, b);
+}
+
+// ---------- slider: truck weight ----------
+const sl = document.getElementById('sl'), sv = document.getElementById('sv'), ticksEl = document.getElementById('ticks');
+for (let a = 20; a < 150; a += 10) { const i = document.createElement('i'); i.style.left = (a - 10) / 140 * 100 + '%'; ticksEl.appendChild(i); }
+let TW = 40; sl.oninput = () => { TW = +sl.value; truck.userData.cargo.scale.y = .5 + TW / 60; };
+sl.onchange = () => { const r = Math.round(TW / 10) * 10; if (Math.abs(r - TW) <= 2) { TW = r; sl.value = r; sl.oninput(); } };
+sl.oninput();
+
+// ---------- pointer ----------
+let selJ = -1, cur = 10, tapAt = null;
+function tapJoint(k) {
+  if (selJ === -1) { selJ = k; blip(800, .04); return; }
+  if (selJ === k) { addWeight(k); selJ = -1; return; }
+  addMem(selJ, k); selJ = -1;
+}
+function toggleSupport() { pinPin = !pinPin; setSupports(); dirty = true; W.toast(pinPin ? 'pin + pin' : 'pin + roller'); if (pinPin) found('pins'); }
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  if (W.pick(e, [truck])) { toggleRun(); return; }
+  const hs = W.pick(e, sup); if (hs) { toggleSupport(); return; }
+  const hw = W.pick(e, wMeshes); if (hw) { wts[hw.object.userData.wj]--; drawWeights(); dirty = true; return; }
+  const hj = W.pick(e, jm.map(g => g.userData.hit)); if (hj) { cur = hj.object.userData.j; tapJoint(cur); return; }
+  const hm = W.pick(e, mem.flatMap(q => q.meshes)); if (hm) { removeMem(hm.object.userData.e); return; }
+  selJ = -1;
+});
+function moveCur(dx, dy) { let best = -1, bs = 1e9; J.forEach((p, k) => { const vx = p.x - J[cur].x, vy = p.y - J[cur].y, along = vx * dx + vy * dy, perp = Math.abs(vx * dy - vy * dx); if (along <= .01) return; const s = along + 2.5 * perp; if (s < bs) { bs = s; best = k; } }); if (best >= 0) cur = best; }
+W.addBtn('drive', 'drive the truck (Space)', toggleRun);
+W.addBtn('clear', 'remove all sticks but the deck (X)', () => preset(4));
+W.addBtn('support', 'roller ↔ pin (F)', toggleSupport);
+W.key('Space', 'drive / stop the truck', toggleRun);
+W.key('ArrowLeft', 'cursor left', () => moveCur(-1, 0)); W.key('ArrowRight', 'cursor right', () => moveCur(1, 0));
+W.key('ArrowUp', 'cursor up', () => moveCur(0, 1)); W.key('ArrowDown', 'cursor down', () => moveCur(0, -1));
+W.key('Enter', 'tap the joint under the cursor (twice: weight)', () => tapJoint(cur));
+W.key('w', 'drop a weight at the cursor', () => addWeight(cur));
+W.key('c', 'clear the weights', clearWeights);
+W.key('x', 'keep only the deck', () => preset(4));
+W.key('f', 'roller ↔ pin', toggleSupport);
+PRESETS.forEach((p, i) => W.key(String(i + 1), p.name, () => preset(i)));
+
+// ---------- loop ----------
+preset(0); setSupports();
+const va = new THREE.Vector3(), vb = new THREE.Vector3();
+let idleT = 0, lastS = null, dmid = 0, failLog = [];
+function axleLoads(F) { // returns false if an axle has no road
+  for (const xa of [tx - AX, tx + AX]) {
+    if (xa <= -3 || xa >= 3) continue; const i = Math.min(5, Math.floor(xa + 3)), t = xa + 3 - i;
+    if (!mem.some(e => !e.broken && e.k === key2(D(i), D(i + 1)))) return false;
+    F[2 * D(i) + 1] -= TW / 2 * (1 - t); F[2 * D(i + 1) + 1] -= TW / 2 * t;
+  }
+  return true;
+}
+W.run(dt => {
+  // idle: pick a design, drive, sometimes drop a weight
+  if (W.idle) { idleT += dt; if (!running && !fail && idleT > rnd(3, 8)) { idleT = 0; if (Math.random() < .4) preset(Math.floor(Math.random() * 4)); TW = Math.round(rnd(20, 110)); sl.value = TW; sl.oninput(); if (Math.random() < .3) addWeight(D(1 + Math.floor(Math.random() * 5))); startRun(); } }
+  const F = new Float64Array(2 * NJ); wts.forEach((n, k) => F[2 * k + 1] -= n * WT);
+  if (running && !fail) tx += P.speed * dt;
+  let road = true; if (!fail) road = axleLoads(F);
+  if (!fail && !road) { fail = 'no road'; failT = 0; W.toast('no deck stick there'); }
+  sol = fail ? null : solve(F);
+  if (!fail && sol && !sol.ok && (running && tx > -3.3 || wts.some(n => n))) { fail = 'fold'; failT = 0; found('fold'); W.toast('mechanism — it folds'); blip(90, .5, .1, 'sawtooth'); }
+  // failures
+  if (sol && sol.ok) for (const e of sol.S.ms) { const Pcr = Math.PI * Math.PI * P.EI / (e.L * e.L);
+    if (e.N > P.Tmax || -e.N > Pcr) { failLog.unshift(`(${J[e.a].x},${J[e.a].y})–(${J[e.b].x},${J[e.b].y}) ${e.N > 0 ? 'tore' : 'buckled'} at ${Math.abs(e.N).toFixed(1)} N, truck at x=${tx.toFixed(2)} m, ${TW} N`); failLog.length = Math.min(4, failLog.length); }
+    if (e.N > P.Tmax) { e.broken = true; e.how = 'tear'; found('tear'); W.toast(`a stick pulled apart at ${e.N.toFixed(0)} N`); blip(1600, .15, .06, 'square'); }
+    else if (-e.N > Pcr) { e.broken = true; e.how = 'buckle'; found('buckle'); W.toast(`a ${e.L.toFixed(2)} m stick buckled at ${(-e.N).toFixed(0)} N (P_cr ${Pcr.toFixed(0)} N)`); blip(150, .3, .08, 'sawtooth'); } }
+  // truck & collapse
+  if (fail) { failT += dt; if (tx > -3.2 && tx < 3.2) { tvy -= 9.81 * dt; ty = Math.max(-2.3, ty + tvy * dt); troll += dt * .8; if (ty <= -2.29 && !truck.userData.splashed) { truck.userData.splashed = true; found('splash'); blip(80, .6, .12, 'sawtooth'); } } if (failT > 3.2) { fail = null; mem.forEach(e => { if (e.broken) e.broken = false; }); truck.userData.splashed = false; stopRun(); W.toast('rebuilt'); } }
+  else if (running && tx > 3.7) { const m = live().length, pts = Math.max(1, Math.round(10 * TW / m)); win(pts, `${TW} N across on ${m} sticks`); if (m <= 15) found('lean'); const S = structure(); if (S.m + S.r > 2 * S.j) found('redundant'); stopRun(); }
+  truck.position.set(tx, ty + (sol?.ok && tx > -3 && tx < 3 ? -P.amp * Math.max(0, -(sol.u[2 * D(Math.min(5, Math.max(0, Math.floor(tx + 3)))) + 1] || 0)) : 0), 0); truck.rotation.z = -troll;
+  // draw joints / members (deflected)
+  const amp = P.amp, U = sol && sol.ok ? sol.u : null, pos = k => { const fall = fail && k !== PIN && k !== ROL && failT > .2 ? Math.min(2.4, 4.9 * (failT - .2) ** 2) * (1 - Math.abs(J[k].x) / 3.5) : 0; return [J[k].x + (U ? U[2 * k] * amp : 0), J[k].y + (U ? U[2 * k + 1] * amp : 0) - fall]; };
+  const S = structure();
+  jm.forEach((g, k) => { const [x, y] = pos(k); g.position.set(x, y, 0); const on = S.used.has(k); g.children.forEach(m => { if (m !== g.userData.hit) { m.material = k === selJ ? jSel : k === cur ? jCur : jMat; m.scale.setScalar(on || k === selJ || k === cur ? 1 : .6); } }); });
+  let Nt = 0, Nc = 0;
+  for (const e of mem) { const [xa, ya] = pos(e.a), [xb, yb] = pos(e.b);
+    for (const m of e.meshes) { m.visible = !e.broken || failT < .15; va.set(xa, ya, m.userData.z); vb.set(xb, yb, m.userData.z); W.setRod(m, va, vb);
+      const Pcr = Math.PI * Math.PI * P.EI / (e.L * e.L), u = e.N > 0 ? e.N / P.Tmax : -e.N / Pcr, live_ = sol?.ok && Math.abs(e.N) > 1e-6;
+      if (!live_) m.material.color.set(0xc8b48a), m.material.emissive?.set(0); else { m.material.color.setHSL(e.N > 0 ? .6 : 0, .8, .35 + .3 * Math.min(1, u)); m.material.emissive.setHSL(e.N > 0 ? .6 : 0, 1, .25 * Math.min(1, u) ** 2); } }
+    if (sol?.ok) { Nt = Math.max(Nt, e.N); Nc = Math.max(Nc, -e.N); } }
+  // weights
+  wMeshes.forEach(c => { const [x, y] = pos(c.userData.wj); c.position.set(x, y - .2 - c.userData.wi * .17, 0); });
+  sup.forEach((g, i) => g.position.set(...pos(i ? ROL : PIN), 0));
+  // zero-force members while loaded
+  const loaded = F.some(v => v !== 0);
+  if (sol?.ok && loaded && running) { const tot = Math.abs(F.reduce((a, b) => a + b, 0)); if (sol.S.ms.some(e => Math.abs(e.N) < 1e-7 * tot)) found('zero'); }
+  // game + bar
+  const det = S.m + S.r - 2 * S.j;
+  goal(`carry the truck across with the fewest sticks<br>${S.m} sticks · ${TW} N → ${Math.max(1, Math.round(10 * TW / Math.max(1, S.m)))} pts if it makes it`);
+  sv.textContent = `truck ${TW} N · m + r = ${S.m} + ${S.r} ${det === 0 ? '=' : det > 0 ? '>' : '<'} 2j = ${2 * S.j}${det < 0 ? ' · mechanism' : det > 0 ? ' · redundant' : ''}${fail ? ' · ' + fail : ''}`;
+  dmid = U ? -U[2 * D(3) + 1] * 1000 : 0;
+  W.record({ t: W.t, Nt, Nc, dmid });
+  // check (throttled)
+  W.t += dt;
+  if (W.t - (lastS || 0) > .25) { lastS = W.t;
+    let c = `joints j = ${S.j}, sticks m = ${S.m}, reactions r = ${S.r}: m + r ${det === 0 ? '= 2j (statically determinate)' : det > 0 ? `− 2j = ${det} (redundant, indeterminate)` : `− 2j = ${det} (mechanism)`}\n`;
+    if (!sol?.ok) c += fail ? `failed: ${fail}\n` : 'stiffness matrix singular or load on a loose joint: no equilibrium (mechanism)\n';
+    else {
+      let fx = 0, fy = 0, mz = 0; for (let k = 0; k < NJ; k++) { fx += F[2 * k]; fy += F[2 * k + 1]; mz += (J[k].x - J[PIN].x) * F[2 * k + 1] - (J[k].y - J[PIN].y) * F[2 * k]; }
+      for (const d in sol.R) { const k = d >> 1; if (d & 1) { fy += sol.R[d]; mz += (J[k].x - J[PIN].x) * sol.R[d]; } else { fx += sol.R[d]; mz -= (J[k].y - J[PIN].y) * sol.R[d]; } }
+      c += `reactions: ${Object.entries(sol.R).map(([d, v]) => `${(d & 1) ? 'R' + 'y' : 'Rx'}@(${J[d >> 1].x},${J[d >> 1].y}) = ${v.toFixed(2)} N`).join(', ')}\nglobal: ΣFx = ${fx.toExponential(1)} N, ΣFy = ${fy.toExponential(1)} N, ΣM_pin = ${mz.toExponential(1)} N·m\n`;
+      let worst = 0; for (const k of sol.S.used) for (const ax of [0, 1]) { if (sol.S.fx.has(2 * k + ax)) continue; let s = F[2 * k + ax]; for (const e of sol.S.ms) { if (e.a === k) s += e.N * (ax ? e.s : e.c); if (e.b === k) s -= e.N * (ax ? e.s : e.c); } worst = Math.max(worst, Math.abs(s)); }
+      c += `joint residual max |Σ| (free joints) = ${worst.toExponential(1)} N\n`;
+      if (det === 0) { const x = methodOfJoints(sol.S, F); if (x) { let dm = 0; sol.S.ms.forEach((e, i) => dm = Math.max(dm, Math.abs(x[i] - e.N))); c += `method of joints (2j×2j, no stiffness) vs stiffness: max |ΔN| = ${dm.toExponential(1)} N\n`; } else c += 'method of joints: equilibrium matrix singular (unstable geometry)\n'; }
+      else if (det > 0) c += `redundant: forces depend on stiffness — method of joints alone cannot fix them\n`;
+      const top = [...sol.S.ms].sort((a, b) => Math.abs(b.N) - Math.abs(a.N)).slice(0, 4);
+      c += 'largest: ' + top.map(e => `(${J[e.a].x},${J[e.a].y})–(${J[e.b].x},${J[e.b].y}) ${e.N >= 0 ? 'T' : 'C'} ${Math.abs(e.N).toFixed(1)} N / ${e.N >= 0 ? P.Tmax : (Math.PI ** 2 * P.EI / e.L ** 2).toFixed(0)}`).join('\n         ') + `\nmid-span deflection ${dmid.toFixed(3)} mm`;
+      const uMax = Math.max(0, ...sol.S.ms.map(e => e.N > 0 ? e.N / P.Tmax : -e.N / (Math.PI ** 2 * P.EI / e.L ** 2)));
+      c += `\ninspection: utilisation ${(uMax * 100).toFixed(0)}% of capacity, safety factor ${uMax > 0 ? (1 / uMax).toFixed(2) : '∞'} → ${uMax <= 1 / 1.5 ? 'pass (≥ 1.5)' : uMax <= 1 ? 'marginal (< 1.5)' : 'fail'}`;
+      const totL = -F.reduce((a, b, i) => a + (i & 1 ? b : 0), 0);
+      if (totL > 0 && det === 0) c += `\nscaled up (1 m → 10 m, a 60 m span; load → ${(4000).toLocaleString()} kN train, similar geometry): largest member ${(Math.abs(top[0].N) / totL * 4000).toFixed(0)} kN`;
+    }
+    if (failLog.length) c += '\nfailures: ' + failLog.join('\n          ');
+    W.check(c);
+  }
+});
+</script></body></html>

@@ -184,7 +184,7 @@ W.run(dt => {
     const s = spinOf(y), si = Math.abs(s) > .6 ? Math.sign(s) : 0; if (si) { if (sg && si !== sg) { rev++; revT.push(W.t); blip(rev % 2 ? 880 : 660, .15); } sg = si; }
     const sG = spinOf(yg), siG = Math.abs(sG) > .6 ? Math.sign(sG) : 0; if (siG) { if (sgG && siG !== sgG) revG++; sgG = siG; }
   });
-  const E = energy(y); if (E > Emax) mono = Math.max(mono, (E - Emax) / Math.abs(E0)); Emax = E;
+  const E = energy(y); if (E > Emax) mono = Math.max(mono, (E - Emax) / Math.max(1e-9, Math.abs(E0 - K.m * G * (K.C - K.dz)))); Emax = E;
   // keep it on the table
   if (Math.hypot(px, pz) > .2) { const k = .2 / Math.hypot(px, pz); px *= k; pz *= k; }
   const hgt = comH(y);
@@ -209,8 +209,8 @@ W.run(dt => {
   goal(CH());
   if ((plotT += dt) > .04) { plotT = 0; W.record({ t: W.t, spin: s, ghost: sG, E: E * 1000, wx: y[4], wy: y[5] }); }
   if ((chkT += dt) > .25) { chkT = 0;
-    const bud = (E + Ediss - E0) / Math.abs(E0 || 1);
-    W.check(`${K.name}: A B C = ${K.A * 1000} ${K.B * 1000} ${K.C * 1000} mm, m = ${K.m} kg, δ = ${del.toFixed(3)} rad\n${W.method === 'verlet' ? 'rk4 (verlet n/a)' : W.method}, dt = ${W.dt}, c = ${P.c.toExponential(1)}\nspin ω·γ = ${s.toFixed(3)} rad/s (ghost ${sG.toFixed(3)})\nreversals ${rev} (ghost ${revG})${revT.length > 1 ? `, mean gap ${((revT[revT.length - 1] - revT[0]) / (revT.length - 1)).toFixed(2)} s` : ''}\nE = ${(E * 1000).toFixed(5)} mJ, dissipated ${(Ediss * 1000).toFixed(5)} mJ\nE + ∫c|ω|²dt − E₀ = ${bud.toExponential(2)} ${Math.abs(bud) < 1e-6 ? '✓' : Math.abs(bud) < 1e-4 ? '(ok)' : '✗'}\nlargest energy rise since last kick ${mono.toExponential(1)} ${P.c > 0 ? (mono < 1e-8 ? '✓ monotone' : '✗ not monotone') : '(c = 0: conserved)'}\nno-slip residual |ḣ_fd − v_y| = ${resid.toExponential(1)} m/s ${resid < 1e-6 ? '✓' : '(ok)'}\n|q| − 1 = ${(Math.hypot(y[0], y[1], y[2], y[3]) - 1).toExponential(1)}`);
+    const Erest = K.m * G * (K.C - K.dz), bud = (E + Ediss - E0) / Math.max(1e-9, Math.abs(E0 - Erest));
+    W.check(`${K.name}: A B C = ${K.A * 1000} ${K.B * 1000} ${K.C * 1000} mm, m = ${K.m} kg, δ = ${del.toFixed(3)} rad\n${W.method === 'verlet' ? 'rk4 (verlet n/a)' : W.method}, dt = ${W.dt}, c = ${P.c.toExponential(1)}\nspin ω·γ = ${s.toFixed(3)} rad/s (ghost ${sG.toFixed(3)})\nreversals ${rev} (ghost ${revG})${revT.length > 1 ? `, mean gap ${((revT[revT.length - 1] - revT[0]) / (revT.length - 1)).toFixed(2)} s` : ''}\nE − E_rest = ${((E - Erest) * 1000).toFixed(5)} mJ, dissipated ${(Ediss * 1000).toFixed(5)} mJ\nE + ∫c|ω|²dt − E₀ = ${bud.toExponential(2)} ${Math.abs(bud) < 1e-6 ? '✓' : Math.abs(bud) < 1e-4 ? '(ok)' : '✗'}\nlargest energy rise since last kick ${mono.toExponential(1)} ${P.c > 0 ? (mono < 1e-8 ? '✓ monotone' : '✗ not monotone') : '(c = 0: conserved)'}\nno-slip residual |ḣ_fd − v_y| = ${resid.toExponential(1)} m/s ${resid < 1e-6 ? '✓' : '(ok)'}\n|q| − 1 = ${(Math.hypot(y[0], y[1], y[2], y[3]) - 1).toExponential(1)}`);
   }
 });
 </script></body></html>

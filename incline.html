@@ -80,6 +80,18 @@ function blip(f, dur, vol, type = 'sine') {
 }
 W.addBtn('race', 'release all lanes', race);
 
+// ---------- keyboard ----------
+W.key('Space', 'race: release all lanes', race);
+Object.keys(KINDS).forEach((k, i) => W.key(String(i + 1), `load ${KINDS[k].name} into the next lane`, () => { setLane(nextLane, k); W.toast(`lane ${nextLane + 1}: ${KINDS[k].name}`); nextLane = (nextLane + 1) % 3; hold(); }));
+W.key('m', 'change the box surface', () => { const o = lanes.find(o => o.kind === 'box'); if (!o) { W.toast('no box on the plank (load one with 1)'); return; } boxMat(o, (o.mat + 1) % MATS.length); W.toast(`box on plank: ${MATS[o.mat].name} · μs ${P.ms} · μk ${P.mk}`); hold(); });
+W.key('s', 'sound on / off', () => snd.click());
+let tiltT = null;
+const tiltKey = d => on => { clearInterval(tiltT); tiltT = null; if (!on) return;
+  const step = () => { W.setParam('th', +Math.max(0, Math.min(60, P.th + d)).toFixed(1)); hold(); };
+  step(); tiltT = setInterval(step, 60); };
+W.key('ArrowUp', 'tilt the plank steeper', tiltKey(.5), true);
+W.key('ArrowDown', 'tilt the plank flatter', tiltKey(-.5), true);
+
 // ---------- pointer ----------
 const tagOf = o => { while (o && !o.userData.tag) o = o.parent; return o ? o.userData : {}; };
 let grab = null, p0 = null, moved = false;

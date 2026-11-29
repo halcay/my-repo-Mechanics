@@ -96,6 +96,17 @@ function blip(kap) { if (!soundOn || !ctx) return; const t = ctx.currentTime, o 
   o.frequency.value = 120 + omega(kap) * 18; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(.08, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + .5);
   o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + .55); }
 
+// ---------- keyboard ----------
+W.key('Space', 'launch again', launch);
+W.key('t', 'two packets from opposite ends', collide);
+W.key('c', 'clear: calm the chain', clearChain);
+W.key('ArrowRight', 'throw a packet rightward from the centre', () => add(N / 2, P.kap, P.sig, 1));
+W.key('ArrowLeft', 'throw a packet leftward from the centre', () => add(N / 2, P.kap, P.sig, -1));
+W.key('ArrowUp', 'wider packet (σ + 3)', () => { W.setParam('sig', Math.min(40, P.sig + 3)); W.toast(`σ = ${P.sig} sites`); });
+W.key('ArrowDown', 'narrower packet (σ − 3)', () => { W.setParam('sig', Math.max(5, P.sig - 3)); W.toast(`σ = ${P.sig} sites`); });
+[.3, .8, 1.4, 2, 2.7].forEach((k, i) => W.key(String(i + 1), `κ = ${k}`, () => { W.setParam('kap', k); syncBar(); launch(); }));
+W.key('s', 'sound on/off', () => snd.onclick());
+
 launch();
 const m4 = new THREE.Matrix4();
 let idleT = 0;

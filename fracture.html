@@ -1,0 +1,257 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="1" step=".002" value="0"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: 'Fracture', line: '1–5 chalk bent, chalk twisted, scratched plate, snack bag, pressure vessel · load with the slider, the grip or space · drag a crack tip to set its length · tap the bag edge to notch it',
+  eq: '$$\\text{bending: }\\sigma=\\frac{32M}{\\pi d^3},\\qquad \\text{torsion: }\\tau=\\frac{16T}{\\pi d^3},\\ \\ \\sigma_1=\\tau\\ \\text{at }45^\\circ$$$$K_I=Y\\sigma\\sqrt{\\pi a},\\qquad \\text{fracture when }K_I\\ge K_{IC}$$$$\\text{Griffith: }\\sigma_c=\\frac1Y\\sqrt{\\frac{E\\,G_c}{\\pi a}},\\quad G_c=\\frac{K_{IC}^2}{E},\\qquad a_c=\\frac1\\pi\\Big(\\frac{K_{IC}}{Y\\sigma}\\Big)^2$$$$\\text{Paris: }\\frac{da}{dN}=C\\,\\Delta K^m\\ \\Rightarrow\\ N=\\frac{2\\,(a_0^{-1/2}-a^{-1/2})}{C\\,(Y\\Delta\\sigma\\sqrt\\pi)^3}\\ \\ (m=3)$$$$\\text{trouser tear: }F=\\tfrac12 G_c\\,t$$',
+  notes: '<b>in the world</b> · glass cutters (score, then snap), tear notches on packets, the drilled tips of cracks in windscreens, pressure vessels and pipelines, ship hulls that split in cold water (Liberty ships), twisted drive shafts that fail along a 45° helix. Preset P: a steel pressure vessel, R = 1 m, wall t = 25 mm, p = 5 MPa (hoop 200 MPa), surface crack with Y = 1.12, K_IC = 80 MPa√m (upper shelf) or 35 MPa√m (cold, lower shelf, c). Leak-before-break: a crack that grows through the wall must still be stable as a through-crack of length 2t, σ√(πt) < K_IC, so it leaks and is found before it bursts. Space cycles the pressure 0 → p and grows the crack by the Paris law (C = 10⁻¹¹ m/cycle, m = 3, MPa√m).<br>Brittle rods fail when the largest principal stress reaches the tensile strength: in bending at the outer fibre (flat break), in torsion σ₁ = τ on a 45° helix. Steel yields first: plastic moment M_p = σ_y d³/6, plastic torque T_p = (σ_y/√3) π d³/12; past T_p it twists on and finally shears off flat after a few turns (scripted). Plate: an edge crack in a wide plate, Y = 1.12 (finite width ignored); a running crack only gets faster since K grows with a. Bag: tear force F = ½ G_c t (trouser tear) with G_c ≈ 50 kJ/m² for a 60 µm laminate, rough; an un-notched edge has to be yielded first (≈ 30 N). Rod bending and twist are drawn exaggerated; the vessel wall is drawn three times thicker.',
+  params: { p: { v: 5, min: 1, max: 10, step: .1, label: 'vessel pressure', unit: 'MPa' }, kic: { v: 80, min: 20, max: 200, step: 1, label: 'warm K_IC', unit: 'MPa√m' }, speed: { v: 2000, min: 200, max: 20000, step: 100, label: 'cycles per second', unit: '/s' } },
+  plots: [{ label: 'K / K_IC and load / limit', keys: ['kr', 'lr'] }],
+  cam: [.2, .75, 1.6], target: [0, .5, 0], integrator: null,
+  reset: () => setMode(mode, true),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'fracture', DISC = { straight: 'chalk bent: a flat, square break', helix: 'chalk twisted: a 45° helix', bendsteel: 'steel just bends and stays bent', flat: 'steel twisted off flat', griffith: 'a scratch, and the glass runs', tough: 'steel shrugs off the same crack', bag: 'a notch opens the bag with a finger', stretch: 'no notch: the film only stretches', spill: 'rare: the tear ran down the side', lbb: 'leak before break', cold: 'cold steel: break before leak' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+function noise(d = .3, v = .08, f = 2500) { if (!soundOn || !actx) return; const n = actx.sampleRate * d, b = actx.createBuffer(1, n, actx.sampleRate), x = b.getChannelData(0); for (let i = 0; i < n; i++) x[i] = (Math.random() * 2 - 1) * (1 - i / n); const s = actx.createBufferSource(), fl = actx.createBiquadFilter(), g = actx.createGain(); fl.type = 'bandpass'; fl.frequency.value = f; g.gain.value = v; s.buffer = b; s.connect(fl).connect(g).connect(actx.destination); s.start(); }
+
+// ---------- data ----------
+const MODES = ['chalk, bent', 'chalk, twisted', 'scratched plate', 'snack bag', 'pressure vessel'];
+const RODS = [
+  { name: 'chalk', d: .01, L: .08, st: 2.5e6, brittle: true, col: 0xf2efe6 },
+  { name: 'glass rod', d: .005, L: .1, st: 50e6, brittle: true, col: 0x9fd8e0 },
+  { name: 'steel rod', d: .005, L: .1, sy: 350e6, brittle: false, col: 0x9aa4b0 },
+];
+const PLATES = [{ name: 'glass slide', E: 70e9, kic: .75, sy: Infinity, max: 80e6 }, { name: 'steel plate', E: 210e9, kic: 50, sy: 350e6, max: 450e6 }];
+const Y = 1.12, R_V = 1, T_V = .025, C_P = 1e-11;
+const BAG = { t: 60e-6, Gc: 50e3, F0: 30, w: .3 };
+let mode = 0, ri = 0, pi = 0, state = 'ok', L = 0, Lt = 0, plast = 0, crack = .5e-3, cold = false, notch = false, tearL = 0, veer = false, Ncyc = 0, a0 = 0, target = 0, test = null, Tm = 0, brokeAt = 0, maxK = 0;
+const rod = () => RODS[ri], plate = () => PLATES[pi], kicV = () => cold ? 35 : P.kic, sigV = () => P.p * R_V / T_V;
+
+// reference load per mode (slider is load / ref, up to 1.3)
+function ref() {
+  const r = rod(), d3 = r.d ** 3;
+  if (mode === 0) return r.brittle ? r.st * Math.PI * d3 / 32 : r.sy * d3 / 6;
+  if (mode === 1) return r.brittle ? r.st * Math.PI * d3 / 16 : r.sy / Math.sqrt(3) * Math.PI * d3 / 12;
+  if (mode === 2) return plate().max; if (mode === 3) return 40; return T_V;
+}
+
+// ---------- scene ----------
+W.floor.material.color.set(0x17161d); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+let gr = null, segs = [], grips = [], marker = null, helix = null, plateM = [], crackM = null, handle = null, bag = {}, vessel = {}, puffs = [], chips = [];
+const hMat = new THREE.MeshBasicMaterial({ color: 0x8fb8ff });
+const table = () => { const t = new THREE.Mesh(new THREE.BoxGeometry(1.6, .04, .8), M_(0x4a3424)); t.position.y = .2; t.receiveShadow = true; gr.add(t); };
+function build() {
+  if (gr) W.scene.remove(gr); gr = new THREE.Group(); W.scene.add(gr); segs = []; grips = []; plateM = []; puffs = []; chips = []; helix = null; handle = null;
+  if (mode <= 1) {
+    table(); const r = rod(), s = .8 / r.L, rad = r.d / 2 * s, mat = M_(r.col, { metalness: r.brittle ? 0 : .7, roughness: r.brittle ? .9 : .3, transparent: ri === 1, opacity: ri === 1 ? .75 : 1 });
+    const geo = new THREE.CylinderGeometry(rad, rad, 1, 16); for (let i = 0; i < 24; i++) { const m = new THREE.Mesh(geo, mat); m.castShadow = true; gr.add(m); segs.push(m); }
+    for (const sx of [-1, 1]) { const g = new THREE.Mesh(new THREE.BoxGeometry(.1, rad * 3.2, rad * 3.2), M_(0x3a5a8a)); g.userData.grip = sx; g.castShadow = true; gr.add(g); grips.push(g); }
+    marker = new THREE.Line(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 61 }, () => new THREE.Vector3())), new THREE.LineBasicMaterial({ color: 0xd04040 })); gr.add(marker);
+    W.controls.target.set(0, .55, 0); W.camera.position.set(.15, .75, 1.3);
+  } else if (mode === 2) {
+    table(); const p = plate(), mat = M_(pi ? 0x9aa4b0 : 0xbfe6ee, { transparent: !pi, opacity: pi ? 1 : .55, metalness: pi ? .7 : .1, roughness: .2 });
+    for (const sx of [-1, 1]) { const m = new THREE.Mesh(new THREE.BoxGeometry(.375, .25, .01), mat); m.position.set(sx * .1875, .55, 0); m.castShadow = true; gr.add(m); plateM.push(m); const c = new THREE.Mesh(new THREE.BoxGeometry(.06, .32, .05), M_(0x3a5a8a)); c.position.set(sx * .4, .55, 0); c.userData.grip = sx; gr.add(c); grips.push(c); }
+    crackM = new THREE.Mesh(new THREE.BoxGeometry(.004, 1, .012), new THREE.MeshBasicMaterial({ color: 0x101018 })); gr.add(crackM);
+    handle = new THREE.Mesh(new THREE.SphereGeometry(.012, 12, 8), hMat); handle.userData.crack = true; gr.add(handle);
+    W.controls.target.set(0, .55, 0); W.camera.position.set(0, .7, 1.1);
+  } else if (mode === 3) {
+    table(); const c = document.createElement('canvas'); c.width = 256; c.height = 340; const x = c.getContext('2d'), gd = x.createLinearGradient(0, 0, 256, 340); gd.addColorStop(0, '#c84a2a'); gd.addColorStop(1, '#e8a030'); x.fillStyle = gd; x.fillRect(0, 0, 256, 340);
+    x.fillStyle = '#f5e6c0'; x.font = '300 34px sans-serif'; x.textAlign = 'center'; x.fillText('crisps', 128, 180); x.font = '14px sans-serif'; x.fillText('salted · 40 g', 128, 210); x.fillStyle = '#ffffff40'; for (let i = 0; i < 12; i++) x.fillRect(0, i * 5 + 2, 256, 1);
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; const fm = new THREE.MeshStandardMaterial({ map: tex, metalness: .5, roughness: .35 });
+    bag.body = new THREE.Mesh(new THREE.BoxGeometry(.3, .36, .06), fm); bag.body.position.set(0, .4, 0); bag.body.castShadow = true; gr.add(bag.body);
+    const sm = M_(0xd8d0c0, { metalness: .4, roughness: .4 }); bag.seal = new THREE.Mesh(new THREE.BoxGeometry(1, .04, .01), sm); gr.add(bag.seal);
+    bag.flap = new THREE.Group(); const fl = new THREE.Mesh(new THREE.BoxGeometry(1, .04, .01), sm); fl.position.x = .5; bag.flap.add(fl); bag.flapM = fl; gr.add(bag.flap);
+    bag.tab = new THREE.Mesh(new THREE.BoxGeometry(.03, .05, .02), M_(0xe8c4a0)); bag.tab.userData.tab = true; gr.add(bag.tab);
+    bag.edge = new THREE.Mesh(new THREE.BoxGeometry(.03, .1, .07), new THREE.MeshBasicMaterial({ visible: false })); bag.edge.position.set(.15, .56, 0); bag.edge.userData.edge = true; gr.add(bag.edge);
+    bag.nm = new THREE.Mesh(new THREE.BoxGeometry(.012, .012, .012), new THREE.MeshBasicMaterial({ color: 0x101018 })); bag.nm.rotation.z = Math.PI / 4; bag.nm.position.set(.15, .56, 0); gr.add(bag.nm);
+    W.controls.target.set(0, .45, 0); W.camera.position.set(.15, .6, 1.1);
+  } else {
+    const s = .6, tw = .045, om = M_(0x6a7480, { metalness: .6, roughness: .4, side: THREE.DoubleSide }), im = M_(0x3a3f48, { side: THREE.DoubleSide });
+    vessel.g = new THREE.Group(); gr.add(vessel.g); vessel.parts = [];
+    for (const [t0, tl] of [[Math.PI * .1, Math.PI * .9], [Math.PI, Math.PI * .85]]) { const p = new THREE.Group(); const o = new THREE.Mesh(new THREE.CylinderGeometry(s, s, 1.3, 48, 1, true, t0, tl), om), i = new THREE.Mesh(new THREE.CylinderGeometry(s - tw, s - tw, 1.3, 48, 1, true, t0, tl), im); o.castShadow = true; p.add(o, i);
+      for (const th of [t0, t0 + tl]) { const cap = new THREE.Mesh(new THREE.BoxGeometry(tw, 1.3, .004), im); cap.position.set(Math.sin(th) * (s - tw / 2), 0, Math.cos(th) * (s - tw / 2)); cap.rotation.y = th; p.add(cap); }
+      p.position.y = .8; vessel.g.add(p); vessel.parts.push(p); }
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(.5, .55, .15, 32), M_(0x2a2a30)); leg.position.y = .075; gr.add(leg);
+    crackM = new THREE.Mesh(new THREE.CircleGeometry(1, 24, 0, Math.PI), new THREE.MeshBasicMaterial({ color: 0xff5a3a, side: THREE.DoubleSide })); gr.add(crackM);
+    handle = new THREE.Mesh(new THREE.SphereGeometry(.02, 12, 8), hMat); handle.userData.crack = true; gr.add(handle);
+    vessel.s = s; vessel.tw = tw;
+    W.controls.target.set(0, .8, 0); W.camera.position.set(1.1, 1.3, 2.3);
+  }
+}
+// rod pose: x along axis, sag A (scene), twist Φ (rad)
+function poseRod(A, Phi) {
+  const r = rod(), s = .8 / r.L, rad = r.d / 2 * s, n = 24, y0 = .55, yy = x => y0 - A * (1 - (2 * x / .8) ** 2);
+  for (let i = 0; i < n; i++) { const xa = -.4 + .8 * i / n, xb = -.4 + .8 * (i + 1) / n; W.setRod(segs[i], new THREE.Vector3(xa, yy(xa), 0), new THREE.Vector3(xb, yy(xb), 0)); }
+  const pos = marker.geometry.attributes.position; for (let k = 0; k <= 60; k++) { const x = -.4 + .8 * k / 60, ph = Phi * k / 60; pos.setXYZ(k, x, yy(x) + rad * 1.02 * Math.cos(ph), rad * 1.02 * Math.sin(ph)); } pos.needsUpdate = true;
+  grips[0].position.set(-.4, yy(-.4), 0); grips[1].position.set(.4, yy(.4), 0); grips[1].rotation.x = Phi; grips[0].rotation.z = -A * 4; grips[1].rotation.z = A * 4;
+}
+function breakRod(kind) {
+  state = 'broke'; const r = rod(), s = .8 / r.L, rad = r.d / 2 * s, cut = 12 + Math.round(rnd(-2, 2)); brokeAt = L;
+  const vs = [-1, 1].map(sd => new THREE.Vector3(sd * rnd(.1, .25), rnd(.1, .3), rnd(-.08, .08)));
+  segs.forEach((m, i) => { m.userData.v = vs[i < cut ? 0 : 1].clone(); m.userData.sp = 0; });
+  grips.forEach(g => g.userData.v = new THREE.Vector3(g.userData.grip * .3, .2, 0)); marker.visible = false;
+  if (kind === 'helix') { const xc = -.4 + .8 * cut / 24, pts = []; for (let k = 0; k <= 80; k++) { const ph = -Math.PI * .8 + 1.6 * Math.PI * k / 80; pts.push(new THREE.Vector3(xc + rad * ph, .55 + rad * 1.05 * Math.cos(ph), rad * 1.05 * Math.sin(ph))); }
+    helix = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 80, rad * .06, 6), new THREE.MeshBasicMaterial({ color: 0xff6a4a, transparent: true })); gr.add(helix); }
+  noise(.18, .12, r.brittle ? 3500 : 1200); blip(r.brittle ? 2200 : 300, .08, .08, 'square');
+}
+
+// ---------- modes ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setMode(i, quiet) {
+  mode = i; state = 'ok'; L = Lt = 0; plast = 0; tearL = 0; veer = false; test = null; Ncyc = 0; a0 = 0; maxK = 0; brokeAt = 0;
+  if (i === 2) { crack = .5e-3; if (!target) target = Math.round(rnd(12, 40)); } if (i === 4) crack = 3e-3; if (i === 3) notch = false;
+  sl.min = 0; sl.max = i === 4 ? 25 : i === 2 ? plate().max / 1e6 : 1.3; sl.step = i === 4 ? .5 : i === 2 ? .5 : .002; sl.value = i === 4 ? crack * 1000 : 0;
+  build(); setTicks(); W.clear();
+  if (!quiet) W.toast(i <= 1 ? `${rod().name}, ${i ? 'twisted' : 'bent'}` : i === 2 ? `${plate().name} with an edge scratch` : i === 3 ? 'a sealed snack bag · tap its top right edge to notch it' : 'steel vessel, 5 MPa · slider: crack depth · space: pressure cycles');
+}
+function setTicks() {
+  ticksEl.innerHTML = ''; const max = +sl.max, add = (v, h) => { const e = document.createElement('i'); if (h) e.className = 'hot'; e.style.left = Math.min(100, v / max * 100) + '%'; ticksEl.appendChild(e); };
+  for (let k = 1; k < 10; k++) add(max * k / 10);
+  if (mode <= 1) add(1, true); else if (mode === 2) { add(plate().kic / (Y * Math.sqrt(Math.PI * crack)), true); add(target); } else if (mode === 3) add((notch ? .5 * BAG.Gc * BAG.t : BAG.F0) / 40 * 1.3, true); else add(Math.min(25, acrit() * 1000), true);
+}
+const acrit = () => (kicV() / (Y * sigV())) ** 2 / Math.PI;
+const setVal = v => { sl.value = Math.max(+sl.min, Math.min(+sl.max, v)); sl.oninput(); };
+sl.oninput = () => { if (state !== 'ok' && mode !== 4) return; if (mode === 4) { if (state === 'ok') { crack = Math.max(.5e-3, +sl.value / 1000); a0 = 0; Ncyc = 0; } } else Lt = +sl.value * (mode === 2 ? 1e6 : ref()); if (mode === 3) Lt = +sl.value / 1.3 * 40; };
+sl.onchange = () => { if (mode <= 1) { const r = Math.round(+sl.value * 10) / 10; if (Math.abs(r - +sl.value) < .02) setVal(r); } };
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => (mode === 3 ? [bag.tab, bag.edge] : [...grips, handle]).filter(Boolean), {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, 0, 1), -h.point.z),
+  start: (h, e) => { const u = h.object.userData; drg = { ...u, y0: h.point.y, x0: h.point.x, v0: +sl.value, sx: e.clientX, sy: e.clientY, moved: 0 }; },
+  move: (p, h, e) => {
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.moved < 5) return;
+    if (drg.crack) { if (mode === 2) { crack = Math.max(.05e-3, Math.min(20e-3, Math.round(((p.y - .425) / 10) / 5e-5) * 5e-5)); setTicks(); } else if (state === 'ok') setVal(Math.round((drg.v0 + (drg.y0 - p.y) * 40) * 2) / 2); return; }
+    if (drg.tab) { setVal(drg.v0 + Math.hypot(p.x - drg.x0, p.y - drg.y0) * 6); return; }
+    if (drg.grip !== undefined) setVal(drg.v0 + (mode === 2 ? (p.x - drg.x0) * drg.grip * 600 : (drg.y0 - p.y) * 4));
+  },
+  end: () => { const d = drg; drg = null; if (!d) return; if (d.tab && mode === 3) setVal(0); if (d.edge && d.moved < 5) cutNotch(); },
+});
+function cutNotch() { if (mode !== 3 || state !== 'ok') return; notch = true; setTicks(); blip(1800, .05, .06, 'square'); setTimeout(() => blip(1600, .05, .06, 'square'), 70); W.toast('notch cut · now pull the tab'); }
+
+// ---------- keyboard ----------
+MODES.forEach((m, i) => W.key(String(i + 1), m, () => setMode(i)));
+let hold = false;
+W.key('Space', 'load harder · vessel: pressure cycles', on => { hold = on; if (on && mode === 4 && !a0) { a0 = crack; Ncyc = 0; } }, true);
+W.key('m', 'chalk / glass / steel', () => { if (mode <= 1) ri = (ri + 1) % 3; else if (mode === 2) pi = 1 - pi; else return; setMode(mode); });
+W.key('ArrowUp', 'longer crack', () => { if (mode === 2) { crack = Math.min(20e-3, crack + 5e-5); setTicks(); } else if (mode === 4) setVal(+sl.value + .5); });
+W.key('ArrowDown', 'shorter crack', () => { if (mode === 2) { crack = Math.max(.05e-3, crack - 5e-5); setTicks(); } else if (mode === 4) setVal(+sl.value - .5); });
+W.key('s', 'bag: cut a notch', cutNotch);
+W.key('c', 'vessel: cold (lower-shelf K_IC)', () => { if (mode !== 4) setMode(4, true); cold = !cold; setTicks(); W.toast(cold ? 'cold: K_IC 35 MPa√m' : `warm: K_IC ${P.kic} MPa√m`); });
+W.key('Enter', 'plate: test the break against the target', () => { if (mode !== 2) setMode(2); if (state !== 'ok') setMode(2, true); test = { s: 0 }; Lt = 0; W.toast('loading…'); });
+W.key('g', 'plate: a new target', () => { target = Math.round(rnd(pi ? 150 : 12, pi ? 400 : 40)); setMode(2, true); W.toast(`target ${target} MPa`); });
+W.key('n', 'a fresh one', () => setMode(mode, true));
+W.key('p', 'preset: steel pressure vessel, surface crack', () => { cold = false; setMode(4); });
+
+// ---------- loop ----------
+const idleD = new Drift(0, 1.2, 4, 12); let idleNext = 0;
+setMode(0, true);
+W.run(dt => {
+  Tm += dt;
+  if (W.idle) { idleD.update(dt); if (state !== 'ok' || Tm > idleNext) { idleNext = Tm + rnd(10, 22); const r = Math.random(); if (r < .6) { ri = Math.floor(Math.random() * 3); setMode(Math.floor(Math.random() * 4), true); } else setMode(mode, true); if (mode === 3 && Math.random() < .6) cutNotch(); } if (mode !== 4) setVal(idleD.v * +sl.max / 1.3); }
+  if (hold && state === 'ok' && mode !== 4) setVal(+sl.value + +sl.max * .12 * dt);
+  if (test && mode === 2 && state === 'ok') { Lt = (test.s += 20e6 * (pi ? 4 : 1) * dt); sl.value = Lt / 1e6; }
+  L += (Lt - L) * Math.min(1, dt * 10); if (state !== 'ok' && mode !== 4) L *= .9;
+  let kr = 0, lr = 0, chk = '';
+  const r = rod(), d3 = r.d ** 3;
+  if (mode <= 1) {
+    const Rf = ref(), u = L / Rf, sig = mode === 0 ? 32 * L / (Math.PI * d3) : 16 * L / (Math.PI * d3);
+    if (state === 'ok') {
+      if (r.brittle && sig >= r.st) { breakRod(mode === 0 ? 'flat' : 'helix'); found(mode === 0 ? 'straight' : 'helix'); W.toast(mode === 0 ? 'snapped square across' : 'snapped along a 45° helix'); }
+      else if (!r.brittle && u >= 1) { plast += dt * (u - .98) * (mode === 0 ? .6 : 3); if (mode === 0 && plast > .05) found('bendsteel'); if (mode === 1 && plast > 6 * Math.PI) { breakRod('flat'); found('flat'); W.toast('sheared off flat after several turns'); } }
+      poseRod(mode === 0 ? .05 * Math.min(u, 1) + Math.min(.25, plast * .3) : .0, mode === 1 ? 1.4 * Math.min(u, 1) + plast : 0);
+    } else { for (const m of [...segs, ...grips]) { const v = m.userData.v; if (!v) continue; v.y -= 9.81 * dt * .3; m.position.addScaledVector(v, dt); m.rotation.x += (m.userData.sp || 0) * dt; if (m.position.y < .24) { m.position.y = .24; v.multiplyScalar(.3); m.userData.sp = (m.userData.sp || 0) * .5; } } if (helix) helix.material.opacity = Math.max(.25, helix.material.opacity - dt * .3); }
+    lr = u; kr = r.brittle ? sig / r.st : 0;
+    const unit = 'N·m';
+    tl.textContent = `${mode ? 'torque T' : 'moment M'} ${L.toFixed(3)} ${unit} · ${mode ? 'τ' : 'σ'} ${(sig / 1e6).toFixed(1)} MPa · ${(u * 100).toFixed(0)} % of ${r.brittle ? 'break' : mode ? 'T_p' : 'M_p'}${state !== 'ok' ? ' · broken (n)' : ''}`;
+    goal(`${r.name}, ${mode ? 'twisted' : 'bent'} · m changes the material · drag a grip`);
+    chk = `${r.name}: d = ${r.d * 1000} mm, ${r.brittle ? `tensile strength ${r.st / 1e6} MPa` : `yield ${r.sy / 1e6} MPa`}\n` + (mode === 0
+      ? `bending σ = 32M/(πd³) = ${(sig / 1e6).toFixed(3)} MPa\n${r.brittle ? `breaks at M = σ_t πd³/32 = ${Rf.toFixed(4)} N·m` : `M_y = σ_y πd³/32 = ${(r.sy * Math.PI * d3 / 32).toFixed(3)} N·m, M_p = σ_y d³/6 = ${Rf.toFixed(3)} N·m (ratio 16/3π = ${(16 / 3 / Math.PI).toFixed(4)})`}`
+      : `torsion τ = 16T/(πd³) = ${(sig / 1e6).toFixed(3)} MPa; principal σ₁ = τ at 45° to the axis\n${r.brittle ? `breaks at T = σ_t πd³/16 = ${Rf.toFixed(4)} N·m (twice the bending moment: τ_max equals σ only at the surface)` : `T_y = (σ_y/√3) πd³/16 = ${(Rf * .75).toFixed(3)} N·m, T_p = 4/3 T_y = ${Rf.toFixed(3)} N·m · plastic twist ${(plast / 2 / Math.PI).toFixed(2)} turns`}`)
+      + (brokeAt ? `\nbroke at ${brokeAt.toFixed(4)} ${unit} (closed form ${Rf.toFixed(4)})` : '') + `\nutilisation ${(u * 100).toFixed(0)} % · ${u < 1 ? 'pass' : 'FAIL'}`;
+  } else if (mode === 2) {
+    const p = plate(), K = Y * (L / 1e6) * Math.sqrt(Math.PI * crack), sc = p.kic / (Y * Math.sqrt(Math.PI * crack));
+    crackM.scale.y = crack * 10; crackM.position.set(0, .425 + crack * 5, 0); handle.position.set(0, .425 + crack * 10, .01); handle.visible = state === 'ok';
+    if (state === 'ok') {
+      if (K >= p.kic) { state = 'run'; brokeAt = L / 1e6; noise(.25, .12, pi ? 1400 : 4200); blip(2600, .06, .07, 'square'); if (!pi) found('griffith');
+        if (test) { const e = Math.abs(brokeAt / target - 1); if (e < .1) win(Math.round(30 * (1 - e / .1)) + 5, `snapped at ${brokeAt.toFixed(1)} MPa · target ${target}`); else W.toast(`snapped at ${brokeAt.toFixed(1)} MPa · target ${target} · g for a new one`); test = null; } }
+      else if (L >= p.sy) { state = 'yield'; W.toast('yields before the crack runs'); if (crack >= 1e-3) found('tough'); if (test) { W.toast(`yielded at ${(L / 1e6).toFixed(0)} MPa · steel is too tough for this crack`); test = null; } }
+    } else if (state === 'run') { crack = Math.min(.025, crack + dt * .04); crackM.scale.y = crack * 10; crackM.position.y = .425 + crackM.scale.y / 2; if (crack >= .025) { plateM[0].position.x -= dt * .3; plateM[1].position.x += dt * .3; plateM.forEach((m, i) => m.rotation.z += (i ? -1 : 1) * dt * .2); } }
+    else if (state === 'yield') { plateM[0].scale.x = plateM[1].scale.x = Math.min(1.06, plateM[0].scale.x + dt * .02); }
+    kr = K / p.kic; lr = L / p.max;
+    tl.textContent = `σ ${(L / 1e6).toFixed(1)} MPa · a ${(crack * 1000).toFixed(2)} mm · K ${K.toFixed(2)} of ${p.kic} MPa√m${state !== 'ok' ? ' · ' + (state === 'run' ? 'broken' : 'yielded') + ' (n)' : ''}`;
+    goal(`make it snap at ${target} MPa · drag the scratch tip, enter loads it · g new target`);
+    const Gc = p.kic ** 2 / p.E * 1e12;   // J/m² (K in MPa√m)
+    chk = `${p.name}: E = ${p.E / 1e9} GPa, K_IC = ${p.kic} MPa√m → G_c = K_IC²/E = ${Gc.toFixed(1)} J/m²\nedge crack a = ${(crack * 1000).toFixed(3)} mm, Y = 1.12\nσ_c = K_IC/(Y√(πa)) = ${sc.toFixed(2)} MPa\nGriffith √(E G_c/(πa))/Y = ${(Math.sqrt(p.E * Gc / (Math.PI * crack)) / Y / 1e6).toFixed(2)} MPa ✓\n${brokeAt ? `broke at ${brokeAt.toFixed(2)} MPa (closed form for the crack at test start)` : ''}${p.sy < Infinity ? `\nyield ${p.sy / 1e6} MPa → crack only matters above a = ${((p.kic / (Y * p.sy / 1e6)) ** 2 / Math.PI * 1000).toFixed(1)} mm` : ''}\nK/K_IC = ${(K / p.kic * 100).toFixed(0)} % · ${K < p.kic ? 'pass' : 'FAIL'}`;
+  } else if (mode === 3) {
+    const Ft = notch ? .5 * BAG.Gc * BAG.t : BAG.F0; L = Lt;
+    if (state === 'ok' && L >= Ft) { state = 'tear'; veer = notch && Math.random() < .06; noise(.3, .06, 3000); if (notch) found('bag'); }
+    if (state === 'ok' && !notch && L > 12) found('stretch');
+    if (state === 'tear') { if (L >= Ft * .8) tearL += dt * (notch ? .25 : .08) * Math.min(2, L / Ft + .3); if (Math.random() < .25) noise(.04, .04, 3200); if (tearL >= BAG.w) { state = 'open'; if (veer) { found('spill'); W.toast('the tear turned and ran down the side'); spill(); } else W.toast('open'); } }
+    const top = .58, wl = Math.min(BAG.w, tearL), stretch = !notch && state === 'ok' ? Math.min(.04, L / BAG.F0 * .04) : 0;
+    bag.seal.scale.x = BAG.w - wl + 1e-4; bag.seal.position.set(-.15 + (BAG.w - wl) / 2, top, 0);
+    bag.flapM.scale.x = wl + 1e-4; bag.flap.position.set(.15 - wl, top, 0); bag.flap.rotation.z = state === 'open' ? Math.min(1.2, bag.flap.rotation.z + dt) : wl > 0 ? .25 : 0;
+    if (veer && tearL > .1) { bag.body.rotation.z = -Math.min(.2, (tearL - .1)); }
+    bag.tab.position.set(.15 + stretch + (state === 'ok' ? 0 : .02), top + .02 + (bag.flap.rotation.z ? .03 : 0), .02); bag.nm.visible = notch;
+    for (const c of chips) { c.userData.v.y -= 9.81 * dt * .4; c.position.addScaledVector(c.userData.v, dt); c.rotation.x += dt * 3; if (c.position.y < .23) { c.position.y = .23; c.userData.v.set(0, 0, 0); } }
+    lr = L / 40; kr = L / Ft;
+    tl.textContent = `pull ${L.toFixed(1)} N · ${notch ? `tear needs ½G_c t = ${Ft.toFixed(2)} N` : `no notch: needs ≈ ${BAG.F0} N`}${state === 'open' ? ' · open (n)' : ''}`;
+    goal(notch ? 'pull the tab' : 'tap the top right edge to notch it (s), or just pull the tab');
+    chk = `film t = ${BAG.t * 1e6} µm laminate, G_c ≈ ${BAG.Gc / 1000} kJ/m² (rough)\ntrouser tear F = ½ G_c t = ${(.5 * BAG.Gc * BAG.t).toFixed(2)} N\nun-notched edge: yield σ_y·t·w ≈ 100 MPa × 60 µm × 5 mm = ${(100e6 * BAG.t * .005).toFixed(0)} N\npull now ${L.toFixed(2)} N → ${(L / Ft * 100).toFixed(0)} % of what it takes · torn ${(tearL * 1000).toFixed(0)} mm`;
+  } else {
+    const sg = sigV(), kic = kicV();
+    if (hold && state === 'ok') { if (!a0) a0 = crack; const n = P.speed * dt, sub = 20; for (let k = 0; k < sub; k++) { const dK = Y * sg * Math.sqrt(Math.PI * crack); crack += C_P * dK ** 3 * n / sub; } Ncyc += n; sl.value = Math.min(25, crack * 1000); if (Math.random() < dt * 6) blip(90, .1, .03); }
+    const K = Y * sg * Math.sqrt(Math.PI * Math.min(crack, T_V)); maxK = Math.max(maxK, K);
+    const Kth = sg * Math.sqrt(Math.PI * T_V), lbb = Kth < kic;
+    if (state === 'ok' && K >= kic) { state = 'burst'; noise(.8, .18, 400); blip(70, .6, .12, 'square'); if (cold) found('cold'); W.toast(`burst at a = ${(crack * 1000).toFixed(1)} mm`); }
+    else if (state === 'ok' && crack >= T_V) { if (lbb) { state = 'leak'; found('lbb'); W.toast('through the wall: it leaks, and stays whole'); } else { state = 'burst'; noise(.8, .18, 400); if (cold) found('cold'); W.toast('through the wall and unstable: burst'); } }
+    const s = vessel.s, tw = vessel.tw, dep = Math.min(1, crack / T_V) * tw;
+    crackM.scale.set(dep * 2.2, dep, 1); crackM.position.set(0, .8, s + .002); crackM.rotation.set(0, 0, Math.PI);
+    handle.position.set(0, .8 - dep - .03, s + .02); handle.visible = state === 'ok';
+    if (state === 'burst') vessel.parts.forEach((p, i) => { p.rotation.y += (i ? 1 : -1) * dt * .6; p.position.x += (i ? -1 : 1) * dt * .3; p.rotation.z = Math.min(.3, p.rotation.z + dt * .1); });
+    if (state === 'leak') { if (puffs.length < 60) { const m = new THREE.Mesh(new THREE.SphereGeometry(.015, 6, 4), new THREE.MeshBasicMaterial({ color: 0xdde4ee, transparent: true, opacity: .5 })); m.position.set(0, .8, s); m.userData.v = new THREE.Vector3(rnd(-.15, .15), rnd(-.05, .2), rnd(.6, 1)); m.userData.t = 0; gr.add(m); puffs.push(m); if (Math.random() < .2) noise(.08, .03, 6000); }
+      for (const m of puffs) { m.userData.t += dt; m.position.addScaledVector(m.userData.v, dt); m.scale.setScalar(1 + m.userData.t * 3); m.material.opacity = Math.max(0, .5 - m.userData.t * .4); if (m.userData.t > 1.3) { m.userData.t = 0; m.position.set(0, .8, s); m.scale.setScalar(1); } } }
+    kr = K / kic; lr = crack / T_V;
+    const ac = acrit();
+    tl.textContent = `a ${(crack * 1000).toFixed(1)} mm of ${T_V * 1000} · K ${K.toFixed(1)} / ${kic} MPa√m · ${Ncyc ? Math.round(Ncyc).toLocaleString('en') + ' cycles' : 'space: cycle'}${state !== 'ok' ? ' · ' + state + ' (n)' : ''}`;
+    goal(`${cold ? 'cold' : 'warm'} steel vessel · drag the crack deeper or hold space · c cold/warm`);
+    let Ncf = '—'; if (a0 && crack > a0) { const A = Y * sg * Math.sqrt(Math.PI); Ncf = Math.round(2 * (a0 ** -.5 - crack ** -.5) / (C_P * A ** 3)).toLocaleString('en'); }
+    chk = `hoop σ = pR/t = ${P.p} MPa × ${R_V} m / ${T_V * 1000} mm = ${sg.toFixed(0)} MPa\nK = Yσ√(πa) = 1.12 × ${sg.toFixed(0)} × √(π × ${(crack * 1000).toFixed(2)} mm) = ${K.toFixed(2)} MPa√m\nK_IC = ${kic} MPa√m (${cold ? 'cold, lower shelf' : 'warm, upper shelf'}) → a_c = (K_IC/Yσ)²/π = ${(ac * 1000).toFixed(1)} mm\nleak-before-break: through-crack 2c = 2t, K = σ√(πt) = ${Kth.toFixed(1)} MPa√m ${lbb ? '<' : '≥'} K_IC → ${lbb ? 'pass, it leaks first' : 'FAIL, it bursts'}\ninspector: utilisation K/K_IC = ${(K / kic * 100).toFixed(0)} % · ${K < kic ? 'pass' : 'FAIL'} · a_c ${ac > T_V ? '> wall' : '< wall'}\nParis (C = 1e-11, m = 3): simulated ${Math.round(Ncyc).toLocaleString('en')} cycles from a₀ = ${a0 ? (a0 * 1000).toFixed(2) + ' mm' : '—'}, closed form ${Ncf}`;
+  }
+  W.record({ t: Tm, kr, lr });
+  if (Math.floor(Tm * 4) !== Math.floor((Tm - dt) * 4)) W.check(chk);
+});
+function spill() { for (let i = 0; i < 40; i++) { const m = new THREE.Mesh(new THREE.SphereGeometry(.018, 8, 4, 0, Math.PI * 2, 0, Math.PI / 3), M_(0xe8c060)); m.position.set(.15 + rnd(-.01, .02), rnd(.3, .55), rnd(-.02, .02)); m.userData.v = new THREE.Vector3(rnd(.05, .4), rnd(-.1, .3), rnd(-.2, .2)); gr.add(m); chips.push(m); } noise(.6, .06, 5000); }
+</script></body></html>

@@ -112,8 +112,23 @@ W.drag(() => [hump, ...walls, ball], {
   },
 });
 const swB = W.addBtn('sweep', 'sweep ω up, then down', () => { sweep = sweep ? 0 : (om > (WMIN + WMAX) / 2 ? -1 : 1); swB.style.opacity = sweep ? 1 : .6; });
-W.addBtn('spring', 'hardening single well (clean hysteresis)', () => { W.setParam('a', 1); W.setParam('b', 1); W.setParam('d', .1); W.setParam('F', .25); reshape(); up.length = down.length = 0; drawCurves(); W.toast('one stiffening well'); });
-W.addBtn('wells', 'the double well', () => { W.setParam('a', -1); W.setParam('b', 1); W.setParam('d', .25); W.setParam('F', .4); reshape(); up.length = down.length = 0; drawCurves(); W.toast('two wells'); });
+const springB = W.addBtn('spring', 'hardening single well (clean hysteresis)', () => { W.setParam('a', 1); W.setParam('b', 1); W.setParam('d', .1); W.setParam('F', .25); reshape(); up.length = down.length = 0; drawCurves(); W.toast('one stiffening well'); });
+const wellsB = W.addBtn('wells', 'the double well', () => { W.setParam('a', -1); W.setParam('b', 1); W.setParam('d', .25); W.setParam('F', .4); reshape(); up.length = down.length = 0; drawCurves(); W.toast('two wells'); });
+
+// ---------- keyboard ----------
+let kPush = 0;
+const kShape = (k, v) => { W.setParam(k, v); reshape(); amps.length = 0; };
+W.key('Space', 'kick the ball toward the middle', () => { const s = y[0] > 0 ? -1 : 1; y = [y[0], y[1] + s * 2]; twin = [y[0] + 1e-9, y[1]]; amps.length = 0; W.toast('kick'); blip(220, .15, .08); });
+W.key('ArrowLeft', 'push the ball left (hold)', on => { kPush = on ? -1 : kPush === -1 ? 0 : kPush; }, true);
+W.key('ArrowRight', 'push the ball right (hold)', on => { kPush = on ? 1 : kPush === 1 ? 0 : kPush; }, true);
+W.key('ArrowUp', 'raise the middle hill (α down)', () => kShape('a', Math.max(-2, +(P.a - .1).toFixed(3))));
+W.key('ArrowDown', 'lower the middle hill (α up)', () => kShape('a', Math.min(1.5, +(P.a + .1).toFixed(3))));
+W.key('w', 'steeper outer walls (β up)', () => kShape('b', Math.min(3, +(P.b * 1.15).toFixed(3))));
+W.key('q', 'softer outer walls (β down)', () => kShape('b', Math.max(.1, +(P.b / 1.15).toFixed(3))));
+W.key('s', 'sweep ω up, then down', () => swB.click());
+W.key('1', 'spring: hardening single well', () => springB.click());
+W.key('2', 'wells: the double well', () => wellsB.click());
+W.key('m', 'sound on / off', () => snd.click());
 
 // ---------- events ----------
 let lastWin = -1e9, hiGoal = 1.4;
@@ -147,6 +162,7 @@ W.run(dt => {
   if (W.idle) { if (P.a < 0) { W.setParam('F', +fDrift.update(dt).toFixed(3)); if (!sweep) { om = wDrift.update(dt); sl.value = toV(om); } } if ((idleT += dt) > 90) { idleT = 0; sweep = Math.random() < .5 ? 1 : -1; swB.style.opacity = 1; } }
   if (sweep) { om += sweep * .004 * dt * P.sp; if (om > WMAX - .02) { sweep = -1; } if (om < WMIN + .02) { sweep = 0; swB.style.opacity = .6; W.toast('sweep done'); } sl.value = toV(om); }
   dirGuess = Math.sign(om - lastOm) || dirGuess; lastOm = om;
+  if (kPush) { y = [y[0], Math.max(-5, Math.min(5, y[1] + kPush * 3 * dt))]; twin = [y[0] + 1e-9, y[1]]; }
   if (!(grab && grab.o === ball)) W.substeps(dt * P.sp, h => {
     const t = W.t; y = W.integrate(f, y, t, h); twin = W.integrate(f, twin, t, h);
     phase += om * h; tRef = t + h;

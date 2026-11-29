@@ -1,0 +1,226 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="5" max="41" step="1" value="11"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, RHO = 2400, Y0 = 1.2, DEPTH = 1;
+const W = world({
+  title: 'Stone Arch', line: 'tap a ghost slot (or space) to set a stone on the centering · c strikes the centering · tap a stone to knock it out · d drops a load · 1–5 shapes',
+  eq: '$$\\text{funicular polygon: }\\mathbf R_{j+1}=\\mathbf R_j+\\mathbf W_j,\\qquad m_{j+1}=m_j+\\mathbf c_j\\times\\mathbf W_j,\\qquad \\mathbf q\\times\\mathbf R_j=m_j$$$$\\text{safe theorem (Heyman): stands if some thrust line with } 0\\le t_j\\le1\\ \\forall j$$$$\\text{margin } \\min_j\\min(t_j,1-t_j)\\ge\\tfrac13\\iff\\text{middle third},\\qquad \\text{GSF}\\approx\\frac1{1-2\\,\\text{margin}}$$$$\\text{semicircle: } t_{min}/R\\approx0.107\\ \\text{(Milankovitch)}$$',
+  notes: '<b>in the world</b> · roman bridges and aqueducts (semicircular arches of dry-laid stone), gothic vaults and flying buttresses, brick jack arches over windows, the Zhaozhou bridge (c. 600 AD, segmental arch spanning 37.0 m with a rise of 7.2 m and a ring about 1.0 m deep), keystones over doorways. Preset P: Zhaozhou-like ring with spandrel fill 60 kN/m; preset O: a roman aqueduct arch, semicircular, 6 m span, 0.6 m ring.<br>Rigid, no-tension, no-sliding blocks (Heyman). Each voussoir carries its own weight (stone 2400 kg/m³, 1 m deep) plus fill and dropped loads acting at their x. A thrust line is fixed by the horizontal thrust H, the left vertical reaction V and the point u where it enters the left springing; a grid search plus pattern refinement maximises the smallest relative distance of the line from the joint faces. If the best line stays inside every joint the arch stands (lower-bound theorem); otherwise it collapses. Block equilibrium is checked stone by stone from the found line; the sliding check compares each joint force with μ = 0.6 but is reported only.',
+  params: { fill: { v: 0, min: 0, max: 120, step: 5, label: 'spandrel fill', unit: 'kN/m' }, load: { v: 2, min: .2, max: 20, step: .2, label: 'dropped load', unit: 't' } },
+  plots: [{ label: 'thrust line position t_j across joints (0 intrados, 1 extrados)', keys: ['t'] }, { label: 'margin', keys: ['margin'] }],
+  cam: [2, 3.2, 11], target: [0, 2.6, 0], integrator: null,
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'arch', DISC = { stands: 'it stands on its own', keystone: 'the keystone went in last', middle: 'thrust line in the middle third', flat: 'a flat arch that holds', thin: 'a semicircle close to the thinnest possible', load: 'a load that brings it down', knock: 'one stone out, all of it down', zhaozhou: 'a 37 m stone span' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg, extra = {}) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, ...extra, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- geometry ----------
+const SHAPES = ['semicircle', 'pointed gothic', 'flat jack arch', 'catenary', 'segmental'];
+const A = { shape: 0, S: 4, t: .45, n: 11, rise: 1.6 };
+const V2 = (x, y) => ({ x, y });
+// centreline point and outward normal for u ∈ [0,1] (left springing → right springing)
+function centre(u) {
+  const S = A.S, t = A.t;
+  if (A.shape === 0) { const R = S / 2 + t / 2, a = Math.PI * (1 - u); return { p: V2(R * Math.cos(a), Y0 + R * Math.sin(a)), n: V2(Math.cos(a), Math.sin(a)) }; }
+  if (A.shape === 1) { const e = S / 2, Rc = S + t / 2, left = u <= .5, uu = left ? u / .5 : (1 - u) / .5, ac = Math.acos(-e / Rc), a = Math.PI - uu * (Math.PI - ac);
+    let p = V2(e + Rc * Math.cos(a), Y0 + Rc * Math.sin(a)), n = V2(Math.cos(a), Math.sin(a)); if (!left) { p = V2(-p.x, p.y); n = V2(-n.x, n.y); } if (Math.abs(u - .5) < 1e-9) { p = V2(0, p.y); n = V2(0, 1); } return { p, n }; }
+  if (A.shape === 3) { const f = A.S * .8; let lo = S * .02, hi = S * 50, a = 1; for (let i = 0; i < 80; i++) { a = Math.sqrt(lo * hi); if (a * (Math.cosh(S / (2 * a)) - 1) > f) lo = a; else hi = a; } const x = -S / 2 - t / 2 + u * (S + t), y = f - a * (Math.cosh(x / a) - 1), d = -Math.sinh(x / a), l = Math.hypot(1, d); return { p: V2(x, Y0 + Math.max(0, y)), n: V2(-d / l, 1 / l) }; }
+  const f = Math.min(A.rise, S / 2), R = (S * S / 4 + f * f) / (2 * f), cy = f - R, Rc = R + t / 2, half = Math.asin(Math.min(1, S / 2 / R)), ang = Math.PI / 2 + half - u * 2 * half; return { p: V2(Rc * Math.cos(ang), Y0 + cy + Rc * Math.sin(ang)), n: V2(Math.cos(ang), Math.sin(ang)) };
+}
+let joints = [], stones = [];
+function geometry() {
+  joints = [];
+  if (A.shape === 2) {
+    const S = A.S, t = A.t, O = V2(0, Y0 - S * .9);
+    for (let j = 0; j <= A.n; j++) { const x = -S / 2 + j * S / A.n, I = V2(x, Y0), k = t / (Y0 - O.y), E = V2(x + (x - O.x) * k, Y0 + t); joints.push({ I, E }); }
+  } else {
+    const N = 600, pts = [], cum = [0]; for (let i = 0; i <= N; i++) pts.push(centre(i / N).p); for (let i = 1; i <= N; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+    for (let j = 0; j <= A.n; j++) { const target = cum[N] * j / A.n; let i = 0; while (i < N && cum[i + 1] < target) i++; const u = j === 0 ? 0 : j === A.n ? 1 : (i + (target - cum[i]) / Math.max(1e-9, cum[i + 1] - cum[i])) / N;
+      const c = centre(Math.abs(u - .5) < .5 / N && A.n % 2 === 0 && j === A.n / 2 ? .5 : u); const n = c.n;
+      const I = V2(c.p.x - n.x * A.t / 2, c.p.y - n.y * A.t / 2), E = V2(c.p.x + n.x * A.t / 2, c.p.y + n.y * A.t / 2); joints.push({ I, E, u }); }
+  }
+  // stones: polygon with curved faces sampled
+  stones = [];
+  for (let i = 0; i < A.n; i++) {
+    const a = joints[i], b = joints[i + 1], poly = [a.I, a.E];
+    const ext = [], int = []; for (let k = 1; k < 4; k++) { const s = k / 4; if (A.shape === 2) { ext.push(V2(a.E.x + (b.E.x - a.E.x) * s, a.E.y + (b.E.y - a.E.y) * s)); int.push(V2(a.I.x + (b.I.x - a.I.x) * s, a.I.y)); } else { const u = a.u + (b.u - a.u) * s, c = centre(u); ext.push(V2(c.p.x + c.n.x * A.t / 2, c.p.y + c.n.y * A.t / 2)); int.push(V2(c.p.x - c.n.x * A.t / 2, c.p.y - c.n.y * A.t / 2)); } }
+    poly.push(...ext, b.E, b.I, ...int.reverse());
+    let ar = 0, cx = 0, cy = 0; for (let k = 0; k < poly.length; k++) { const p = poly[k], q = poly[(k + 1) % poly.length], cr = p.x * q.y - q.x * p.y; ar += cr; cx += (p.x + q.x) * cr; cy += (p.y + q.y) * cr; } ar /= 2; cx /= 6 * ar; cy /= 6 * ar;
+    stones.push({ i, poly, area: Math.abs(ar), c: V2(cx, cy), w: Math.abs(ar) * RHO * DEPTH * g, xl: Math.min(a.E.x, b.E.x), xr: Math.max(a.E.x, b.E.x), placed: false, mesh: null });
+  }
+}
+let loads = []; // {x, w}
+function stoneLoads() { const q = P.fill * 1e3; return stones.map(s => { let w = s.w, mx = s.w * s.c.x; if (q) { const dx = s.xr - s.xl, xm = (s.xl + s.xr) / 2; w += q * dx; mx += q * dx * xm; } for (const L of loads) if (L.x >= s.xl && L.x < s.xr) { w += L.w; mx += L.w * L.x; } return { w, x: mx / w }; }); }
+const cross = (p, R) => p.x * R[1] - p.y * R[0];
+function line(H, V, u, SL) {
+  const I0 = joints[0].I, E0 = joints[0].E, p0 = V2(I0.x + (E0.x - I0.x) * u, I0.y + (E0.y - I0.y) * u); let R = [H, V], m = cross(p0, R), worst = Math.min(u, 1 - u); const ts = [u], pts = [p0];
+  for (let i = 0; i < SL.length; i++) {
+    R = [R[0], R[1] - SL[i].w]; m += -SL[i].w * SL[i].x; const J = joints[i + 1], d = V2(J.E.x - J.I.x, J.E.y - J.I.y), cr = d.x * R[1] - d.y * R[0];
+    const t = Math.abs(cr) < 1e-12 ? -9 : (m - cross(J.I, R)) / cr; ts.push(t); pts.push(V2(J.I.x + d.x * t, J.I.y + d.y * t)); worst = Math.min(worst, t, 1 - t);
+  }
+  return { worst, ts, pts, H, V, u, Rend: R };
+}
+function bestLine() {
+  const SL = stoneLoads(), Wt = SL.reduce((s, q) => s + q.w, 0); let best = null;
+  for (let a = 0; a < 36; a++) { const H = Wt * .01 * Math.pow(600, a / 35); for (let b = 0; b <= 20; b++) { const V = Wt * (-.1 + 1.2 * b / 20); for (let c = 0; c <= 10; c++) { const r = line(H, V, c / 10, SL); if (!best || r.worst > best.worst) best = r; } } }
+  let st = [best.H * .3, Wt * .05, .05];
+  for (let it = 0; it < 120; it++) { let imp = false; for (let k = 0; k < 3; k++) for (const s of [1, -1]) { const p = [best.H, best.V, best.u]; p[k] += s * st[k]; if (p[0] <= 0 || p[2] < 0 || p[2] > 1) continue; const r = line(p[0], p[1], p[2], SL); if (r.worst > best.worst) { best = r; imp = true; } } if (!imp) st = st.map(v => v / 2); }
+  best.SL = SL; best.Wt = Wt; return best;
+}
+
+// ---------- scene ----------
+W.floor.material.color.set(0x2a281f); W.grid.visible = false;
+const stoneTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'); x.fillStyle = '#c8bca0'; x.fillRect(0, 0, 128, 128); for (let i = 0; i < 500; i++) { x.fillStyle = `rgba(${rnd(70, 130)},${rnd(60, 110)},${rnd(40, 80)},${rnd(.05, .2)})`; x.fillRect(rnd(0, 128), rnd(0, 128), rnd(1, 4), rnd(1, 4)); } const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(.6, .6); return t; })();
+const stoneMat = () => W.mat(0xffffff, { map: stoneTex, metalness: 0, roughness: .95, color: new THREE.Color().setHSL(.1, .15, rnd(.7, .85)) });
+let gr = null, piers = [], centering = null, ghosts = [], tl3 = null, cursor = null, curX = 0;
+let built = 0, order = [], struck = false, cDrop = 0, state = 'build', sol = null, falling = [], banked = false;
+const toShape = poly => { const s = new THREE.Shape(); poly.forEach((p, k) => k ? s.lineTo(p.x, p.y) : s.moveTo(p.x, p.y)); return s; };
+function build3() {
+  if (gr) W.scene.remove(gr); gr = new THREE.Group(); W.scene.add(gr);
+  const half = A.S / 2, pw = Math.max(.8, A.t * 2.2);
+  for (const s of [-1, 1]) { const b = new THREE.Mesh(new THREE.BoxGeometry(pw, Y0, DEPTH * 1.05), W.mat(0xffffff, { map: stoneTex, metalness: 0, roughness: 1, color: 0x9a9080 })); const xe = s * (half + A.t * (A.shape === 2 ? 1.5 : .5)); b.position.set(xe + s * (pw / 2 - A.t * .55), Y0 / 2, 0); b.castShadow = b.receiveShadow = true; gr.add(b); }
+  // centering: timber form under the intrados
+  const ints = []; for (let k = 0; k <= 40; k++) { const u = k / 40; if (A.shape === 2) ints.push(V2(-half + u * A.S, Y0)); else { const c = centre(u); ints.push(V2(c.p.x - c.n.x * A.t / 2, c.p.y - c.n.y * A.t / 2)); } }
+  const cs = new THREE.Shape(); cs.moveTo(-half, Y0 - .15); ints.forEach(p => cs.lineTo(p.x, Math.max(Y0 - .1, p.y))); cs.lineTo(half, Y0 - .15); cs.lineTo(-half, Y0 - .15);
+  centering = new THREE.Group(); const cm = new THREE.Mesh(new THREE.ExtrudeGeometry(cs, { depth: DEPTH * .8, bevelEnabled: false }), W.mat(0x8a6a3a, { metalness: 0, roughness: .9, transparent: true, opacity: .85 })); cm.position.z = -DEPTH * .4; centering.add(cm);
+  for (const x of [-half * .7, 0, half * .7]) { const p = new THREE.Mesh(new THREE.BoxGeometry(.12, Y0, .12), W.mat(0x6a4a2a, { metalness: 0 })); p.position.set(x, (Y0 - .15) / 2, 0); centering.add(p); }
+  centering.traverse(m => m.userData.centering = true); gr.add(centering);
+  ghosts = stones.map(s => { const geo = new THREE.ExtrudeGeometry(toShape(s.poly), { depth: DEPTH, bevelEnabled: false }); geo.translate(0, 0, -DEPTH / 2); const gm = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .08, depthWrite: false })); gm.userData.slot = s.i; gr.add(gm); return gm; });
+  stones.forEach(s => { s.geo = ghosts[s.i].geometry; });
+  tl3 = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xff6a4a, depthTest: false })); tl3.renderOrder = 10; tl3.position.z = DEPTH / 2 + .02; gr.add(tl3);
+  cursor = new THREE.Mesh(new THREE.ConeGeometry(.12, .3, 8), new THREE.MeshBasicMaterial({ color: 0xf5e6c0 })); cursor.rotation.x = Math.PI; gr.add(cursor);
+  const top = Math.max(...joints.map(j => j.E.y)); W.controls.target.set(0, (Y0 + top) / 2, 0); const d = Math.max(A.S, top) * 1.7 + 3; W.camera.position.set(d * .2, (Y0 + top) / 2 + d * .2, d);
+}
+function place(i) {
+  const s = stones[i]; if (!s || s.placed || state !== 'build') return;
+  s.placed = true; order.push(i); s.mesh = new THREE.Mesh(s.geo, stoneMat()); s.mesh.castShadow = s.mesh.receiveShadow = true; s.mesh.userData.stone = i; gr.add(s.mesh); ghosts[i].visible = false; built++; blip(300 + rnd(0, 80), .08, .05, 'triangle');
+}
+function nextSlot() { for (let k = 0; k < A.n; k++) { const i = k % 2 ? A.n - 1 - (k >> 1) : k >> 1; if (!stones[i].placed) return i; } return -1; }
+const keyIdx = () => Math.floor(A.n / 2);
+function strike() {
+  if (state === 'build' && built < A.n) { W.toast(`${A.n - built} stones still missing`); return; }
+  if (state === 'build') { state = 'struck'; cDrop = 0; evaluate(); }
+  else if (state === 'stand') { state = 'build'; centering.position.y = 0; }
+}
+function evaluate() {
+  sol = bestLine(); drawLine();
+  if (state !== 'struck' && state !== 'stand') return;
+  if (sol.worst < 0) collapse(); else {
+    if (state === 'struck') {
+      state = 'stand'; found('stands'); if (order[order.length - 1] === keyIdx() && A.n % 2) found('keystone');
+      if (sol.worst >= 1 / 3) found('middle'); if (A.shape === 2) found('flat'); if (A.shape === 0 && A.t / (A.S / 2 + A.t / 2) < .125) found('thin'); if (A.S >= 36 && A.shape === 4) found('zhaozhou');
+      if (!banked) { banked = true; const pts = Math.round(10 * A.S + 120 / A.n + (order[order.length - 1] === keyIdx() && A.n % 2 ? 10 : 0)); win(pts, `${A.S.toFixed(1)} m ${SHAPES[A.shape]} with ${A.n} stones`, { widest: Math.max(+(loadJ('mech-score')[PAGE] || {}).widest || 0, A.S) }); }
+    }
+  }
+}
+function collapse(why) {
+  state = 'fall'; blip(80, .6, .1, 'sawtooth'); W.toast(why || 'no thrust line fits: it falls');
+  stones.forEach(s => { if (!s.mesh) return; const xc = s.c.x / (A.S / 2 + .01); s.v = new THREE.Vector3(xc * rnd(.5, 1.5), rnd(-.5, .5), rnd(-.2, .2)); s.w0 = rnd(-1.5, 1.5) - xc; falling.push(s); });
+}
+function drawLine() { if (!sol) return; tl3.geometry.setFromPoints(sol.pts.map(p => new THREE.Vector3(p.x, p.y, 0))); tl3.material.color.set(sol.worst >= 1 / 3 ? 0x3ad070 : sol.worst >= 0 ? 0xf5c040 : 0xff4a3a); }
+function fresh() {
+  geometry(); loads.forEach(L => L.mesh && W.scene.remove(L.mesh)); loads = []; built = 0; order = []; state = 'build'; falling = []; banked = false; build3(); sol = bestLine(); drawLine(); W.clear(); sl.value = A.n;
+}
+function dropLoad(x) {
+  if (state !== 'stand' && state !== 'build') return; const w = P.load * 1000 * g; const top = stones.find(s => x >= s.xl && x < s.xr); if (!top) return;
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(.25, .25, .5, 14), W.mat(0x6a4a2a, { metalness: 0 })); const y = Math.max(...[top.poly[1].y, top.poly[top.poly.length / 2].y]); m.position.set(x, y + .25, 0); m.castShadow = true; W.scene.add(m);
+  loads.push({ x, w, mesh: m }); blip(120, .2, .08, 'square'); const was = state; evaluate(); if (was === 'stand' && state === 'fall') found('load');
+}
+function knock(i) { const s = stones[i]; if (!s || !s.mesh) return; if (state === 'build') { gr.remove(s.mesh); s.mesh = null; s.placed = false; ghosts[i].visible = true; built--; order = order.filter(k => k !== i); return; } if (state === 'stand') { gr.remove(s.mesh); s.mesh = null; found('knock'); collapse('one stone out'); } }
+
+// ---------- slider: number of stones ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+for (let v = 5; v <= 41; v += 2) { const i = document.createElement('i'); i.style.left = (v - 5) / 36 * 100 + '%'; ticksEl.appendChild(i); }
+sl.oninput = () => { A.n = +sl.value; fresh(); };
+
+// ---------- pointer ----------
+W.drag(() => [], {});
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  const hs = W.pick(e, stones.filter(s => s.mesh).map(s => s.mesh)); if (hs) { knock(hs.object.userData.stone); return; }
+  const hg = W.pick(e, ghosts.filter(g2 => g2.visible)); if (hg) { place(hg.object.userData.slot); return; }
+  if (W.pick(e, [centering])) { strike(); return; }
+  if (state === 'stand') { const p = W.rayPlane(e, new THREE.Plane(new THREE.Vector3(0, 0, 1), 0)); if (p) dropLoad(p.x); }
+});
+
+// ---------- keyboard ----------
+SHAPES.forEach((s, i) => W.key(String(i + 1), s, () => { A.shape = i; if (i === 3 && A.S > 8) A.S = 6; fresh(); W.toast(s); }));
+W.key('Space', 'set the next stone (keystone last) · strike when done', () => { const i = nextSlot(); if (i >= 0 && state === 'build') place(i); else strike(); });
+W.key('c', 'strike / reset the centering', strike);
+W.key('b', 'set all stones at once', () => { if (state !== 'build') return; let i; while ((i = nextSlot()) >= 0) place(i); });
+W.key('ArrowRight', 'wider span', () => { A.S = Math.min(40, +(A.S + .5).toFixed(1)); fresh(); });
+W.key('ArrowLeft', 'narrower span', () => { A.S = Math.max(1, +(A.S - .5).toFixed(1)); fresh(); });
+W.key('ArrowUp', 'thicker ring', () => { A.t = Math.min(2, +(A.t + .05).toFixed(2)); fresh(); });
+W.key('ArrowDown', 'thinner ring', () => { A.t = Math.max(.05, +(A.t - .05).toFixed(2)); fresh(); });
+W.key('z', 'load cursor left', () => { curX = Math.max(-A.S / 2, curX - A.S / 20); });
+W.key('x', 'load cursor right', () => { curX = Math.min(A.S / 2, curX + A.S / 20); });
+W.key('d', 'drop a load at the cursor', () => dropLoad(curX));
+W.key('k', 'knock out the stone under the cursor', () => { const s = stones.find(q => curX >= q.xl && curX < q.xr); if (s) knock(s.i); });
+W.key('n', 'start again', () => fresh());
+W.key('p', 'preset: Zhaozhou-like segmental span', () => { Object.assign(A, { shape: 4, S: 37, rise: 7.2, t: 1.03, n: 29 }); W.setParam('fill', 60); fresh(); W.toast('span 37.0 m · rise 7.2 m · ring 1.03 m · fill 60 kN/m'); });
+W.key('o', 'preset: roman aqueduct arch', () => { Object.assign(A, { shape: 0, S: 6, t: .6, n: 15 }); W.setParam('fill', 0); fresh(); W.toast('semicircle · 6 m span · 0.6 m ring'); });
+
+// ---------- idle ----------
+let idleNext = 0;
+function idle(dt) {
+  if (W.t < idleNext) return; idleNext = W.t + rnd(1, 2.5);
+  if (state === 'build') { const i = nextSlot(); if (i >= 0) place(i); else strike(); }
+  else if (state === 'stand') { if (Math.random() < .4) dropLoad(rnd(-A.S / 2, A.S / 2)); else if (Math.random() < .25) { A.shape = Math.floor(Math.random() * 5); A.S = +rnd(2, 8).toFixed(1); A.t = +rnd(.2, .8).toFixed(2); A.n = 5 + 2 * Math.floor(Math.random() * 8); if (A.shape === 4) A.rise = A.S * .25; fresh(); } }
+  else if (state === 'fall' && falling.every(s => s.rest)) fresh();
+}
+
+// ---------- loop ----------
+fresh();
+W.run(dt => {
+  if (W.idle) idle(dt);
+  W.t += dt;
+  if (state !== 'build') { cDrop = Math.min(.4, cDrop + dt * .3); centering.position.y = -cDrop; }
+  for (const s of falling) { if (s.rest || !s.mesh) continue; s.v.y -= g * dt; s.mesh.position.addScaledVector(s.v, dt); s.mesh.rotation.z += s.w0 * dt; const lowY = s.mesh.position.y + Math.min(...s.poly.map(p => p.y)); if (lowY < .02 && s.v.y < 0) { s.v.multiplyScalar(.2); s.v.y = 0; s.w0 *= .3; if (Math.abs(s.v.x) < .05) { s.rest = true; blip(70 + rnd(0, 40), .15, .05, 'square'); } } }
+  curX = Math.max(-A.S / 2, Math.min(A.S / 2, curX)); const ts = stones.find(q => curX >= q.xl && curX < q.xr); cursor.position.set(curX, (ts ? Math.max(ts.poly[1].y, ts.poly[ts.poly.length / 2].y) : Y0) + 1.2, 0);
+  const marg = sol ? sol.worst : 0;
+  goal(`build the widest arch that stands, with few stones, keystone last · ${SHAPES[A.shape]} ${A.S.toFixed(1)} m · ${built}/${A.n} set`);
+  tl.textContent = `${A.n} stones · span ${A.S.toFixed(1)} m · ring ${A.t.toFixed(2)} m · ${state === 'build' ? 'on centering' : state} · margin ${(marg * 100).toFixed(0)} %`;
+  W.record({ time: W.t, t: sol ? sol.ts[Math.floor(W.t * 10) % sol.ts.length] : 0, margin: marg });
+  if (sol && Math.floor(W.t * 2) !== Math.floor((W.t - dt) * 2)) {
+    // block equilibrium residuals from the found line
+    let R = [sol.H, sol.V], p = sol.pts[0], maxF = 0, maxM = 0, slide = 0;
+    for (let i = 0; i < sol.SL.length; i++) { const q = sol.pts[i + 1], Wf = [0, -sol.SL[i].w], R2 = [R[0], R[1] - sol.SL[i].w]; const fx = R[0] + Wf[0] - R2[0], fy = R[1] + Wf[1] - R2[1]; const mm = cross(p, R) + sol.SL[i].x * Wf[1] - cross(q, R2); maxF = Math.max(maxF, Math.hypot(fx, fy)); maxM = Math.max(maxM, Math.abs(mm)); const J = joints[i + 1], d = V2(J.E.x - J.I.x, J.E.y - J.I.y), dl = Math.hypot(d.x, d.y), along = (R2[0] * d.x + R2[1] * d.y) / dl, normal = Math.abs(R2[0] * d.y - R2[1] * d.x) / dl; slide = Math.max(slide, Math.abs(along) / Math.max(1e-9, normal)); R = R2; p = q; }
+    const ws = sol.ts.map((t, j) => [j, t]).sort((a, b) => Math.min(a[1], 1 - a[1]) - Math.min(b[1], 1 - b[1]))[0];
+    const gsf = marg >= 0 ? 1 / Math.max(1e-6, 1 - 2 * marg) : 0;
+    W.check(`${SHAPES[A.shape]}: span ${A.S} m, ring ${A.t} m, ${A.n} voussoirs, total weight ${(sol.Wt / 1e3).toFixed(1)} kN (per m depth)${loads.length ? `, ${loads.length} dropped load(s)` : ''}${P.fill ? `, fill ${P.fill} kN/m` : ''}\nbest thrust line: H = ${(sol.H / 1e3).toFixed(2)} kN, V_left = ${(sol.V / 1e3).toFixed(2)} kN (ΣW/2 = ${(sol.Wt / 2e3).toFixed(2)}), enters left springing at u = ${sol.u.toFixed(3)}\nright reaction: (${(sol.Rend[0] / 1e3).toFixed(2)}, ${(sol.Rend[1] / 1e3).toFixed(2)}) kN\nworst joint #${ws[0]}: t = ${ws[1].toFixed(3)} → margin ${(marg * 100).toFixed(1)} % of the joint depth\nsafe theorem: ${marg >= 0 ? 'a thrust line fits inside → stands' : 'no thrust line fits → collapses'} · middle third: ${marg >= 1 / 3 ? 'yes ✓' : 'no'}\ngeometric safety ≈ ${marg >= 0 ? gsf.toFixed(2) : '—'} (inspector: ${gsf >= 2 ? 'pass (≥ 2)' : gsf >= 1 ? 'marginal (< 2)' : 'FAIL'})\nblock equilibrium from this line: max |ΣF| = ${maxF.toExponential(1)} N, max |ΣM| = ${maxM.toExponential(1)} N·m ✓\nsliding: max tan(joint angle) = ${slide.toFixed(3)} vs μ = 0.6 → ${slide <= .6 ? 'no sliding' : 'a joint would slide (not simulated)'}${A.shape === 0 ? `\nsemicircle: t/R_c = ${(A.t / (A.S / 2 + A.t / 2)).toFixed(3)} (thinnest possible ≈ 0.107)` : ''}`);
+  }
+});
+</script></body></html>

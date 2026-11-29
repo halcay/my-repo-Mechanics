@@ -1,0 +1,384 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.meter{position:relative;width:60%;height:6px;border-radius:3px;background:linear-gradient(90deg,#ff6a4a55,#3aa86099 45%,#3aa86099 55%,#ff6a4a55)}
+.meter i{position:absolute;top:-3px;width:2px;height:12px;background:#f5e6c0;left:50%;transition:left .1s}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="meter"><i id="needle"></i></div><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="4" step=".01" value="2"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, L = 4, HF = .45, X0 = -L / 2;
+let T = 0;
+const W = world({
+  title: 'Levers', line: '1–5 switch levers · drag the fulcrum or the slider · tap the plank to seat someone, tap them to lift them off · space lets go · hold the hand to push',
+  eq: '$$\\sum_i M_i=\\sum_i F_i\\,d_i=0\\quad\\text{(moments about the fulcrum)}$$$$\\text{seesaw: } \\sum_i m_i(x_i-x_f)+m_b\\big(\\tfrac L2-x_f\\big)=0\\;\\Rightarrow\\;x_f^*=\\frac{\\sum m_ix_i+m_b L/2}{\\sum m_i+m_b}$$$$\\text{effort: } F\\,a_e=W\\,a_l+M_{\\text{bar}},\\qquad \\text{MA}_{\\text{ideal}}=\\frac{a_e}{a_l},\\quad \\text{MA}=\\frac WF$$$$I_f\\ddot\\varphi=F a_e-\\sum m_i g\\,d_i\\cos\\varphi-c\\,\\dot\\varphi$$',
+  notes: '<b>in the world</b> · car jack handles, wheelbarrows, scissors and pliers, tower-crane counterweights, bottle openers, the forearm (a third-class lever). Preset W: a tower-crane jib scaled onto the plank: 4 t load at 2 m balanced by counterweight (shown as the plank balance, tonnes → kg ÷ 100). The crowbar check rates the bar like an inspector: a Ø25 mm steel bar, yield 350 MPa, M_cap = σ_y π d³/32 ≈ 537 N·m at the fulcrum.<br>Rigid lever rotating about a fixed fulcrum; loads are point weights, the lever has its own uniform mass. Seesaw (first class): the plank is held level while you arrange it; letting go integrates I φ̈ = ΣM − cφ̇ until an end touches the ground. The balance meter shows how far the fulcrum would have to move, δ = M/(g Σm). Crowbar (first class): a boulder rests with one edge on the ground, so the bar tip carries half its weight; the bar lies on a brick or a log, and the tip must rise 12 cm before the effort end hits the ground. Wheelbarrow and nutcracker (second class): load between fulcrum and effort. Fishing rod (third class): effort between fulcrum (the butt at the hip) and load (fish on the tip). The hand force ramps while held; the force at the instant the lever first moves is the measured effort F_lift, compared with the moment balance.',
+  params: { mb: { v: 20, min: 0, max: 60, step: 1, label: 'plank mass', unit: 'kg' }, tol: { v: 2, min: .5, max: 5, step: .1, label: 'balance tolerance', unit: 'cm' }, ramp: { v: 1, min: .3, max: 3, step: .1, label: 'push speed', unit: '×' } },
+  plots: [{ label: 'net moment about the fulcrum M (N·m)', keys: ['M'] }, { label: 'hand force F and needed F* (N)', keys: ['F', 'Fneed'] }],
+  cam: [0, 2.2, 6.2], target: [0, .7, 0], integrator: null,
+  reset: () => setMode(mode, true),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'levers', DISC = { catkid: 'a kid balanced by cats', adult: 'a grown-up held up by a child', plank: 'the plank as its own counterweight', swing: 'the bar ran out of swing', crack: 'a walnut cracked with a light touch', fish: 'a fish landed: force traded for speed', stray: 'a stray cat' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- materials ----------
+W.floor.material.color.set(0x1c2616); W.grid.visible = false;
+const canvasTex = draw => { const c = document.createElement('canvas'); c.width = c.height = 256; draw(c.getContext('2d')); const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; };
+const woodTex = canvasTex(x => { x.fillStyle = '#9a6a42'; x.fillRect(0, 0, 256, 256); for (let i = 0; i < 40; i++) { x.strokeStyle = `rgba(50,25,10,${rnd(.1, .3)})`; x.lineWidth = rnd(1, 3); x.beginPath(); const y = rnd(0, 256); x.moveTo(0, y); x.bezierCurveTo(90, y + rnd(-8, 8), 170, y + rnd(-8, 8), 256, y); x.stroke(); } });
+const melonTex = canvasTex(x => { for (let i = 0; i < 16; i++) { x.fillStyle = i % 2 ? '#1e5a24' : '#4a9a3a'; x.fillRect(i * 16, 0, 16, 256); } });
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .7, ...o });
+function part(gr, geo, mat, x, y, z = 0) { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; gr.add(m); return m; }
+
+// seatable things (built with their base at y = 0, facing +x)
+const TY = { kid: { name: 'kid', m: 28 }, cat: { name: 'cat', m: 4 }, melon: { name: 'watermelon', m: 6 }, adult: { name: 'grown-up', m: 72 } };
+const TKEYS = Object.keys(TY);
+function thing(type) {
+  const gr = new THREE.Group();
+  if (type === 'kid' || type === 'adult') {
+    const s = type === 'adult' ? 1.4 : 1, skin = M_(0xe8c4a0);
+    part(gr, new THREE.CylinderGeometry(.1 * s, .12 * s, .36 * s, 14), M_(type === 'adult' ? 0x3a5a8a : [0xd8553a, 0xe0b030, 0x3aa0a0][Math.floor(Math.random() * 3)]), 0, .2 * s);
+    part(gr, new THREE.SphereGeometry(.09 * s, 16, 12), skin, 0, .48 * s);
+    part(gr, new THREE.SphereGeometry(.094 * s, 16, 10, 0, Math.PI * 2, 0, 1.2), M_(0x3a2a1a), -.01, .5 * s);
+    for (const z of [-1, 1]) { part(gr, new THREE.CylinderGeometry(.028 * s, .028 * s, .3 * s, 8), skin, .05 * s, .24 * s, z * .13 * s).rotation.z = .5; const l = part(gr, new THREE.CylinderGeometry(.04 * s, .04 * s, .3 * s, 8), M_(0x2a2a40), .14 * s, .04 * s, z * .06 * s); l.rotation.z = Math.PI / 2; }
+  } else if (type === 'cat') {
+    const c = M_([0xd88a3a, 0x666670, 0x222226, 0xe8e0d0][Math.floor(Math.random() * 4)]);
+    part(gr, new THREE.SphereGeometry(.09, 16, 12), c, 0, .08).scale.set(1.6, .8, .8);
+    part(gr, new THREE.SphereGeometry(.06, 14, 10), c, .14, .15);
+    for (const z of [-1, 1]) part(gr, new THREE.ConeGeometry(.022, .05, 6), c, .15, .21, z * .03);
+    part(gr, new THREE.CylinderGeometry(.012, .008, .22, 6), c, -.18, .16).rotation.z = .45;
+  } else if (type === 'melon') {
+    part(gr, new THREE.SphereGeometry(.15, 24, 16), M_(0xffffff, { map: melonTex, roughness: .35 }), 0, .13).scale.set(1.3, .88, .88);
+  } else {
+    part(gr, new THREE.BoxGeometry(.34, .3, .3), M_(0xb08850), 0, .15); part(gr, new THREE.BoxGeometry(.06, .305, .305), M_(0xd8c8a0), 0, .15);
+  }
+  return gr;
+}
+
+// ---------- modes ----------
+const MODES = ['seesaw', 'crowbar', 'wheelbarrow', 'nutcracker', 'fishing rod'];
+const CLS = ['first class', 'first class', 'second class', 'second class', 'third class'];
+const CAMS = [[[0, 2.2, 6.2], [0, .7, 0]], [[.2, 1.4, 3.4], [-.4, .3, 0]], [[.4, 1.6, 3.6], [0, .5, 0]], [[.05, 1.15, .55], [-.5, .82, 0]], [[1, 2, 5.5], [.3, 1.2, 0]]];
+let mode = 0, gr = null, sel = 0, pickType = 'kid', lastScored = '';
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks'), needle = document.getElementById('needle');
+const hot = document.createElement('i'); hot.className = 'hot';
+function setTicks(min, max, every) { ticksEl.innerHTML = ''; for (let v = Math.ceil(min / every) * every; v <= max + 1e-9; v += every) { const i = document.createElement('i'); i.style.left = (v - min) / (max - min) * 100 + '%'; ticksEl.appendChild(i); } ticksEl.appendChild(hot); }
+const setHot = v => { const min = +sl.min, max = +sl.max; hot.style.display = v >= min && v <= max ? '' : 'none'; hot.style.left = (v - min) / (max - min) * 100 + '%'; };
+
+// --- seesaw ---
+const ss = { f: 2, th: 0, om: 0, held: true, loads: [], t0: 0, round: true, next: 0 };
+// --- effort-lever state ---
+const ef = { F: 0, push: false, phi: 0, om: 0, Flift: null, done: false, moving: false, out: false };
+const CB = { L: 1.6, mb: 4, rock: 140, f: .5, si: 0, tipX: -.75 }, STONES = [{ n: 'brick', h: .1 }, { n: 'log', h: .2 }];
+const WB = { Ls: 1.5, mb: 14, load: 60, s: .7, r: .2 };
+const NC = { n: .09, grip: .2, crack: 250, cracked: false };
+const FR = { L: 2.4, mr: .35, mf: 1.4, e: .5, b0: .25 };
+const hf = () => STONES[CB.si].h, fmin = () => Math.max(.12, hf() * 1.3);
+const a0 = () => Math.asin(Math.min(.99, hf() / CB.f));
+
+// lever definitions for the effort modes: arms(φ) → { ae, M (moment to beat), W (load), al, parts }
+const LEV = {
+  1: { goal: '12 cm', arms(p) { const c = Math.cos(a0() - p), Wl = CB.rock / 2 * g; return { ae: (CB.L - CB.f) * c, M: (Wl * CB.f - CB.mb * g * (CB.L / 2 - CB.f)) * c, W: Wl, al: CB.f * c, parts: [['boulder (half its weight on the tip)', Wl * CB.f * c], ['bar weight', -CB.mb * g * (CB.L / 2 - CB.f) * c]] }; },
+    pmax: () => a0() + Math.asin((hf() - .02) / (CB.L - CB.f)), lift: p => CB.f * (Math.sin(a0()) - Math.sin(a0() - p)), reached(p) { return this.lift(p) >= .12; }, I: () => CB.rock / 2 * CB.f ** 2 + CB.mb * (CB.L ** 2 / 12 + (CB.L / 2 - CB.f) ** 2),
+    sl: { min: () => fmin(), max: () => 1.1, step: .01, every: .1, get: () => CB.f, set: v => { CB.f = Math.max(fmin(), v); }, name: 'fulcrum from the tip' } },
+  2: { goal: 'legs off the ground', arms(p) { const c = Math.cos(p); return { ae: WB.Ls * c, M: (WB.load * WB.s + WB.mb * .55) * g * c, W: WB.load * g, al: WB.s * c, parts: [['bricks', WB.load * g * WB.s * c], ['barrow frame', WB.mb * g * .55 * c]] }; },
+    pmax: () => .35, reached: p => p >= .18, I: () => WB.load * WB.s ** 2 + WB.mb * .4,
+    sl: { min: () => .12, max: () => 1, step: .01, every: .1, get: () => WB.s, set: v => { WB.s = v; }, name: 'bricks from the wheel axle' } },
+  3: { goal: 'crack the walnut', arms() { return { ae: NC.grip, M: NC.crack * NC.n, W: NC.crack, al: NC.n, parts: [['walnut crushing force × arm', NC.crack * NC.n]] }; },
+    pmax: () => 0, reached: () => NC.cracked, I: () => 1,
+    sl: { min: () => .025, max: () => .17, step: .001, every: .025, get: () => NC.n, set: v => { NC.n = v; }, name: 'walnut from the hinge' } },
+  4: { goal: 'land the fish', arms(p) { const c = Math.cos(FR.b0 + p); return { ae: FR.e * c, M: (FR.mf * FR.L + FR.mr * FR.L / 2) * g * c, W: FR.mf * g, al: FR.L * c, parts: [['fish on the tip', FR.mf * g * FR.L * c], ['rod weight', FR.mr * g * FR.L / 2 * c]] }; },
+    pmax: () => .9, reached: p => p >= .6, I: () => FR.mf * FR.L ** 2 + FR.mr * FR.L ** 2 / 3,
+    sl: { min: () => .15, max: () => 1.1, step: .01, every: .1, get: () => FR.e, set: v => { FR.e = v; }, name: 'hand from the butt' } },
+};
+
+// meshes per mode (rebuilt on switch)
+let MS = {};
+const hand = () => { const h = new THREE.Group(); part(h, new THREE.SphereGeometry(.045, 14, 10), M_(0xe8c4a0), 0, 0).scale.set(1.2, .8, 1); part(h, new THREE.CylinderGeometry(.035, .04, .5, 10), M_(0x3a5a8a), 0, .27); h.traverse(m => m.userData.hand = true); return h; };
+const arrow = new THREE.ArrowHelper(new THREE.Vector3(0, -1, 0), new THREE.Vector3(), 1, 0xff6a4a, .08, .05); W.scene.add(arrow);
+function build() {
+  if (gr) W.scene.remove(gr); gr = new THREE.Group(); W.scene.add(gr); MS = {};
+  if (mode === 0) {
+    MS.pivot = new THREE.Group(); gr.add(MS.pivot);
+    MS.plank = part(MS.pivot, new THREE.BoxGeometry(L, .06, .36), M_(0xffffff, { map: woodTex }), 0, 0);
+    for (const s of [.25, L - .25]) part(MS.plank, new THREE.CylinderGeometry(.015, .015, .3, 8), W.mat(0xb0b0c0, { metalness: .8 }), s - L / 2, .2).rotation.x = Math.PI / 2;
+    MS.ful = part(gr, new THREE.CylinderGeometry(.03, .28, HF - .03, 3), W.mat(0xd84a3a, { metalness: .3 }), 0, (HF - .03) / 2); MS.ful.rotation.y = Math.PI / 2; MS.ful.userData.ful = true;
+    MS.pal = TKEYS.map((t, i) => { const m = thing(t); m.position.set(-1.5 + i * 1, 0, -1.3); m.userData.type = t; m.traverse(q => q.userData.type = t); gr.add(m); return m; });
+    ss.loads.forEach(o => { o.mesh = thing(o.type); o.mesh.traverse(q => q.userData.load = o); MS.pivot.add(o.mesh); });
+  } else if (mode === 1) {
+    MS.pivot = new THREE.Group(); gr.add(MS.pivot);
+    MS.bar = part(MS.pivot, new THREE.CylinderGeometry(.018, .018, CB.L, 10), W.mat(0x8a2020, { metalness: .7, roughness: .4 }), 0, 0); MS.bar.rotation.z = Math.PI / 2;
+    MS.rockP = new THREE.Group(); MS.rockP.position.set(CB.tipX - .58, 0, 0); gr.add(MS.rockP);
+    const rg = new THREE.DodecahedronGeometry(.34, 1); const pa = rg.attributes.position; for (let i = 0; i < pa.count; i++) pa.setXYZ(i, pa.getX(i) * rnd(.92, 1.08), pa.getY(i) * rnd(.92, 1.08), pa.getZ(i) * rnd(.92, 1.08)); rg.computeVertexNormals();
+    MS.rock = part(MS.rockP, rg, M_(0x77777a, { roughness: .95, flatShading: true }), .3, .27); MS.rock.scale.set(1.05, .8, 1);
+    MS.stone = new THREE.Group(); gr.add(MS.stone);
+    if (CB.si === 0) part(MS.stone, new THREE.BoxGeometry(.22, .1, .11), M_(0xa0482a), 0, .05);
+    else part(MS.stone, new THREE.CylinderGeometry(.1, .1, .5, 14), M_(0x6a4a2a, { map: woodTex }), 0, .1).rotation.x = Math.PI / 2;
+    MS.stone.traverse(m => m.userData.ful = true);
+    MS.hand = hand(); gr.add(MS.hand);
+  } else if (mode === 2) {
+    MS.wheel = part(gr, new THREE.TorusGeometry(WB.r - .03, .035, 10, 28), M_(0x222226), -.8, WB.r);
+    MS.pivot = new THREE.Group(); MS.pivot.position.set(-.8, WB.r, 0); gr.add(MS.pivot);
+    const red = W.mat(0x2a6a9a, { metalness: .5 }), steel = W.mat(0x9a9aa8, { metalness: .8 });
+    part(MS.pivot, new THREE.BoxGeometry(.85, .03, .5), red, .55, .12); for (const z of [-1, 1]) part(MS.pivot, new THREE.BoxGeometry(.85, .22, .02), red, .55, .22, z * .25); part(MS.pivot, new THREE.BoxGeometry(.02, .22, .5), red, .13, .22); part(MS.pivot, new THREE.BoxGeometry(.02, .22, .5), red, .98, .22);
+    for (const z of [-1, 1]) { part(MS.pivot, new THREE.CylinderGeometry(.02, .02, WB.Ls, 8), steel, WB.Ls / 2, .06, z * .27).rotation.z = Math.PI / 2; part(MS.pivot, new THREE.CylinderGeometry(.015, .015, .2, 8), steel, 1, -.07, z * .27); }
+    MS.bricks = new THREE.Group(); MS.pivot.add(MS.bricks);
+    for (let i = 0; i < 9; i++) part(MS.bricks, new THREE.BoxGeometry(.2, .065, .1), M_(0xa0482a), (i % 3 - 1) * .07, .17 + Math.floor(i / 3) * .068, (i % 3 - 1) * .12 + rnd(-.01, .01)).rotation.y = rnd(-.2, .2);
+    MS.bricks.traverse(m => m.userData.ful = true);
+    MS.hand = hand(); gr.add(MS.hand);
+  } else if (mode === 3) {
+    part(gr, new THREE.BoxGeometry(1.6, .04, .8), M_(0xffffff, { map: woodTex }), -.5, .73);
+    const steel = W.mat(0xc8c8d0, { metalness: .9, roughness: .25 });
+    MS.pivot = new THREE.Group(); MS.pivot.position.set(-.62, .79, 0); gr.add(MS.pivot);
+    part(gr, new THREE.BoxGeometry(.24, .012, .022), steel, -.62 + .12, .784);
+    MS.arm = part(MS.pivot, new THREE.BoxGeometry(.24, .012, .022), steel, .12, .006);
+    part(gr, new THREE.CylinderGeometry(.012, .012, .03, 12), steel, -.62, .79).rotation.x = Math.PI / 2;
+    MS.nut = new THREE.Group(); gr.add(MS.nut); newNut();
+    MS.hand = hand(); MS.hand.scale.setScalar(.5); gr.add(MS.hand);
+  } else {
+    part(gr, new THREE.CylinderGeometry(1.4, 1.4, .02, 40), W.mat(0x1a3a5a, { metalness: .2, roughness: .1, transparent: true, opacity: .85 }), 1.6, .01);
+    const per = new THREE.Group(); per.position.set(-1.45, 0, 0); gr.add(per); const tg = thing('adult'); tg.scale.setScalar(1.6); tg.rotation.y = 0; per.add(tg); part(per, new THREE.BoxGeometry(.4, .5, .3), M_(0x4a3a2a), 0, .25);
+    MS.pivot = new THREE.Group(); MS.pivot.position.set(-1.25, .95, 0); gr.add(MS.pivot);
+    MS.rod = part(MS.pivot, new THREE.CylinderGeometry(.006, .016, FR.L, 8), W.mat(0x2a2a30, { metalness: .4 }), FR.L / 2, 0); MS.rod.rotation.z = -Math.PI / 2;
+    MS.line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0xdddddd })); gr.add(MS.line);
+    MS.fish = new THREE.Group(); gr.add(MS.fish); const fm = M_(0x9ab0b8, { metalness: .5, roughness: .3 });
+    part(MS.fish, new THREE.SphereGeometry(.08, 16, 10), fm, 0, -.18).scale.set(.6, 2.4, 1); part(MS.fish, new THREE.ConeGeometry(.07, .1, 4), fm, 0, -.4).rotation.z = Math.PI;
+    MS.hand = hand(); gr.add(MS.hand);
+  }
+}
+function newNut() {
+  NC.cracked = false; NC.crack = Math.round(rnd(180, 330)); if (!MS.nut) return; MS.nut.clear();
+  const geo = new THREE.IcosahedronGeometry(.016, 3), pa = geo.attributes.position; for (let i = 0; i < pa.count; i++) { const k = 1 + .08 * Math.sin(pa.getX(i) * 900) * Math.sin(pa.getY(i) * 700); pa.setXYZ(i, pa.getX(i) * k, pa.getY(i) * k * 1.1, pa.getZ(i) * k); } geo.computeVertexNormals();
+  MS.nutA = part(MS.nut, geo, M_(0x8a5a2a, { roughness: .9 }), 0, 0); MS.nutA.userData.ful = true; MS.halves = null;
+}
+function setMode(m, fresh) {
+  mode = m; ef.F = 0; ef.push = false; ef.phi = 0; ef.om = 0; ef.Flift = null; ef.done = false; ef.out = false; sel = 0;
+  if (m === 0 && (fresh || !ss.loads.length)) newRound();
+  build(); const [c, t] = CAMS[m]; W.camera.position.set(...c); W.controls.target.set(...t); W.controls.update();
+  if (m === 0) { sl.min = .4; sl.max = L - .4; sl.step = .01; setTicks(.4, L - .4, .25); }
+  else { const s = LEV[m].sl; sl.min = s.min(); sl.max = s.max(); sl.step = s.step; setTicks(s.min(), s.max(), s.every); }
+  syncSlider(); W.toast(`${MODES[m]} · ${CLS[m]}`); W.rows.length = 0;
+}
+const sval = () => mode === 0 ? ss.f : LEV[mode].sl.get();
+const syncSlider = () => { sl.value = sval(); };
+function setVal(v) { v = Math.max(+sl.min, Math.min(+sl.max, v)); if (mode === 0) { ss.f = v; if (!ss.held) { ss.held = true; } } else { LEV[mode].sl.set(v); if (mode === 3 && NC.cracked) newNut(); ef.done = false; } syncSlider(); }
+sl.oninput = () => setVal(+sl.value);
+sl.onchange = () => { const e = mode === 0 ? .05 : LEV[mode].sl.every / 2, r = Math.round(sval() / e) * e; if (Math.abs(r - sval()) < e * .25) setVal(r); };
+
+// ---------- seesaw logic ----------
+function addLoad(type, s, locked = false, m) {
+  if (ss.loads.length >= 9) { W.toast('the plank is full'); return null; }
+  const o = { type, m: m || TY[type].m, s: Math.max(.12, Math.min(L - .12, Math.round(s / .05) * .05)), locked, mesh: thing(type) };
+  o.mesh.traverse(q => q.userData.load = o); if (MS.pivot && mode === 0) MS.pivot.add(o.mesh);
+  if (o.s < ss.f) o.mesh.rotation.y = 0; else o.mesh.rotation.y = Math.PI;
+  ss.loads.push(o); ss.held = true; blip(520 + rnd(-40, 40), .07, .04, 'triangle'); return o;
+}
+function removeLoad(o) { if (o.locked) { W.toast('that one stays'); return; } o.mesh.parent?.remove(o.mesh); ss.loads = ss.loads.filter(q => q !== o); ss.held = true; sel = 0; blip(700, .05); }
+function newRound() {
+  ss.loads.forEach(o => o.mesh.parent?.remove(o.mesh)); ss.loads = []; ss.f = 2; ss.held = true; ss.th = 0; ss.om = 0; ss.t0 = T; ss.round = true; ss.next = 0;
+  const n = Math.random() < .5 ? 1 : 2; for (let i = 0; i < n; i++) addLoad('parcel', rnd(.2, 1.5), true, +rnd(7, 45).toFixed(1));
+  syncSlider();
+}
+function ssMom() {
+  const c = Math.cos(ss.th); let M = -P.mb * g * (L / 2 - ss.f) * c, Ms = P.mb * L / 2, mt = P.mb; const parts = [[`plank ${P.mb} kg`, -P.mb * g * (L / 2 - ss.f) * c]];
+  for (const o of ss.loads) { const mi = -o.m * g * (o.s - ss.f) * c; M += mi; Ms += o.m * o.s; mt += o.m; parts.push([`${o.type === 'parcel' ? 'parcel' : TY[o.type].name} ${o.m} kg at ${o.s.toFixed(2)} m`, mi]); }
+  return { M, fstar: Ms / mt, mt, parts, delta: M / (g * mt * Math.max(.2, c)) };
+}
+function letGo() {
+  if (!ss.held) { ss.held = true; return; }
+  ss.held = false; ss.om = 0; const S = ssMom(), d = S.delta, tol = P.tol / 100;
+  const side = o => Math.sign(o.s - ss.f), left = ss.loads.filter(o => side(o) < 0), right = ss.loads.filter(o => side(o) > 0);
+  if (Math.abs(d) < tol) {
+    blip(880, .2);
+    const only = (A, t) => A.length && A.every(o => o.type === t);
+    if ((only(left, 'kid') && only(right, 'cat')) || (only(right, 'kid') && only(left, 'cat'))) found('catkid');
+    if ((only(left, 'adult') && right.length === 1 && right[0].type === 'kid') || (only(right, 'adult') && left.length === 1 && left[0].type === 'kid')) found('adult');
+    if (ss.loads.length && (!left.length || !right.length) && P.mb > 0) found('plank');
+    if (ss.round && ss.loads.some(o => o.locked) && ss.loads.some(o => !o.locked) || ss.round && !ss.loads.some(o => !o.locked) && Math.abs(ss.f - 2) > .05) {
+      const pts = Math.round(10 + 40 * (1 - Math.abs(d) / tol) + Math.max(0, 30 - (T - ss.t0) / 2)); win(pts, `balanced to ${(Math.abs(d) * 1000).toFixed(0)} mm`); ss.round = false; ss.next = T + 3;
+    } else W.toast(`level · off by ${(Math.abs(d) * 1000).toFixed(0)} mm`);
+  } else { W.toast(`tips ${d > 0 ? 'left' : 'right'} · fulcrum ${(Math.abs(d) * 100).toFixed(1)} cm off`); blip(200, .2, .05, 'triangle'); }
+}
+function seesawStep(dt) {
+  const S = ssMom();
+  if (ss.held) { ss.th *= Math.exp(-dt * 6); ss.om = 0; }
+  else {
+    let I = P.mb * (L * L / 12 + (L / 2 - ss.f) ** 2) + 2; for (const o of ss.loads) I += o.m * (o.s - ss.f) ** 2;
+    ss.om += (S.M / I - 1.2 * ss.om) * dt; ss.th += ss.om * dt;
+    const hi = Math.asin(Math.min(1, HF / ss.f)), lo = -Math.asin(Math.min(1, HF / (L - ss.f)));
+    if (ss.th > hi || ss.th < lo) { if (Math.abs(ss.om) > .25) blip(110, .15, .07, 'square'); ss.th = Math.max(lo, Math.min(hi, ss.th)); ss.om = 0; }
+  }
+  // the rare visitor
+  if (!ss.held && Math.random() < dt / 90 && !ss.loads.some(o => o.stray)) { const o = addLoad('cat', rnd(.2, L - .2)); if (o) { o.stray = true; ss.held = false; W.toast('a cat hops on'); found('stray'); } }
+  if (ss.next && T > ss.next) newRound();
+  return S;
+}
+function seesawPose() {
+  MS.pivot.position.set(X0 + ss.f, HF, 0); MS.pivot.rotation.z = ss.th; MS.plank.position.x = L / 2 - ss.f; MS.ful.position.x = X0 + ss.f;
+  for (const o of ss.loads) { o.mesh.position.set(o.s - ss.f, .03, 0); o.mesh.rotation.y = o.s < ss.f ? 0 : Math.PI; const k = ss.loads.indexOf(o) + 1 === sel; o.mesh.scale.setScalar(k ? 1.06 : 1); }
+  MS.ful.material.emissive.setHex(sel === 0 ? 0x301008 : 0);
+  MS.pal.forEach(m => m.position.y = m.userData.type === pickType ? .06 : 0);
+}
+
+// ---------- effort levers ----------
+function effortStep(dt) {
+  const Lv = LEV[mode], A = Lv.arms(ef.phi), need = A.M / A.ae, rate = Math.max(15, Lv.arms(0).M / Lv.arms(0).ae * .45) * P.ramp;
+  if (ef.push && !ef.moving) ef.F += rate * dt; else if (ef.push && ef.moving) ef.F = Math.max(ef.F, need * 1.3); else ef.F = Math.max(0, ef.F - rate * 3 * dt);
+  if (mode === 3) {
+    if (!NC.cracked && ef.F >= need) { ef.Flift = ef.F; NC.cracked = true; ef.moving = true; crackFx(); }
+    ef.phi = NC.cracked ? Math.min(.09, ef.phi + dt * .4) : 0;
+  } else {
+    const tau = ef.F * A.ae - A.M;
+    if (ef.phi <= 0 && tau > 0 && ef.Flift == null) ef.Flift = ef.F;
+    if (ef.phi <= 0 && tau <= 0) { ef.phi = 0; ef.om = 0; } else { ef.om += (tau / Lv.I() - 2 * ef.om) * dt; ef.phi += ef.om * dt; }
+    if (ef.phi < 0) { ef.phi = 0; if (ef.om < -.3) blip(120, .15, .06, 'square'); ef.om = 0; }
+    const pm = Lv.pmax(); if (ef.phi > pm) { ef.phi = pm; ef.om = 0; }
+    const mv = ef.phi > 1e-3; if (mv && !ef.moving && ef.Flift == null) ef.Flift = ef.F; ef.moving = mv; if (!mv && !ef.push && ef.F === 0) { ef.Flift = null; ef.done = false; ef.out = false; }
+    if (mode === 1 && ef.phi >= pm - 1e-6 && !Lv.reached(ef.phi) && !ef.out) { ef.out = true; W.toast(`out of swing · the boulder rose only ${(Lv.lift(ef.phi) * 100).toFixed(1)} cm`); found('swing'); blip(150, .3); }
+  }
+  if (!ef.done && Lv.reached(ef.phi) && ef.Flift != null) {
+    ef.done = true; const ma = A.W / ef.Flift, key = mode + ':' + sval().toFixed(3) + ':' + CB.si + ':' + NC.crack;
+    if (mode === 3 && ef.Flift < 50) found('crack');
+    if (mode === 4) { found('fish'); W.toast(`the tip moved ${(FR.L / FR.e).toFixed(1)}× faster than the hand`); }
+    if (key !== lastScored) { lastScored = key; win(Math.max(1, Math.min(99, Math.round(12 * ma))), `${MODES[mode]} · effort ${ef.Flift.toFixed(0)} N, MA ${ma.toFixed(2)}`); }
+    if (mode === 3) setTimeout(() => { if (mode === 3) { newNut(); ef.done = false; ef.Flift = null; } }, 2600);
+  }
+  return { A, need };
+}
+function crackFx() {
+  blip(1800, .08, .08, 'square'); blip(300, .2, .06, 'triangle');
+  MS.nut.clear(); MS.halves = [0, 1].map(i => { const h = part(MS.nut, new THREE.SphereGeometry(.016, 12, 8, 0, Math.PI), M_(0x8a5a2a), 0, 0); h.rotation.y = i * Math.PI; h.userData.v = new THREE.Vector3((i ? 1 : -1) * rnd(.2, .5), rnd(.3, .6), rnd(-.3, .3)); return h; });
+}
+const V = new THREE.Vector3();
+function effortPose(dt) {
+  const p = ef.phi; let hp, dir = -1;
+  if (mode === 1) {
+    const a = a0() - p, px = CB.tipX + CB.f * Math.cos(a0());
+    MS.pivot.position.set(px, hf(), 0); MS.pivot.rotation.z = a; MS.bar.position.x = CB.L / 2 - CB.f; MS.stone.position.x = px;
+    MS.rockP.rotation.z = Math.atan2(LEV[1].lift(p), .58);
+    hp = V.set(px + (CB.L - CB.f) * Math.cos(a), hf() + (CB.L - CB.f) * Math.sin(a) + .05, 0);
+  } else if (mode === 2) {
+    MS.pivot.rotation.z = p; MS.bricks.position.x = WB.s; hp = V.set(WB.Ls, .06, 0).applyEuler(MS.pivot.rotation).add(MS.pivot.position); hp.y += .05; dir = 1;
+  } else if (mode === 3) {
+    const ang = Math.atan2(.03, NC.n); MS.pivot.rotation.z = NC.cracked ? Math.max(0, ang - p * 3) : ang;
+    MS.nut.position.set(-.62 + NC.n, .806, 0);
+    if (MS.halves) MS.halves.forEach(h => { h.userData.v.y -= 9.81 * dt * .3; h.position.addScaledVector(h.userData.v, dt * .3); if (h.position.y < -.01) { h.position.y = -.01; h.userData.v.set(0, 0, 0); } });
+    hp = V.set(NC.grip, .03, 0).applyEuler(MS.pivot.rotation).add(MS.pivot.position);
+  } else {
+    const b = FR.b0 + p; MS.pivot.rotation.z = b; const tip = new THREE.Vector3(FR.L * Math.cos(b), FR.L * Math.sin(b), 0).add(MS.pivot.position);
+    const fy = Math.max(.05, tip.y - 1.55); MS.fish.position.set(tip.x, fy + .45, 0); MS.fish.rotation.z = Math.sin(T * 7) * (fy > .1 ? .4 : .1);
+    MS.line.geometry.setFromPoints([tip, new THREE.Vector3(tip.x, fy + .45, 0)]);
+    hp = V.set(FR.e * Math.cos(b), FR.e * Math.sin(b) + .04, 0).add(MS.pivot.position); dir = 1;
+  }
+  MS.hand.position.copy(hp); MS.hand.rotation.z = dir > 0 ? Math.PI : 0;
+  if (dir > 0) MS.hand.position.y -= .06 * MS.hand.scale.y;
+  arrow.visible = ef.F > .5; arrow.position.copy(hp).add(new THREE.Vector3(0, dir > 0 ? -.05 : .05, 0)); arrow.setDirection(new THREE.Vector3(0, dir, 0)); arrow.setLength(Math.min(1.2, .08 + ef.F / 600) * (mode === 3 ? .4 : 1), .06, .04);
+}
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => mode === 0 ? [MS.ful, ...ss.loads.map(o => o.mesh)] : [MS.hand, ...(mode === 1 ? [MS.stone] : mode === 2 ? [MS.bricks] : mode === 3 ? [MS.nut] : [])].filter(Boolean), {
+  start: (h, e) => { const o = h.object; drg = { load: o.userData.load, ful: o.userData.ful, hand: o.userData.hand, sx: e.clientX, sy: e.clientY, moved: 0 }; if (drg.hand) ef.push = true; if (drg.load) sel = ss.loads.indexOf(drg.load) + 1; if (drg.ful) sel = 0; },
+  move: (p, h, e) => {
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); if (drg.moved < 6 || drg.hand) return;
+    if (mode === 0) { if (drg.ful) setVal(p.x - X0); else if (drg.load && !drg.load.locked) { drg.load.s = Math.max(.12, Math.min(L - .12, Math.round((p.x - X0) / .05) * .05)); ss.held = true; } }
+    else if (mode === 1) setVal(p.x - CB.tipX);
+    else if (mode === 2) setVal(p.x + .8);
+    else if (mode === 3) setVal(p.x + .62);
+  },
+  end: () => { const d = drg; drg = null; if (!d) return; if (d.hand) ef.push = false; else if (d.moved < 6 && d.load) removeLoad(d.load); },
+});
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = drg ? null : [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  if (mode !== 0) { if (mode === 1 && W.pick(e, [MS.rock])) swapStone(); return; }
+  const hp = W.pick(e, MS.pal); if (hp) { choose(hp.object.userData.type); return; }
+  const hb = W.pick(e, [MS.plank]); if (hb) { const l = MS.pivot.worldToLocal(hb.point.clone()); addLoad(pickType, l.x + ss.f); }
+});
+function choose(t) { pickType = t; W.toast(`${TY[t].name} · ${TY[t].m} kg`); }
+function swapStone() { CB.si = 1 - CB.si; CB.f = Math.max(fmin(), CB.f); setMode(1); W.toast(`fulcrum: ${STONES[CB.si].n} (${STONES[CB.si].h * 100} cm tall)`); }
+
+// ---------- keyboard ----------
+MODES.forEach((m, i) => W.key(String(i + 1), m, () => setMode(i, i === 0 && mode !== 0)));
+W.key('Space', 'let go / hold the plank · push (hold)', on => { if (mode === 0) { if (on) letGo(); } else ef.push = on; }, true);
+W.key('ArrowLeft', 'move the selected thing left', () => moveSel(-1));
+W.key('ArrowRight', 'move the selected thing right', () => moveSel(1));
+W.key('ArrowUp', 'seesaw: select next · others: push 5 N harder', () => { if (mode === 0) sel = (sel + 1) % (ss.loads.length + 1); else if (!ef.push) ef.F += 5; });
+W.key('ArrowDown', 'seesaw: select previous · others: 5 N softer', () => { if (mode === 0) sel = (sel + ss.loads.length) % (ss.loads.length + 1); else ef.F = Math.max(0, ef.F - 5); });
+W.key('q', 'choose what to seat next', () => choose(TKEYS[(TKEYS.indexOf(pickType) + 1) % TKEYS.length]));
+W.key('a', 'seat it on the lighter side', () => { if (mode !== 0) return; const S = ssMom(); addLoad(pickType, S.M > 0 ? rnd(ss.f + .3, L - .15) : rnd(.15, ss.f - .3)); });
+W.key('d', 'lift the selected one off', () => { if (mode === 0 && sel > 0) removeLoad(ss.loads[sel - 1]); });
+W.key('f', 'select the fulcrum', () => { sel = 0; });
+W.key('t', 'crowbar: brick or log under the bar', () => { if (mode === 1) swapStone(); });
+W.key('w', 'preset: tower-crane jib (4 t at 2 m ÷ 100)', () => { if (mode !== 0) setMode(0); ss.loads.forEach(o => o.mesh.parent?.remove(o.mesh)); ss.loads = []; ss.round = false; ss.next = 0; addLoad('parcel', 2 + 1.5, true, 40); addLoad('parcel', 2 - 1.2, false, 50); ss.f = 2; syncSlider(); W.toast('crane: 40 kg load (4 t) out on the jib · slide the counterweight'); });
+W.key('n', 'new challenge', () => { if (mode === 0) newRound(); else if (mode === 3) newNut(); else { const s = LEV[mode].sl; setVal(rnd(s.min(), s.max())); } });
+function moveSel(d) {
+  if (mode === 0 && sel > 0) { const o = ss.loads[sel - 1]; if (!o || o.locked) { W.toast('that one stays'); return; } o.s = Math.max(.12, Math.min(L - .12, o.s + d * .05)); ss.held = true; }
+  else setVal(sval() + d * (mode === 0 ? .01 : +sl.step * 2));
+}
+
+// ---------- idle ----------
+let idleNext = 0; const idleS = new Drift(0, 1, 5, 14);
+function idleAct() {
+  const r = Math.random();
+  if (r < .25) setMode(Math.floor(Math.random() * 5), true);
+  else if (mode === 0) { if (r < .55) addLoad(TKEYS[Math.floor(Math.random() * 4)], rnd(.2, L - .2)); else if (r < .7 && ss.loads.length > 2) removeLoad(ss.loads.filter(o => !o.locked)[0] || ss.loads[0]); else if (r < .85) { const S = ssMom(); setVal(S.fstar + rnd(-.04, .04)); } letGo(); }
+  else { ef.push = true; setTimeout(() => { ef.push = false; }, rnd(1500, 4500)); }
+}
+
+// ---------- loop ----------
+setMode(0, true);
+W.run(dt => {
+  W.controls.autoRotate = false;
+  if (W.idle) { if (T > idleNext) { idleNext = T + rnd(6, 16); idleAct(); } if (mode !== 0 && !ef.push && Math.random() < dt / 4) { const s = LEV[mode].sl; idleS.update(dt * 8); setVal(s.min() + (s.max() - s.min()) * idleS.v); } }
+  let rec, chk;
+  if (mode === 0) {
+    const S = seesawStep(dt); T += dt; seesawPose(); arrow.visible = false;
+    const d = S.delta, tol = P.tol / 100; needle.style.left = 50 - Math.max(-48, Math.min(48, d / .3 * 48)) + '%';
+    setHot(S.fstar);
+    const lk = ss.loads.filter(o => o.locked).map(o => `${o.m} kg`).join(' + ');
+    goal(ss.round && lk ? `balance the parcel${lk.includes('+') ? 's' : ''} (${lk}) · seat others, move the fulcrum, then let go (space)` : 'seesaw · tap the plank to seat, space to let go');
+    tl.textContent = `fulcrum ${ss.f.toFixed(2)} m · ${ss.held ? 'held' : 'free'} · ${Math.abs(d) < tol ? 'balanced' : (d > 0 ? 'left' : 'right') + ' heavy'} by ${(Math.abs(d) * 100).toFixed(1)} cm · ${sel ? 'selected ' + (ss.loads[sel - 1]?.type || '') : 'fulcrum selected'} · next: ${TY[pickType].name}`;
+    rec = { t: T, M: S.M, F: 0, Fneed: 0 };
+    chk = `ΣM about the fulcrum (x_f = ${ss.f.toFixed(3)} m, θ = ${(ss.th * 180 / Math.PI).toFixed(2)}°), + = counter-clockwise:\n${S.parts.map(([n, m]) => `  ${n.padEnd(30)} ${m >= 0 ? '+' : ''}${m.toFixed(1)} N·m`).join('\n')}\n  ΣM = ${S.M.toFixed(2)} N·m   (Σm = ${S.mt.toFixed(1)} kg)\nbalance fulcrum x_f* = Σm x / Σm = ${S.fstar.toFixed(4)} m → δ = x_f − x_f* = ${(ss.f - S.fstar).toFixed(4)} m\nmeter δ = ΣM/(gΣm cosθ) = ${S.delta.toFixed(4)} m  ${Math.abs((ss.f - S.fstar) - S.delta) < 1e-3 || !ss.held ? '✓' : ''}\n${ss.held ? 'held level (space lets go)' : Math.abs(ss.th) > .01 ? 'free: resting on an end' : 'free: level'}`;
+  } else {
+    const R = effortStep(dt); T += dt; effortPose(dt);
+    const A = R.A, need = R.need, mi = A.ae / A.al, A0 = LEV[mode].arms(0), Fs = A0.M / A0.ae;
+    needle.style.left = 50 + Math.max(-48, Math.min(48, (ef.F - Fs) / Math.max(1, Fs) * 48)) + '%';
+    if (mode === 1) { let lo = fmin(), hi = 1.1; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2, s = CB.f; CB.f = m; const ok = LEV[1].lift(LEV[1].pmax()) >= .12; CB.f = s; if (ok) hi = m; else lo = m; } setHot(hi); } else setHot(-1);
+    goal(`${MODES[mode]} (${CLS[mode]}) · ${LEV[mode].goal} with the least effort${mode === 1 ? ` · fulcrum: ${STONES[CB.si].n}` : ''}${mode === 3 ? ` · this nut needs ${NC.crack} N` : ''}`);
+    tl.textContent = `${LEV[mode].sl.name} ${(sval() * 100).toFixed(1)} cm · hand ${ef.F.toFixed(0)} N / needs ${Fs.toFixed(0)} N · MA ${mi.toFixed(2)}${ef.Flift != null ? ' · moved at ' + ef.Flift.toFixed(0) + ' N' : ''}`;
+    rec = { t: T, M: ef.F * A.ae - A.M, F: ef.F, Fneed: need };
+    const meas = ef.Flift != null ? A0.W / ef.Flift : NaN;
+    chk = `ΣM about the fulcrum at φ = ${(ef.phi * 180 / Math.PI).toFixed(2)}°:\n  hand F·a_e = ${ef.F.toFixed(1)} N × ${A.ae.toFixed(3)} m = ${(ef.F * A.ae).toFixed(2)} N·m\n${A.parts.map(([n, m]) => `  − ${n}: ${m.toFixed(2)} N·m`).join('\n')}\n  ΣM = ${(ef.F * A.ae - A.M).toFixed(2)} N·m\nneeded effort F* = ΣM_load / a_e = ${Fs.toFixed(2)} N (at rest)\nMA ideal a_e/a_l = ${(A0.ae / A0.al).toFixed(3)}   with own weight W/F* = ${(A0.W / Fs).toFixed(3)}\nmeasured: F_lift = ${ef.Flift != null ? ef.Flift.toFixed(2) + ' N → MA = W/F_lift = ' + meas.toFixed(3) + (Math.abs(meas / (A0.W / Fs) - 1) < .03 ? '  ✓ (within 3 %)' : '') : '— (hold the hand / space)'}${mode === 1 ? `\nboulder lift ${(LEV[1].lift(ef.phi) * 100).toFixed(1)} cm (need 12) · max with this fulcrum ${(LEV[1].lift(LEV[1].pmax()) * 100).toFixed(1)} cm\nbar at the fulcrum: M = F·a_e = ${(ef.F * A.ae).toFixed(1)} N·m of M_cap ≈ ${(350e6 * Math.PI * .025 ** 3 / 32).toFixed(0)} N·m → utilisation ${(ef.F * A.ae / (350e6 * Math.PI * .025 ** 3 / 32) * 100).toFixed(0)} % · ${ef.F * A.ae < 350e6 * Math.PI * .025 ** 3 / 32 ? 'pass' : 'fail (bar yields)'}` : ''}${mode === 4 ? `\nspeed ratio tip/hand = L/e = ${(FR.L / FR.e).toFixed(2)} (third class: MA < 1)` : ''}`;
+  }
+  W.record(rec); W.check(chk);
+});
+</script></body></html>

@@ -154,6 +154,21 @@ W.drag(() => [felt], {
   },
 });
 let h0 = false;   // set when a tap hit a ball (handled above)
+
+// ---------- keyboard: ← → aim from the last launch spot, Space fires ----------
+let kAim = null, kTurn = 0;
+const kShowAim = () => { const [x, y] = lastSeed; if (kAim === null) kAim = lastSeed[2]; aimLine.visible = true; aimLine.geometry.setFromPoints([new THREE.Vector3(x * S, TY + .05, -y * S), new THREE.Vector3((x + .6 * Math.cos(kAim)) * S, TY + .05, -(y + .6 * Math.sin(kAim)) * S)]); };
+W.key('ArrowLeft', 'aim anticlockwise (hold)', on => { kTurn = on ? 1 : kTurn === 1 ? 0 : kTurn; if (on) kShowAim(); }, true);
+W.key('ArrowRight', 'aim clockwise (hold)', on => { kTurn = on ? -1 : kTurn === -1 ? 0 : kTurn; if (on) kShowAim(); }, true);
+W.key('Space', 'fire a new cloud along the aim', () => { const [x, y] = inside(lastSeed[0], lastSeed[1]) ? lastSeed : randomSeed(); inject([x, y, kAim ?? rnd(0, Math.PI * 2)]); aimLine.visible = false; kAim = null; });
+W.key('n', 'new cloud from a random spot', () => { inject(randomSeed()); kAim = null; aimLine.visible = false; });
+W.key('1', 'circle', () => { glide = 0; });
+W.key('2', 'full stadium', () => { glide = 1; });
+W.key('3', 'a sliver of flat (2a = 0.04)', () => { glide = .02; });
+W.key('4', 'a special start: bouncing ball or whispering gallery', () => inject(specialSeed()));
+W.key('c', 'jump between circle and stadium', () => { ss.value = A > 0 ? 0 : 1000; onShape(); });
+W.key('t', 'tag the next pair of balls', () => { tag = (tag + 1 + Math.floor(NB / 7)) % (NB - 1); tagLine.visible = true; W.toast(`ball ${tag} and its neighbour`); });
+W.key('m', 'sound on / off', () => sb.click());
 W.renderer.domElement.addEventListener('pointerdown', e => { const h = W.pick(e, [im]); h0 = !!(h && h.instanceId != null); }, true);
 
 // ---------- loop ----------
@@ -162,6 +177,7 @@ const dummy = new THREE.Object3D();
 W.run(dt => {
   if (W.idle && (idleT += dt) > 20) { idleT = 0; if (Math.random() < .35) glide = Math.random() < .3 ? 0 : Math.random() < .2 ? rnd(.01, .05) : rnd(.2, 1); else inject(Math.random() < .2 ? specialSeed() : randomSeed()); }
   if (glide !== null) { const v = +ss.value + (glide * 1000 - +ss.value) * Math.min(1, dt * 2); ss.value = Math.abs(v - glide * 1000) < 2 ? glide * 1000 : v; onShape(); if (+ss.value === glide * 1000) { glide = null; if (W.idle && Math.random() < .3) inject(specialSeed()); } }
+  if (kTurn) { kAim += kTurn * 1.5 * dt; kShowAim(); }
   const tau = dt * P.sp; age += tau; W.t = age;
   for (let i = 0; i < NB; i++) { const k = move(p, i, tau); if (k && (i === 0 || i === NB - 1)) tick(i ? 520 : 390); }
   benStep(Math.max(1, Math.round(60 * dt)));

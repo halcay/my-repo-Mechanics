@@ -43,8 +43,17 @@ reset();
 const release = () => { if (!latched) return; latched = false; fromRest = v1 === 0 && v2 === 0 && !held; coll = { skip: true, p: 0, ke: 0 }; };   // spring release adds stored energy: not a bounce
 const pb = W.addBtn('push', 'hold to push the blue cart', () => {});
 pb.onpointerdown = () => { pushing = true; aSamples = []; }; pb.onpointerup = pb.onpointerleave = () => { pushing = false; };
-addEventListener('keydown', e => { if (e.code === 'Space') { pushing = true; } }); addEventListener('keyup', e => { if (e.code === 'Space') pushing = false; });
+W.key('Space', 'hold to push the blue cart', on => { pushing = on; if (on) aSamples = []; }, true);
 W.addBtn('release', 'release the spring', release);
+W.key('g', 'let go of the spring', release);
+const addBlock = k => { W.setParam(k, P[k] >= 5 ? .5 : P[k] + .5); stacks(); };
+W.key('1', 'add a block to the blue cart', () => addBlock('m1'));
+W.key('2', 'add a block to the orange cart', () => addBlock('m2'));
+const flick = (c, dv) => { if (latched) { v1 += dv; v2 = v1; } else if (c === 1) v1 = Math.max(-5, Math.min(5, v1 + dv)); else v2 = Math.max(-5, Math.min(5, v2 + dv)); fromRest = false; };
+W.key('ArrowLeft', 'flick the blue cart left', () => flick(1, -1));
+W.key('ArrowRight', 'flick the blue cart right', () => flick(1, 1));
+W.key('a', 'flick the orange cart left', () => flick(2, -1));
+W.key('d', 'flick the orange cart right', () => flick(2, 1));
 
 // ---------- push force bar ----------
 const sl = document.getElementById('fr'), fl = document.getElementById('fl'), ticks = document.getElementById('ticks');

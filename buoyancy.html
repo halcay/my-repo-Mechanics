@@ -1,0 +1,356 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#9ee7f0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#9ee7f055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="1000" max="1200" step="1" value="1000"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, p0 = 101325;
+const W = world({
+  title: 'Buoyancy', line: 'drag a thing from the shelf into the tank (1–6) · tap the boat to load a coin (c, v) · hold space or press the bottle to squeeze the diver · slider: stir in salt · p: a cargo ship',
+  eq: '$$F_B=\\rho_w\\,g\\,V_{sub}\\qquad\\text{floating: }\\frac{V_{sub}}{V}=\\frac{\\rho}{\\rho_w}$$$$\\Delta h_{tank}=\\frac{\\sum V_{sub}}{A_{tank}}$$$$GM=KB+BM-KG,\\quad KB=\\tfrac T2,\\quad BM=\\frac{I_{wp}}{\\nabla}=\\frac{B^2}{12T}$$$$GZ(\\theta)=\\sin\\theta\\big(GM+\\tfrac12BM\\tan^2\\theta\\big)\\ \\text{(wall-sided)},\\quad \\tan\\theta_{loll}=\\sqrt{-2GM/BM}$$$$\\text{diver: }V_a=V_{a0}\\,\\frac{p_0}{p_0+\\Delta p+\\rho g z}$$$$\\text{ship: }\\Delta=\\rho\\,C_bLBT,\\quad TPC=\\frac{\\rho A_{wp}}{100},\\quad FWA=\\frac{\\Delta}{4\\,TPC}$$',
+  notes: '<b>in the world</b> · icebergs float with 917/1025 ≈ 89 % under water; the egg test for freshness (the air cell grows as an egg ages); hydrometers and battery testers read density from how deep they float; submarines and fish swim bladders trim like the cartesian diver; ships carry a load line (plimsoll mark, 1966 international load line convention) whose fresh-water mark sits higher by the FWA. Preset P: a 190 × 32 m bulk carrier, depth 18 m, C_b 0.82, lightship 14 000 t, summer draft 12.80 m; the inspector line checks draft against the mark for the water it floats in (dock water allowance) and GM ≥ 0.15 m.<br><b>exact</b> · statics: V_sub/V = ρ/ρ_w for every shape (box, cylinder, ellipsoid cap formula), tank level rise, boat draft T = m/(ρLB), GM of a box barge, wall-sided GZ and angle of loll, diver bubble by Boyle (isothermal), ship draft, TPC, FWA, dock water allowance.<br><b>approximate / scripted</b> · motion is heave with a linear water drag, no added mass and no sloshing; roll inertia is guessed; objects keep to snap slots and do not touch each other; melted ice is counted as fresh water and the tank density is not diluted; the ship hull is a box with C_b applied, its KB, BM and KG use textbook rules of thumb (KB ≈ 0.53 T, BM ≈ B²/(12.5 T·C_b/C_w)).',
+  params: { melt: { v: 60, min: 10, max: 300, step: 5, label: 'ice melts in', unit: 's' }, damp: { v: 6, min: 1, max: 20, step: 1, label: 'water drag', unit: '1/s' }, Va0: { v: 1.9, min: 1.6, max: 2.4, step: .01, label: 'diver air', unit: 'cm³' } },
+  plots: [{ label: 'tank level rise and boat freeboard (mm)', keys: ['lvl', 'fb'] }, { label: 'boat heel (°) and diver depth (cm)', keys: ['heel', 'dz'] }],
+  cam: [0, .42, 1.2], target: [.06, .2, 0], integrator: null,
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'buoyancy', DISC = { oldegg: 'an old egg floats in fresh water', saltegg: 'salt lifts the egg', icefresh: 'ice melts in fresh water: the level does not move', icesalt: 'ice melts in salt water: the level rises a little', loll: 'negative GM: the boat leans and stays there (angle of loll)', capsize: 'too tall a coin tower: it rolls over', hover: 'the diver hangs in mid-bottle', fwa: 'the same ship sits deeper in fresh water' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+function plop(s) { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(), t = actx.currentTime; o.frequency.setValueAtTime(900, t); o.frequency.exponentialRampToValueAtTime(180, t + .12); gg.gain.setValueAtTime(Math.min(.08, .02 + s * .1), t); gg.gain.exponentialRampToValueAtTime(1e-4, t + .14); o.connect(gg).connect(actx.destination); o.start(); o.stop(t + .15); }
+
+// ---------- scene: tank ----------
+W.floor.material.color.set(0x16141c); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .5, ...o });
+const TW = .6, TD = .3, TH = .4, TF = .006, A_T = TW * TD, H0 = .25;
+const tank = new THREE.Group(); W.scene.add(tank);
+const table = new THREE.Mesh(new THREE.BoxGeometry(1.5, .04, .6), M_(0x4a3424)); table.position.set(.1, -.02, 0); table.receiveShadow = true; tank.add(table);
+const glassM = new THREE.MeshPhysicalMaterial({ color: 0xcfe8ff, transparent: true, opacity: .12, roughness: .05, depthWrite: false, side: THREE.DoubleSide });
+const glass = new THREE.Mesh(new THREE.BoxGeometry(TW, TH, TD), glassM); glass.position.y = TH / 2; tank.add(glass);
+const edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(TW, TH, TD)), new THREE.LineBasicMaterial({ color: 0x9ab8d8, transparent: true, opacity: .5 })); edges.position.y = TH / 2; tank.add(edges);
+const tBase = new THREE.Mesh(new THREE.BoxGeometry(TW, TF, TD), M_(0x2a3a4a)); tBase.position.y = TF / 2; tank.add(tBase);
+const waterM = new THREE.MeshPhysicalMaterial({ color: 0x3a7ab8, transparent: true, opacity: .32, roughness: .1, depthWrite: false });
+const water = new THREE.Mesh(new THREE.BoxGeometry(TW - .004, 1, TD - .004), waterM); tank.add(water);
+// scale on the tank wall (mm marks)
+for (let k = 0; k <= 30; k++) { const y = .2 + k * .002, m = new THREE.Mesh(new THREE.BoxGeometry(k % 5 ? .008 : .016, .0006, .001), new THREE.MeshBasicMaterial({ color: 0xdddddd })); m.position.set(TW / 2 - .02, y, TD / 2 + .001); tank.add(m); }
+const shelf = new THREE.Mesh(new THREE.BoxGeometry(.66, .012, .12), M_(0x6a4a30)); shelf.position.set(0, .5, -.06); tank.add(shelf);
+[-1, 1].forEach(s => { const leg = new THREE.Mesh(new THREE.BoxGeometry(.012, .5, .012), M_(0x6a4a30)); leg.position.set(s * .32, .25, -.115); tank.add(leg); });
+const SLOT = [-.24, -.16, -.08, 0, .08, .16, .24];
+
+// ---------- things ----------
+const KIND = {
+  ice: { name: 'ice cube', kind: 'box', a: .03, h: .03, rho: 917, col: 0xd8f0ff },
+  egg: { name: 'egg', kind: 'ell', a: .021, c: .028, rho: 1060, col: 0xf3e3c8 },
+  apple: { name: 'apple', kind: 'ell', a: .037, c: .034, rho: 810, col: 0xb8302a },
+  cork: { name: 'cork', kind: 'cyl', r: .012, h: .04, rho: 240, col: 0xb58a5a },
+  coin: { name: 'coin', kind: 'cyl', r: .0115, h: .0023, rho: 7850, col: 0xd8b860 },
+  boat: { name: 'toy boat', kind: 'boat' },
+};
+const BT = { L: .12, B: .06, H: .04, m0: .03, kg0: .014 }, MC = .0075, CT = .0023, CR = .0115, VC = Math.PI * CR * CR * CT;
+const LANES = [-.018, 0, .018], ROWS = [-.04, -.013, .013, .04];
+const vol = o => o.kind === 'box' ? o.a * o.a * o.h : o.kind === 'cyl' ? Math.PI * o.r * o.r * o.h : o.kind === 'ell' ? 4 / 3 * Math.PI * o.a * o.a * o.c : BT.L * BT.B * BT.H;
+const hgt = o => o.kind === 'box' ? o.h : o.kind === 'cyl' ? o.h : o.kind === 'ell' ? 2 * o.c : BT.H;
+function vsub(o, d) {
+  if (o.kind === 'box') return o.a * o.a * Math.min(Math.max(d, 0), o.h);
+  if (o.kind === 'cyl') return Math.PI * o.r * o.r * Math.min(Math.max(d, 0), o.h);
+  if (o.kind === 'ell') { const x = Math.min(Math.max(d, 0), 2 * o.c); return o.a * o.a / (o.c * o.c) * Math.PI * x * x * (3 * o.c - x) / 3; }
+  return BT.L * BT.B * Math.min(Math.max(d, 0), BT.H);
+}
+const bodies = [];
+function makeMesh(k, o) {
+  const grp = new THREE.Group();
+  if (o.kind === 'box') { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshPhysicalMaterial({ color: o.col, transparent: true, opacity: .75, roughness: .1, transmission: .3 })); m.position.y = .5; grp.add(m); grp.userData.unit = true; }
+  else if (o.kind === 'cyl') { const m = new THREE.Mesh(new THREE.CylinderGeometry(o.r, o.r, o.h, 24), M_(o.col, { metalness: k === 'coin' ? .8 : 0, roughness: k === 'coin' ? .3 : .9 })); m.position.y = o.h / 2; grp.add(m); }
+  else if (o.kind === 'ell') { const m = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 20), M_(o.col, { roughness: k === 'egg' ? .7 : .4 })); m.scale.set(o.a, o.c, o.a); m.position.y = o.c; grp.add(m);
+    if (k === 'apple') { const st = new THREE.Mesh(new THREE.CylinderGeometry(.002, .0025, .018, 6), M_(0x5a3a1a)); st.position.y = 2 * o.c + .006; grp.add(st); const lf = new THREE.Mesh(new THREE.SphereGeometry(.008, 8, 6), M_(0x3a8a3a)); lf.scale.set(1.4, .3, .7); lf.position.set(.007, 2 * o.c + .008, 0); grp.add(lf); } }
+  else {
+    const hm = M_(0xe8743a, { roughness: .6 }), t = .003, { L, B, H } = BT;
+    const add = (w, h, d, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), hm); m.position.set(x, y, z); m.castShadow = true; grp.add(m); };
+    add(B, t, L, 0, t / 2, 0); add(t, H, L, -B / 2 + t / 2, H / 2, 0); add(t, H, L, B / 2 - t / 2, H / 2, 0); add(B, H, t, 0, H / 2, -L / 2 + t / 2); add(B, H, t, 0, H / 2, L / 2 - t / 2);
+    const pl = new THREE.Mesh(new THREE.BoxGeometry(.001, .0012, .02), new THREE.MeshBasicMaterial({ color: 0xffffff })); pl.position.set(B / 2 + .0006, H - .008, 0); grp.add(pl);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(.005, .0006, 6, 20), new THREE.MeshBasicMaterial({ color: 0xffffff })); ring.rotation.y = Math.PI / 2; ring.position.copy(pl.position); grp.add(ring);
+    grp.userData.coins = new THREE.Group(); grp.add(grp.userData.coins);
+  }
+  grp.traverse(m => { if (m.isMesh) { m.castShadow = true; m.userData.body = k; } });
+  tank.add(grp); return grp;
+}
+Object.entries(KIND).forEach(([k, o], i) => {
+  const b = { k, o, x: SLOT[i], y: .506, v: 0, inT: false, home: SLOT[i], m: vol(o) * (o.rho || 0), slot: -1 };
+  if (k === 'boat') Object.assign(b, { stacks: Array.from({ length: 12 }, () => 0), n: 0, th: 0, om: 0, sunk: false, m: BT.m0 });
+  if (k === 'ice') b.m0 = b.m;
+  b.mesh = makeMesh(k, o); bodies.push(b);
+});
+const B_ = k => bodies.find(b => b.k === k);
+
+// ---------- diver bottle ----------
+const BX = .45, BR = .045, BH = .3, BWT = .29;
+const bottle = new THREE.Group(); bottle.position.set(BX, 0, 0); tank.add(bottle);
+const bGlass = new THREE.Mesh(new THREE.CylinderGeometry(BR, BR, BH, 32, 1, true), new THREE.MeshPhysicalMaterial({ color: 0xd8f0e8, transparent: true, opacity: .2, roughness: .05, depthWrite: false, side: THREE.DoubleSide })); bGlass.position.y = BH / 2; bottle.add(bGlass);
+const neck = new THREE.Mesh(new THREE.CylinderGeometry(.015, BR, .05, 24, 1, true), bGlass.material); neck.position.y = BH + .025; bottle.add(neck);
+const cap = new THREE.Mesh(new THREE.CylinderGeometry(.016, .016, .018, 20), M_(0x2a7a4a)); cap.position.y = BH + .058; bottle.add(cap);
+const bWater = new THREE.Mesh(new THREE.CylinderGeometry(BR - .002, BR - .002, BWT, 32), new THREE.MeshPhysicalMaterial({ color: 0x4a8ac8, transparent: true, opacity: .3, depthWrite: false })); bWater.position.y = BWT / 2; bottle.add(bWater);
+const diver = new THREE.Group(); bottle.add(diver);
+const dTube = new THREE.Mesh(new THREE.CylinderGeometry(.007, .007, .03, 16, 1, true), new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: .5, side: THREE.DoubleSide })); diver.add(dTube);
+const dTop = new THREE.Mesh(new THREE.SphereGeometry(.007, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), dTube.material); dTop.position.y = .015; diver.add(dTop);
+const dAir = new THREE.Mesh(new THREE.CylinderGeometry(.0065, .0065, 1, 16), new THREE.MeshBasicMaterial({ color: 0xeef8ff, transparent: true, opacity: .8 })); diver.add(dAir);
+const dRing = new THREE.Mesh(new THREE.TorusGeometry(.0075, .0018, 6, 16), M_(0xc84a3a)); dRing.rotation.x = Math.PI / 2; dRing.position.y = -.014; diver.add(dRing);
+bottle.traverse(m => { if (m.isMesh) m.userData.bottle = true; });
+const band = new THREE.Mesh(new THREE.CylinderGeometry(BR + .002, BR + .002, .06, 32, 1, true), new THREE.MeshBasicMaterial({ color: 0xa8f0b0, transparent: true, opacity: .08, side: THREE.DoubleSide, depthWrite: false })); band.position.y = .14; bottle.add(band);
+const DV = { mg: .003, Vg: 1.2e-6 };
+let dy = .26, dv = 0, squeeze = 0, sqHold = false, sqDrag = null, hoverT = 0;
+const dP = () => squeeze * 10000;
+const dVa = y => P.Va0 * 1e-6 * p0 / (p0 + dP() + 1000 * g * Math.max(0, BWT - y));
+
+// ---------- ship (preset) ----------
+const SH = { L: 190, B: 32, D: 18, Cb: .82, Cw: .9, light: 14000, TS: 12.8, KGl: 9.5, KGc: 7.6 };
+const SS = 1 / 60, SEA = .02;
+const ship = new THREE.Group(); ship.visible = false; W.scene.add(ship);
+const sea = new THREE.Mesh(new THREE.BoxGeometry(12, .4, 6), new THREE.MeshPhysicalMaterial({ color: 0x1a4a7a, transparent: true, opacity: .55, roughness: .2, depthWrite: false })); sea.position.y = SEA - .2; ship.add(sea);
+const hull = new THREE.Group(); ship.add(hull);
+{ const hm = M_(0x2a2a30, { roughness: .7 }), red = M_(0x8a2a22, { roughness: .7 }), L = SH.L * SS, B = SH.B * SS, D = SH.D * SS;
+  const below = new THREE.Mesh(new THREE.BoxGeometry(L, SH.TS * SS, B), red); below.position.y = SH.TS * SS / 2; hull.add(below);
+  const above = new THREE.Mesh(new THREE.BoxGeometry(L, (SH.D - SH.TS) * SS, B), hm); above.position.y = (SH.TS + (SH.D - SH.TS) / 2) * SS; hull.add(above);
+  const bow = new THREE.Mesh(new THREE.CylinderGeometry(B / 2, B / 2, D, 20, 1, false, 0, Math.PI), hm); bow.position.set(L / 2, D / 2, 0); hull.add(bow);
+  const house = new THREE.Mesh(new THREE.BoxGeometry(.25, .22, B * .9), M_(0xe8e8e0)); house.position.set(-L / 2 + .18, D + .11, 0); hull.add(house);
+  for (let i = 0; i < 6; i++) { const hc = new THREE.Mesh(new THREE.BoxGeometry(.32, .02, B * .7), M_(0x3a5a3a)); hc.position.set(-L / 2 + .55 + i * .4, D + .01, 0); hull.add(hc); }
+  hull.traverse(m => { if (m.isMesh) { m.castShadow = true; m.receiveShadow = true; } }); }
+const markG = new THREE.Group(); hull.add(markG);
+let shipW = 0, shipRho = 1.025, shipT = 0;
+const WTYPE = [['sea', 1.025], ['dock', 1.012], ['fresh', 1.000]];
+function shipNums(cargo, rho) {
+  const D = SH.light + cargo, T = D / (rho * SH.Cb * SH.L * SH.B), Aw = SH.Cw * SH.L * SH.B;
+  const DS = 1.025 * SH.Cb * SH.L * SH.B * SH.TS, TPC = 1.025 * Aw / 100, FWA = DS / (4 * TPC) / 1000; // mm → m
+  const allow = SH.TS + FWA * (1.025 - rho) / .025;
+  const KB = .53 * T, BM = SH.B * SH.B * SH.Cw / (12.5 * T * SH.Cb), KG = (SH.light * SH.KGl + cargo * SH.KGc) / D, GM = KB + BM - KG;
+  return { D, T, Aw, DS, TPC, FWA, allow, fb: SH.D - T, KB, BM, KG, GM, maxCargo: rho * SH.Cb * SH.L * SH.B * allow - SH.light };
+}
+function drawMarks() {
+  markG.clear(); const z = SH.B * SS / 2 + .002, x = .2, wm = new THREE.MeshBasicMaterial({ color: 0xf0f0f0 }), n = shipNums(0, 1.025);
+  const bar = (w, y, xx) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, .0025, .001), wm); m.position.set(xx, y * SS, z); markG.add(m); };
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(.03, .0018, 6, 32), wm); ring.position.set(x, SH.TS * SS, z); markG.add(ring); bar(.08, SH.TS, x);
+  [['T', SH.TS + SH.TS / 48], ['S', SH.TS], ['W', SH.TS - SH.TS / 48], ['F', SH.TS + n.FWA]].forEach(([, y], i) => bar(.03, y, x + .07 + (i === 3 ? .035 : 0)));
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(.1, .0025, .001), wm); deck.position.set(x, SH.D * SS - .003, z); markG.add(deck);
+}
+drawMarks();
+
+// ---------- state ----------
+let mode = 'tank', rhoW = 1000, Vmelt = 0, laneI = 1, iceRef = null, cargo = 30000, wI = 0, lastFwaT = null;
+let level = H0; const lvl0 = H0;
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() {
+  ticksEl.innerHTML = ''; const mk = (v, hot) => { const i = document.createElement('i'); if (hot) i.className = 'hot'; i.style.left = (v - +sl.min) / (+sl.max - +sl.min) * 100 + '%'; ticksEl.appendChild(i); };
+  if (mode === 'tank') { [1025, 1100, 1150].forEach(v => mk(v)); mk(1060, true); }
+  else { for (let v = 10000; v < 70000; v += 10000) mk(v); mk(Math.max(0, Math.min(70000, shipNums(0, shipRho).maxCargo)), true); }
+}
+sl.oninput = () => { if (mode === 'tank') rhoW = +sl.value; else cargo = +sl.value; };
+sl.onchange = () => { if (mode === 'tank') { for (const v of [1000, 1025, 1060, 1200]) if (Math.abs(+sl.value - v) < 4) { sl.value = v; rhoW = v; blip(700, .05); } } else { const r = Math.round(+sl.value / 1000) * 1000; if (Math.abs(r - +sl.value) < 300) { sl.value = r; cargo = r; } } };
+function setMode(m) {
+  mode = m; tank.visible = m === 'tank'; ship.visible = m === 'ship';
+  if (m === 'ship') { sl.min = 0; sl.max = 70000; sl.step = 100; sl.value = cargo; W.controls.target.set(0, .2, 0); W.camera.position.set(1.2, .9, 4.4); W.toast('bulk carrier 190 × 32 m · load to the mark · f: water type'); }
+  else { sl.min = 1000; sl.max = 1200; sl.step = 1; sl.value = rhoW; W.controls.target.set(.06, .2, 0); W.camera.position.set(0, .42, 1.2); }
+  setTicks();
+}
+function toShelf(b) {
+  b.inT = false; b.slot = -1; b.x = b.home; b.y = .506; b.v = 0;
+  if (b.k === 'boat') { b.stacks.fill(0); b.n = 0; b.th = b.om = 0; b.sunk = false; b.m = BT.m0; b.mesh.userData.coins.clear(); b.mesh.rotation.z = 0; }
+  if (b.k === 'ice') { b.m = b.m0; b.o.a = b.o.h = .03; b.melt = 0; iceRef = null; b.mesh.visible = true; }
+  if (b.k === 'egg') { b.o.rho = 1060; b.m = vol(b.o) * 1060; }
+}
+function fresh() { bodies.forEach(toShelf); Vmelt = 0; rhoW = 1000; if (mode === 'tank') sl.value = 1000; squeeze = 0; dy = .26; dv = 0; }
+function freeSlot(x) { const used = new Set(bodies.filter(b => b.inT).map(b => b.slot)); let best = -1, bd = 9; SLOT.forEach((s, i) => { if (!used.has(i) && Math.abs(s - x) < bd) { bd = Math.abs(s - x); best = i; } }); return best; }
+function drop(b, x, y) {
+  const s = freeSlot(x); if (s < 0) { W.toast('the tank is full'); toShelf(b); return; }
+  b.slot = s; b.x = SLOT[s]; b.y = b.k === 'boat' ? level + .002 : Math.max(y, level + .02); b.wet = 0; b.v = 0; b.inT = true; blip(500, .04);
+  if (b.k === 'egg') { b.o.rho = Math.random() < 1 / 10 ? 985 : 1060; b.m = vol(b.o) * b.o.rho; }
+  if (b.k === 'ice') iceRef = null;
+}
+function toggle(k) { const b = B_(k); if (mode !== 'tank') return; if (b.inT) toShelf(b); else drop(b, b.home, .45); }
+
+// ---------- boat ----------
+function boatCoin(lane, tower) {
+  const b = B_('boat'); if (!b.inT || b.sunk) { W.toast(b.inT ? 'it is on the bottom' : 'put the boat in the water first (6)'); return; }
+  let si;
+  if (tower) { si = b.stacks.indexOf(Math.max(...b.stacks)); }
+  else { let mn = 1e9; ROWS.forEach((_, r) => { const i = lane * 4 + r; if (b.stacks[i] < mn) { mn = b.stacks[i]; si = i; } }); }
+  const h = b.stacks[si]++; b.n++; b.m = BT.m0 + b.n * MC;
+  const c = new THREE.Mesh(new THREE.CylinderGeometry(CR, CR, CT, 20), M_(0xd8b860, { metalness: .8, roughness: .3 })); c.castShadow = true;
+  c.userData = { tx: LANES[Math.floor(si / 4)], tz: ROWS[si % 4], ty: .003 + (h + .5) * CT, t: 0 }; c.position.set(c.userData.tx, c.userData.ty + .06, c.userData.tz);
+  c.rotation.y = rnd(0, 6); b.mesh.userData.coins.add(c); blip(1600 + h * 30, .05, .04, 'triangle');
+}
+function boatUncoin() { const b = B_('boat'); if (!b.n || b.sunk) return; const cs = b.mesh.userData.coins.children; const c = cs[cs.length - 1]; const si = LANES.indexOf(c.userData.tx) * 4 + ROWS.indexOf(c.userData.tz); b.stacks[si]--; b.n--; b.m = BT.m0 + b.n * MC; b.mesh.userData.coins.remove(c); }
+function boatStat(b) {
+  const T = b.m / (rhoW * BT.L * BT.B), KB = T / 2, BM = BT.B * BT.B / (12 * T);
+  let mz = BT.m0 * BT.kg0, mx = 0; b.stacks.forEach((n, i) => { const x = LANES[Math.floor(i / 4)]; for (let k = 0; k < n; k++) mz += MC * (.003 + (k + .5) * CT); mx += n * MC * x; });
+  const KG = mz / b.m, GM = KB + BM - KG, dk = Math.atan(2 * (BT.H - T) / BT.B);
+  return { T, KB, BM, KG, GM, mx, dk, fb: BT.H - T, cap: Math.floor((rhoW * BT.L * BT.B * BT.H - BT.m0) / MC) };
+}
+const GZ = (th, s) => Math.sin(th) * (s.GM + .5 * s.BM * Math.tan(th) ** 2);
+function staticHeel(s, m) { // solve m GZ(θ) = mx cos θ  (wall-sided), smallest root by bisection in the direction of the moment
+  const f = th => m * GZ(th, s) - s.mx * Math.cos(th), sg = s.mx >= 0 ? 1 : -1; let lo = 0, hi = sg * 1.2;
+  if (Math.abs(s.mx) < 1e-9 && s.GM >= 0) return 0;
+  if (Math.abs(s.mx) < 1e-9) { return Math.atan(Math.sqrt(-2 * s.GM / s.BM)); }
+  for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (Math.sign(f(mid)) === Math.sign(f(lo))) lo = mid; else hi = mid; } return (lo + hi) / 2;
+}
+function sail() {
+  if (mode === 'ship') return signOff(); const b = B_('boat'); if (!b.inT || b.sunk || !b.n) { W.toast('load the floating boat with coins, then enter to sail'); return; }
+  const s = boatStat(b), heel = Math.abs(b.th) * 180 / Math.PI;
+  if (s.fb >= .003 && heel < 8 && s.GM > 0) { win(b.n, `sailed with ${b.n} coins · freeboard ${(s.fb * 1000).toFixed(1)} mm`); const cs = b.mesh.userData.coins; cs.clear(); b.stacks.fill(0); b.n = 0; b.m = BT.m0; }
+  else W.toast(`not seaworthy: ${s.fb < .003 ? 'freeboard under 3 mm' : s.GM <= 0 ? 'GM ≤ 0' : 'heel over 8°'}`);
+}
+function signOff() {
+  const n = shipNums(cargo, shipRho), over = shipT - n.allow;
+  if (n.GM < .15) { W.toast(`GM ${n.GM.toFixed(2)} m < 0.15 m · not signed`); return; }
+  if (over > .005) { W.toast(`${(over * 1000).toFixed(0)} mm over the mark · detained`); blip(160, .2, .06, 'square'); return; }
+  const gap = -over; if (gap < .1) win(Math.round(20 * (1 - gap / .1)) + 5, `signed off ${(gap * 1000).toFixed(0)} mm under the mark · ${(cargo / 1000).toFixed(1)} kt cargo`); else W.toast(`legal, but ${(gap * 100).toFixed(0)} cm of mark left unused`);
+}
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => mode === 'tank' ? [...bodies.map(b => b.mesh), bottle] : [], {
+  plane: () => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0),
+  start: (h, e) => {
+    if (h.object.userData.bottle) { sqDrag = { y0: e.clientY, s0: squeeze }; drg = null; return; }
+    const b = B_(h.object.userData.body); drg = { b, sx: e.clientX, sy: e.clientY, moved: 0, pt: h.point.clone() };
+  },
+  move: (p, h, e) => {
+    if (sqDrag) { squeeze = Math.max(0, Math.min(1, sqDrag.s0 + (e.clientY - sqDrag.y0) / 150 + .002)); return; }
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy));
+    if (drg.moved > 5 && !(drg.b.k === 'boat' && drg.b.inT && drg.b.n)) { drg.b.dragging = true; drg.b.x = p.x; drg.b.y = Math.max(0, p.y - .01); drg.b.v = 0; }
+  },
+  end: () => {
+    if (sqDrag) { sqDrag = null; return; } const d = drg; drg = null; if (!d) return; const b = d.b;
+    if (d.moved <= 5) { if (b.k === 'boat' && b.inT) { const lx = d.pt.x - b.x; let li = 0; LANES.forEach((x, i) => { if (Math.abs(lx - x) < Math.abs(lx - LANES[li])) li = i; }); boatCoin(li, false); } else if (!b.inT) drop(b, b.home, .45); return; }
+    b.dragging = false; if (Math.abs(b.x) < TW / 2 && b.y < TH + .25) drop(b, b.x, b.y); else toShelf(b);
+  },
+});
+
+// ---------- keyboard ----------
+['ice', 'egg', 'apple', 'cork', 'coin', 'boat'].forEach((k, i) => W.key(String(i + 1), `${KIND[k].name}: in / out`, () => toggle(k)));
+W.key('c', 'boat: a coin in the chosen lane', () => boatCoin(laneI, false));
+W.key('v', 'boat: a coin on the tallest stack', () => boatCoin(laneI, true));
+W.key('x', 'boat: take a coin out', boatUncoin);
+W.key('ArrowLeft', 'coin lane left', () => { laneI = Math.max(0, laneI - 1); W.toast(['port', 'middle', 'starboard'][laneI] + ' lane'); });
+W.key('ArrowRight', 'coin lane right', () => { laneI = Math.min(2, laneI + 1); W.toast(['port', 'middle', 'starboard'][laneI] + ' lane'); });
+W.key('Space', 'squeeze the bottle', on => { sqHold = on; }, true);
+W.key('Enter', 'sail the boat / sign off the ship', sail);
+W.key('s', 'salt: sea water 1025', () => { if (mode === 'tank') { rhoW = 1025; sl.value = 1025; } });
+W.key('f', 'ship: sea / dock / fresh water', () => { if (mode !== 'ship') return; const T0 = shipT; wI = (wI + 1) % 3; shipRho = WTYPE[wI][1]; lastFwaT = { T0, cargo }; setTicks(); W.toast(`${WTYPE[wI][0]} water · ρ = ${shipRho.toFixed(3)} t/m³`); });
+W.key('p', 'preset: cargo ship on its load line', () => setMode(mode === 'ship' ? 'tank' : 'ship'));
+W.key('n', 'empty the tank', () => fresh());
+
+// ---------- idle ----------
+let idleNext = 0;
+function idleAct() {
+  if (mode !== 'tank') return; const r = Math.random(), out = bodies.filter(b => !b.inT);
+  if (r < .4 && out.length) { const b = out[Math.floor(Math.random() * out.length)]; drop(b, b.home, .45); }
+  else if (r < .6) { const b = B_('boat'); if (b.inT && !b.sunk) for (let i = 0; i < 4; i++) boatCoin(Math.floor(Math.random() * 3), false); }
+  else if (r < .8) { rhoW = Math.round(rnd(1000, 1120)); sl.value = rhoW; }
+  else squeeze = Math.random() < .5 ? rnd(.3, .8) : 0;
+  if (bodies.filter(b => b.inT).length > 5 || B_('boat').sunk) fresh();
+}
+
+// ---------- loop ----------
+setMode('tank'); W.dt = .002;
+let iceLvl = 0;
+W.run(dt => {
+  if (W.idle && W.t > idleNext) { idleNext = W.t + rnd(6, 14); idleAct(); }
+  if (sqHold) squeeze = Math.min(1, squeeze + dt * .7); else if (!sqDrag && !W.idle) squeeze = Math.max(0, squeeze - dt * 1.5);
+  // ---- tank physics ----
+  W.substeps(dt, h => {
+    let V = 0; for (const b of bodies) if (b.inT) V += b.k === 'boat' && b.sunk ? BT.m0 / 950 + b.n * VC : vsub(b.o, level - b.y);
+    level = TF + (A_T * (H0 - TF) + Vmelt + V) / A_T;
+    for (const b of bodies) {
+      if (!b.inT || b.dragging) continue;
+      const d = level - b.y, H = hgt(b.o);
+      if (b.k === 'ice' && d > 0 && b.m > 1e-6) { const dm = Math.min(b.m, b.m0 / P.melt * h); b.m -= dm; Vmelt += dm / 1000; b.melt = (b.melt || 0) + dm / 1000; b.o.a = b.o.h = Math.cbrt(b.m / 917); if (b.m < b.m0 * .002) { b.m = 0; b.inT = false; b.mesh.visible = false; const dl = (b.melt / A_T - iceLvl) * 1000; W.toast(`melted · level change ${dl >= 0 ? '+' : ''}${dl.toFixed(3)} mm (analytic ${(b.m0 * (1 / 1000 - 1 / rhoW) / A_T * 1000).toFixed(3)} mm)`); found(rhoW > 1005 ? 'icesalt' : 'icefresh'); } }
+      if (b.k === 'boat' && b.sunk) { b.y = Math.max(TF, b.y - h * .05); b.th += (1.1 - b.th) * h * .5; continue; }
+      const Vs = vsub(b.o, d), F = rhoW * g * Vs - b.m * g, frac = Math.min(1, Vs / (vol(b.o) || 1));
+      b.v += h * (F / Math.max(b.m, 1e-5) - P.damp * frac * b.v - (frac > 0 ? 0 : 0)); const vin = b.v;
+      const was = d; b.y += h * b.v; if (b.y <= TF) { b.y = TF; b.v = Math.max(0, b.v); }
+      if (was < 0 && level - b.y >= 0 && vin < -.2) plop(-vin);
+      if (b.k === 'boat') {
+        const s = boatStat(b), I = b.m * (BT.B ** 2 + BT.H ** 2) / 12 * 2;
+        b.wet = level - b.y > BT.H ? (b.wet || 0) + h : 0;
+        if (s.T >= BT.H || b.wet > .3) { b.sunk = true; blip(120, .5, .07, 'triangle'); W.toast('swamped: freeboard gone'); continue; }
+        const M = g * (s.mx * Math.cos(b.th) - b.m * GZ(b.th, s)) + rnd(-1, 1) * 2e-6;
+        b.om += h * (M / I - 4 * b.om); b.th += h * b.om;
+        const dkNow = s.dk;
+        if (Math.abs(b.th) > dkNow) { b.sunk = true; blip(120, .5, .07, 'triangle'); W.toast(s.GM < 0 ? 'rolled over: G above M' : 'the deck edge went under'); if (s.GM < 0) found('capsize'); }
+      }
+    }
+    // diver
+    const Va = dVa(dy), F = 1000 * g * (DV.Vg + Va) - DV.mg * g; dv += h * (F / DV.mg - 8 * dv); dy += h * dv;
+    if (dy < .02) { dy = .02; dv = Math.max(0, dv); } if (dy > BWT - .017) { dy = BWT - .017; dv = Math.min(0, dv); }
+  });
+  // ---- visuals ----
+  water.scale.y = level - TF; water.position.y = TF + (level - TF) / 2; water.material.color.setHSL(.58 - (rhoW - 1000) / 2000, .5, .35 + (rhoW - 1000) / 1000);
+  for (const b of bodies) {
+    b.mesh.position.set(b.x, b.y, b.k === 'boat' ? 0 : 0); if (!b.inT && !b.dragging) b.mesh.position.z = -.06;
+    if (b.k === 'ice' && b.mesh.visible !== false) { b.mesh.scale.setScalar(b.o.a); }
+    if (b.k === 'boat') { b.mesh.rotation.z = -b.th; for (const c of b.mesh.userData.coins.children) { const u = c.userData; c.position.y += (u.ty - c.position.y) * Math.min(1, dt * 12); } }
+  }
+  const ice = B_('ice'); if (!ice.inT && ice.m <= 0) { ice.mesh.visible = true; ice.m = ice.m0; toShelf(ice); }
+  if (ice.inT && iceRef === null && Math.abs(ice.v) < .002 && level - ice.y > 0 && ice.m > ice.m0 * .9) { iceRef = 1; iceLvl = (vsub(ice.o, level - ice.y) + (ice.melt || 0)) / A_T; }
+  // diver visuals
+  const Va = dVa(dy), aH = Va / (Math.PI * .0065 ** 2);
+  diver.position.y = dy; dAir.scale.y = Math.min(.028, aH); dAir.position.y = .015 - dAir.scale.y / 2;
+  bGlass.scale.set(1 - squeeze * .12, 1, 1 + squeeze * .04); bWater.scale.set(1 - squeeze * .12, 1, 1 + squeeze * .04);
+  if (mode === 'tank' && Math.abs(dy - .14) < .03 && Math.abs(dv) < .02 && squeeze > .02) { hoverT += dt; band.material.opacity = .08 + Math.min(.3, hoverT * .1); if (hoverT > 3) { hoverT = -2; win(10, 'diver held mid-bottle for 3 s'); found('hover'); } } else { hoverT = Math.min(hoverT, 0) + (hoverT < 0 ? dt : 0); band.material.opacity = .08; }
+  // egg discoveries
+  const egg = B_('egg'); if (egg.inT && level - egg.y < hgt(egg.o) * .999 && level - egg.y > 0 && Math.abs(egg.v) < .01) { if (egg.o.rho < 1000) found('oldegg'); else if (rhoW >= 1055) found('saltegg'); }
+  const boat = B_('boat'), bs = boatStat(boat); if (boat.inT && !boat.sunk && bs.GM < 0 && Math.abs(boat.th) > .05 && Math.abs(boat.om) < .05) found('loll');
+  // ---- ship ----
+  const sn = shipNums(cargo, shipRho); shipT += (sn.T - shipT) * Math.min(1, dt * 1.5); hull.position.y = SEA - shipT * SS; hull.rotation.z = Math.sin(W.t * .4) * .004; hull.rotation.x = Math.sin(W.t * .55) * .006;
+  sea.material.color.setHSL(.58 - (shipRho - 1) * 2, .6, .22 + (1.025 - shipRho) * 4);
+  if (lastFwaT && Math.abs(shipT - lastFwaT.T0) > .2 && cargo === lastFwaT.cargo && Math.abs(sn.T - shipT) < .01) { found('fwa'); lastFwaT = null; }
+  // ---- readouts ----
+  if (mode === 'tank') {
+    goal(boat.inT ? `load the boat, keep 3 mm freeboard and heel under 8° · enter to sail · lane: ${['port', 'middle', 'starboard'][laneI]}` : 'drop things in · then put the boat (6) in and load it with coins');
+    tl.textContent = `ρ water ${rhoW} kg/m³${rhoW >= 1020 && rhoW <= 1030 ? ' (sea)' : rhoW === 1000 ? ' (fresh)' : ''} · level +${((level - lvl0) * 1000).toFixed(2)} mm` + (boat.inT ? ` · boat ${boat.n} coins, freeboard ${boat.sunk ? '—' : (bs.fb * 1000).toFixed(1) + ' mm'}, GM ${(bs.GM * 1000).toFixed(1)} mm · ${boat.sunk ? 'sunk' : bs.fb >= .003 && bs.GM > 0 ? 'pass' : 'FAIL'}` : '') + ` · bottle +${(dP() / 1000).toFixed(1)} kPa`;
+  } else {
+    goal(`load the ship right to the mark for ${WTYPE[wI][0]} water · enter signs it off`);
+    tl.textContent = `cargo ${(cargo / 1000).toFixed(1)} kt · Δ ${(sn.D / 1000).toFixed(1)} kt · draft ${shipT.toFixed(2)} m / allowed ${sn.allow.toFixed(2)} m · freeboard ${(SH.D - shipT).toFixed(2)} m · ${shipT <= sn.allow + .005 ? 'pass' : 'FAIL'} (${(shipT / sn.allow * 100).toFixed(1)} %)`;
+  }
+  W.record({ t: W.t, lvl: (level - lvl0) * 1000, fb: boat.inT && !boat.sunk ? bs.fb * 1000 : 0, heel: boat.th * 180 / Math.PI, dz: (BWT - dy) * 100 });
+  if (Math.floor(W.t * 3) !== Math.floor((W.t - dt) * 3)) {
+    const L = [`water ρ_w = ${rhoW} kg/m³, tank ${TW}×${TD} m, A = ${A_T.toFixed(3)} m²`];
+    let Vs = 0, Wf = 0;
+    for (const b of bodies) { if (!b.inT || b.k === 'boat') continue; const vs = vsub(b.o, level - b.y), V = vol(b.o), rho = b.m / V, an = Math.min(1, rho / rhoW), fl = an < 1;
+      L.push(`${b.o.name}: ρ = ${rho.toFixed(0)} · V_sub/V sim ${(vs / V).toFixed(4)} vs ${fl ? 'ρ/ρ_w' : 'sunk'} ${an.toFixed(4)} ${Math.abs(vs / V - an) < .002 ? '✓' : '(settling)'}`); if (fl) { Vs += vs; Wf += b.m * g; } }
+    if (boat.inT && !boat.sunk) { const vs = vsub(boat.o, level - boat.y); Vs += vs; Wf += boat.m * g;
+      L.push(`toy boat: m = ${(boat.m * 1000).toFixed(1)} g (${boat.n} coins × ${MC * 1000} g)\n  draft sim ${((level - boat.y) * 1000).toFixed(2)} mm vs m/(ρ_w L B) ${(bs.T * 1000).toFixed(2)} mm\n  KB ${(bs.KB * 1000).toFixed(1)} + BM ${(bs.BM * 1000).toFixed(1)} − KG ${(bs.KG * 1000).toFixed(1)} = GM ${(bs.GM * 1000).toFixed(1)} mm\n  heel sim ${(boat.th * 180 / Math.PI).toFixed(2)}° vs static wall-sided ${(staticHeel(bs, boat.m) * 180 / Math.PI).toFixed(2)}° · deck edge at ${(bs.dk * 180 / Math.PI).toFixed(1)}°${bs.GM < 0 ? ` · loll ±${(Math.atan(Math.sqrt(-2 * bs.GM / bs.BM)) * 180 / Math.PI).toFixed(1)}°` : ''}\n  capacity before swamping: ${bs.cap} coins · utilisation ${(boat.m / (rhoW * BT.L * BT.B * BT.H) * 100).toFixed(0)} % · ${bs.fb >= .003 && bs.GM > 0 ? 'pass' : 'FAIL'}`); }
+    L.push(`archimedes: Σ weight of floaters ${Wf.toFixed(4)} N vs ρ_w g ΣV_sub ${(rhoW * g * Vs).toFixed(4)} N`);
+    const Va = dVa(dy), z = BWT - dy, dPn = p0 * P.Va0 * 1e-6 / (DV.mg / 1000 - DV.Vg) - p0 - 1000 * g * z;
+    L.push(`diver: m ${DV.mg * 1000} g, glass ${DV.Vg * 1e6} cm³, air ${(Va * 1e6).toFixed(3)} cm³ at depth ${(z * 100).toFixed(1)} cm\n  squeeze Δp ${(dP() / 1000).toFixed(2)} kPa · neutral here at Δp = ${(dPn / 1000).toFixed(2)} kPa (unstable: deeper → smaller bubble → sinks)`);
+    if (mode === 'ship') L.push(`\nship ${SH.L}×${SH.B}×${SH.D} m, C_b ${SH.Cb}, in ${WTYPE[wI][0]} water ρ = ${shipRho} t/m³\n  Δ = ${sn.D.toFixed(0)} t → T = Δ/(ρ C_b L B) = ${sn.T.toFixed(3)} m (shown ${shipT.toFixed(3)} m)\n  summer Δ_S = ${sn.DS.toFixed(0)} t, TPC = ${sn.TPC.toFixed(2)} t/cm, FWA = ${(sn.FWA * 1000).toFixed(0)} mm\n  marks: T ${(SH.TS + SH.TS / 48).toFixed(3)}, S ${SH.TS}, W ${(SH.TS - SH.TS / 48).toFixed(3)}, F ${(SH.TS + sn.FWA).toFixed(3)} m\n  allowed in this water ${sn.allow.toFixed(3)} m · freeboard ${sn.fb.toFixed(2)} m · max cargo ${sn.maxCargo.toFixed(0)} t\n  GM ≈ ${sn.KB.toFixed(2)} + ${sn.BM.toFixed(2)} − ${sn.KG.toFixed(2)} = ${sn.GM.toFixed(2)} m (≥ 0.15)\n  inspector: draft ${(sn.T / sn.allow * 100).toFixed(1)} % of allowed · ${sn.T <= sn.allow + .0005 && sn.GM >= .15 ? 'pass' : 'FAIL'}`);
+    W.check(L.join('\n'));
+  }
+});
+</script></body></html>

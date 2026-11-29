@@ -1,0 +1,326 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.ramp{width:60%;height:5px;border-radius:3px;background:linear-gradient(90deg,hsl(240,70%,55%),hsl(180,70%,50%),hsl(120,70%,45%),hsl(60,80%,50%),hsl(0,80%,55%))}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ramp"></div><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="4" step="1" value="1"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const E = 210000, NU = .3, FY = 235, S = .01;   // MPa, mm, N; scene units = mm × 0.01
+const W = world({
+  title: 'Finite Elements', line: '1 cantilever · 2 shelf bracket · slider refines the mesh · drag the load arrow, drag screws from the tray onto the plate (off again to remove) · tap the plate for its stress',
+  eq: '$$\\mathbf K\\,\\mathbf u=\\mathbf f,\\qquad \\mathbf K=\\sum_e t\\,A_e\\,\\mathbf B_e^{\\mathsf T}\\mathbf D\\,\\mathbf B_e\\quad\\text{(constant-strain triangles)}$$$$\\mathbf B_e=\\frac1{2A_e}\\begin{bmatrix}b_1&0&b_2&0&b_3&0\\\\0&c_1&0&c_2&0&c_3\\\\c_1&b_1&c_2&b_2&c_3&b_3\\end{bmatrix},\\;\\mathbf D=\\frac{E}{1-\\nu^2}\\begin{bmatrix}1&\\nu&0\\\\\\nu&1&0\\\\0&0&\\frac{1-\\nu}2\\end{bmatrix}$$$$\\sigma_{vM}=\\sqrt{\\sigma_x^2-\\sigma_x\\sigma_y+\\sigma_y^2+3\\tau_{xy}^2}$$$$\\delta_{EB}=\\frac{PL^3}{3EI},\\qquad \\delta_{T}=\\frac{PL^3}{3EI}+\\frac{PL}{\\kappa GA},\\;\\kappa=\\tfrac56$$',
+  notes: '<b>in the world</b> · every car body, aircraft rib, bridge gusset and phone case is checked this way before it is built. Preset P: a steel (S235) L-bracket under a shelf — 30 mm deep flat bar, 5 mm thick, 200 mm arm, 150 mm leg, held by two screws; the shelf (800 × 250 mm, about 40 kg of books plus a 6 kg plank) rests on two brackets, so 226 N per bracket spread along the arm. The inspector applies a load factor 1.5 and compares the peak von Mises stress with f_y = 235 MPa, and lists the screw forces (a 5 mm screw in a wall plug typically holds a few hundred N in pull-out).<br>Plane stress, linear elastic, 3-node constant-strain triangles on a structured grid (each square cut along one diagonal). The stiffness matrix is stored as a skyline (envelope) and factorised by Cholesky in the page. Supports fix every node inside a screw radius of 3 mm, or the whole wall edge. CST elements are too stiff in bending on coarse meshes (shear locking) and converge from below. The clamped beam converges to the 2D elasticity answer, which sits close to Timoshenko (κ = 5/6), a little above PL³/3EI. Stresses at the re-entrant inner corner of the L and at clamped edge corners are singular: they keep rising as the mesh is refined, so peaks are also reported away from supports and point loads.',
+  params: { F: { v: 226, min: 10, max: 3000, step: 1, label: 'load', unit: 'N' }, BL: { v: 200, min: 40, max: 400, step: 20, label: 'beam length', unit: 'mm' }, t: { v: 5, min: 2, max: 12, step: 1, label: 'plate thickness', unit: 'mm' }, mag: { v: 1, min: 0, max: 5, step: .1, label: 'display scale ×', unit: '' } },
+  plots: [{ label: 'beam: log₁₀ |error vs Timoshenko| over log₁₀ h', keys: ['logh', 'logerr'], xy: true }, { label: 'peak von Mises (MPa) over log₁₀ h', keys: ['logh', 'vm'], xy: true }],
+  cam: [1.1, 1.6, 4.2], target: [1, 1.2, 0], integrator: null,
+  onParam: k => { if (k === 'mag') return; if (k === 'BL' && shape !== 'beam') return; remesh(); },
+  reset: () => setShape(shape, true),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'fem', DISC = { stiff: 'a coarse mesh is far too stiff (shear locking)', converge: 'converged within 1 %', shear: 'a stubby beam: shear deflection matters', singular: 'the inner corner never converges', gusset: 'a gusset tames the corner', mechanism: 'one screw is a pivot: a mechanism', cat: 'a cat jumps on the shelf' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- model state ----------
+const LEV = { beam: [10, 5, 2.5, 1.25, .625], bracket: [10, 5, 2.5, 1.25] };
+const BH = 20;
+let shape = 'beam', lvl = 1, gusset = false, wall = true, bolts = [], loadMode = 'tip', loadPt = { x: 200, y: 150 }, cat = null, relScale = true, showLines = true;
+let M = null, R = null, hist = {};
+const dims = () => shape === 'beam' ? [P.BL, BH] : [200, 150];
+function inside(x, y) {
+  if (shape === 'beam') return x > 0 && x < P.BL && y > 0 && y < BH;
+  return x > 0 && y > 0 && x < 200 && y < 150 && (x < 30 || y > 120 || (gusset && y - x > 50));
+}
+
+// ---------- mesh ----------
+function buildMesh() {
+  const h = LEV[shape][lvl], [Wd, Ht] = dims(), nx = Math.round(Wd / h), ny = Math.round(Ht / h);
+  const id = new Int32Array((nx + 1) * (ny + 1)).fill(-1), X = [], Y = [], T = [];
+  const node = (i, j) => { const k = i * (ny + 1) + j; if (id[k] < 0) { id[k] = X.length; X.push(i * h); Y.push(j * h); } return id[k]; };
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+    // cell split along "/" : (a,b,c) below the diagonal, (a,c,d) above
+    if (inside((i + 2 / 3) * h, (j + 1 / 3) * h)) T.push(node(i, j), node(i + 1, j), node(i + 1, j + 1));
+    if (inside((i + 1 / 3) * h, (j + 2 / 3) * h)) T.push(node(i, j), node(i + 1, j + 1), node(i, j + 1));
+  }
+  return { h, X: Float64Array.from(X), Y: Float64Array.from(Y), T: Int32Array.from(T), nn: X.length, nt: T.length / 3, W: Wd, H: Ht };
+}
+
+// ---------- element ----------
+function elem(m, e) {
+  const n = [m.T[3 * e], m.T[3 * e + 1], m.T[3 * e + 2]], x = n.map(i => m.X[i]), y = n.map(i => m.Y[i]);
+  const A = .5 * ((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
+  const b = [y[1] - y[2], y[2] - y[0], y[0] - y[1]], c = [x[2] - x[1], x[0] - x[2], x[1] - x[0]];
+  const B = [[], [], []]; for (let i = 0; i < 3; i++) { B[0].push(b[i] / (2 * A), 0); B[1].push(0, c[i] / (2 * A)); B[2].push(c[i] / (2 * A), b[i] / (2 * A)); }
+  return { n, A, B };
+}
+const k0 = E / (1 - NU * NU), D = [[k0, k0 * NU, 0], [k0 * NU, k0, 0], [0, 0, k0 * (1 - NU) / 2]];
+function ke(el, t) {
+  const DB = D.map(r => el.B[0].map((_, j) => r[0] * el.B[0][j] + r[1] * el.B[1][j] + r[2] * el.B[2][j]));
+  const K = []; for (let i = 0; i < 6; i++) { K.push(new Float64Array(6)); for (let j = 0; j < 6; j++) K[i][j] = t * el.A * (el.B[0][i] * DB[0][j] + el.B[1][i] * DB[1][j] + el.B[2][i] * DB[2][j]); }
+  return K;
+}
+
+// ---------- supports and loads ----------
+const BOLT_R = 3;
+function fixedNodes(m) {
+  const fx = new Uint8Array(m.nn);
+  if (shape === 'beam' || wall) for (let i = 0; i < m.nn; i++) if (m.X[i] < 1e-9) fx[i] = 1;
+  if (shape === 'bracket') for (const b of bolts) {
+    let any = false, best = -1, bd = Infinity;
+    for (let i = 0; i < m.nn; i++) { const d = Math.hypot(m.X[i] - b.x, m.Y[i] - b.y); if (d <= BOLT_R + 1e-9) { fx[i] = 1; any = true; } if (d < bd) { bd = d; best = i; } }
+    if (!any && best >= 0) fx[best] = 1; b.nodes = [];
+    for (let i = 0; i < m.nn; i++) if (fx[i] && (Math.hypot(m.X[i] - b.x, m.Y[i] - b.y) <= Math.max(BOLT_R, bd) + 1e-9)) b.nodes.push(i);
+  }
+  return fx;
+}
+function nearestNode(m, x, y, pred = () => true) { let best = -1, bd = Infinity; for (let i = 0; i < m.nn; i++) { if (!pred(i)) continue; const d = Math.hypot(m.X[i] - x, m.Y[i] - y); if (d < bd) { bd = d; best = i; } } return best; }
+function loadVec(m) {
+  const f = new Float64Array(2 * m.nn), F = P.F, loaded = new Set();
+  const spread = (sel, total) => { // uniform traction along an edge: consistent nodal loads
+    const ns = [...Array(m.nn).keys()].filter(sel).sort((a, b) => (m.X[a] + m.Y[a]) - (m.X[b] + m.Y[b])); const Lt = ns.length > 1 ? Math.hypot(m.X[ns.at(-1)] - m.X[ns[0]], m.Y[ns.at(-1)] - m.Y[ns[0]]) : 1;
+    for (let k = 0; k + 1 < ns.length; k++) { const l = Math.hypot(m.X[ns[k + 1]] - m.X[ns[k]], m.Y[ns[k + 1]] - m.Y[ns[k]]); f[2 * ns[k] + 1] -= total * l / Lt / 2; f[2 * ns[k + 1] + 1] -= total * l / Lt / 2; }
+    if (ns.length === 1) f[2 * ns[0] + 1] -= total;
+  };
+  if (loadMode === 'tip' && shape === 'beam') spread(i => Math.abs(m.X[i] - m.W) < 1e-9, F);
+  else if (loadMode === 'shelf' && shape === 'bracket') spread(i => Math.abs(m.Y[i] - 150) < 1e-9, F);
+  else { const i = nearestNode(m, loadPt.x, loadPt.y); f[2 * i + 1] -= F; loaded.add(i); loadPt.node = i; }
+  if (cat && shape === 'bracket') { const i = nearestNode(m, cat.x, 150, j => Math.abs(m.Y[j] - 150) < 1e-9); f[2 * i + 1] -= 4 * 9.81; loaded.add(i); }
+  return { f, loaded };
+}
+
+// ---------- skyline Cholesky solve ----------
+function solveFE(m) {
+  const t0 = performance.now(), t = P.t, fx = fixedNodes(m), eq = new Int32Array(2 * m.nn).fill(-1); let neq = 0;
+  for (let i = 0; i < m.nn; i++) if (!fx[i]) { eq[2 * i] = neq++; eq[2 * i + 1] = neq++; }
+  const fc = new Int32Array(neq); for (let i = 0; i < neq; i++) fc[i] = i;
+  const els = []; for (let e = 0; e < m.nt; e++) { const el = elem(m, e); els.push(el); const d = el.n.flatMap(i => [eq[2 * i], eq[2 * i + 1]]).filter(q => q >= 0); if (!d.length) continue; const mn = Math.min(...d); for (const q of d) if (mn < fc[q]) fc[q] = mn; }
+  const off = new Int32Array(neq + 1); for (let i = 0; i < neq; i++) off[i + 1] = off[i] + i - fc[i] + 1;
+  const K = new Float64Array(off[neq]);
+  for (const el of els) { const k = ke(el, t), d = el.n.flatMap(i => [eq[2 * i], eq[2 * i + 1]]); for (let a = 0; a < 6; a++) { const p = d[a]; if (p < 0) continue; for (let b = 0; b < 6; b++) { const q = d[b]; if (q < 0 || q > p) continue; K[off[p] + q - fc[p]] += k[a][b]; } } }
+  const { f, loaded } = loadVec(m), rhs = new Float64Array(neq); for (let i = 0; i < 2 * m.nn; i++) if (eq[i] >= 0) rhs[eq[i]] = f[i];
+  let mech = neq === 0;
+  for (let i = 0; i < neq && !mech; i++) {
+    const oi = off[i] - fc[i];
+    for (let j = fc[i]; j <= i; j++) {
+      const oj = off[j] - fc[j]; let s = K[oi + j]; const d0 = s;
+      for (let k = Math.max(fc[i], fc[j]); k < j; k++) s -= K[oi + k] * K[oj + k];
+      if (j < i) K[oi + j] = s / K[oj + j]; else { if (!(s > 1e-9 * Math.abs(d0))) { mech = true; break; } K[oi + i] = Math.sqrt(s); }
+    }
+  }
+  const u = new Float64Array(2 * m.nn);
+  if (!mech) {
+    const y = rhs; for (let i = 0; i < neq; i++) { const oi = off[i] - fc[i]; let s = y[i]; for (let k = fc[i]; k < i; k++) s -= K[oi + k] * y[k]; y[i] = s / K[oi + i]; }
+    for (let i = neq - 1; i >= 0; i--) { const oi = off[i] - fc[i]; y[i] /= K[oi + i]; const xi = y[i]; for (let k = fc[i]; k < i; k++) y[k] -= K[oi + k] * xi; }
+    for (let i = 0; i < 2 * m.nn; i++) if (eq[i] >= 0) u[i] = y[eq[i]];
+  }
+  // stresses and reactions
+  const vm = new Float64Array(m.nt), sx = new Float64Array(m.nt), fint = new Float64Array(2 * m.nn); let vmax = 0, vAway = 0, eMax = 0, eAway = -1;
+  const near = new Uint8Array(m.nn); for (let i = 0; i < m.nn; i++) if (fx[i] || loaded.has(i)) near[i] = 1;
+  els.forEach((el, e) => {
+    const ue = el.n.flatMap(i => [u[2 * i], u[2 * i + 1]]), eps = el.B.map(r => r.reduce((s, v, j) => s + v * ue[j], 0)), sg = D.map(r => r[0] * eps[0] + r[1] * eps[1] + r[2] * eps[2]);
+    const v = Math.sqrt(sg[0] ** 2 - sg[0] * sg[1] + sg[1] ** 2 + 3 * sg[2] ** 2); vm[e] = v; sx[e] = sg[0];
+    if (v > vmax) { vmax = v; eMax = e; } if (!el.n.some(i => near[i]) && v > vAway) { vAway = v; eAway = e; }
+    const k = ke(el, t); for (let a = 0; a < 6; a++) { let s = 0; for (let b = 0; b < 6; b++) s += k[a][b] * ue[b]; fint[2 * el.n[a >> 1] + (a & 1)] += s; }
+  });
+  const reac = bolts.map(b => { let rx = 0, ry = 0; for (const i of b.nodes || []) { rx += fint[2 * i] - f[2 * i]; ry += fint[2 * i + 1] - f[2 * i + 1]; } return [rx, ry]; });
+  let wallR = [0, 0]; if (shape === 'beam' || wall) for (let i = 0; i < m.nn; i++) if (m.X[i] < 1e-9) { wallR[0] += fint[2 * i] - f[2 * i]; wallR[1] += fint[2 * i + 1] - f[2 * i + 1]; }
+  let umax = 0; for (let i = 0; i < m.nn; i++) umax = Math.max(umax, Math.hypot(u[2 * i], u[2 * i + 1]));
+  let tip = 0; if (shape === 'beam') { let n = 0; for (let i = 0; i < m.nn; i++) if (Math.abs(m.X[i] - m.W) < 1e-9) { tip -= u[2 * i + 1]; n++; } tip /= n; }
+  return { u, vm, sx, vmax, vAway, eMax, eAway, mech, neq, umax, tip, reac, wallR, ms: performance.now() - t0, prof: off[neq] };
+}
+
+// ---------- scene ----------
+W.floor.material.color.set(0x15141a); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .65, ...o });
+const root = new THREE.Group(); root.position.set(0, .6, 0); W.scene.add(root);
+const toW = (x, y) => new THREE.Vector3(x * S, y * S + .6, 0);
+const wallM = new THREE.Mesh(new THREE.BoxGeometry(.6, 3.4, 3), M_(0xb8b4aa)); wallM.position.set(-.3, 1.7 - .6, 0); wallM.receiveShadow = true; root.add(wallM);
+const plateMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+let plate = null, lines = null, dispK = 0, dispV = 0;
+const plank = new THREE.Group(); root.add(plank);
+{ const pl = new THREE.Mesh(new THREE.BoxGeometry(2.3, .18, 2.5), M_(0xb08a5a)); pl.position.set(1.15, .09, 0); pl.castShadow = true; plank.add(pl);
+  const cols = [0x8a3a3a, 0x3a5a8a, 0x5a7a3a, 0xc8a050, 0x5a3a6a, 0x2a6a6a];
+  for (let i = 0; i < 14; i++) { const h = rnd(1.6, 2.4), b = new THREE.Mesh(new THREE.BoxGeometry(rnd(.18, .35), h, rnd(1.4, 1.9)), M_(cols[i % 6])); b.position.set(.25 + i * .14, .18 + h / 2, 0); b.castShadow = true; plank.add(b); } }
+const arrow = new THREE.Group(); root.add(arrow);
+{ const m = M_(0xff8a5a, { emissive: 0x401000 }); const c = new THREE.Mesh(new THREE.ConeGeometry(.06, .16, 16), m); c.rotation.x = Math.PI; c.position.y = .08; arrow.add(c); const s = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .5, 10), m); s.position.y = .41; arrow.add(s);
+  const bk = new THREE.Mesh(new THREE.BoxGeometry(.3, .22, .4), M_(0x7a3a2a)); bk.position.y = .77; arrow.add(bk); arrow.traverse(q => { q.userData.arrow = true; q.castShadow = true; }); }
+const boltMeshes = new THREE.Group(); root.add(boltMeshes);
+const boltGeo = new THREE.CylinderGeometry(BOLT_R * S * 1.6, BOLT_R * S * 1.6, .12, 6), boltMat = M_(0xd0d0d8, { metalness: .8, roughness: .3 });
+const trayBolt = new THREE.Mesh(boltGeo, boltMat); trayBolt.rotation.x = Math.PI / 2; trayBolt.userData.tray = true; root.add(trayBolt);
+const trayLabel = new THREE.Mesh(new THREE.BoxGeometry(.5, .02, .3), M_(0x2a2a30)); root.add(trayLabel);
+const catG = new THREE.Group(); root.add(catG); catG.visible = false;
+{ const c = M_(0xd08a3a); const b = new THREE.Mesh(new THREE.CapsuleGeometry(.12, .35, 6, 12), c); b.rotation.z = Math.PI / 2; b.position.y = .14; catG.add(b); const hd = new THREE.Mesh(new THREE.SphereGeometry(.1, 12, 10), c); hd.position.set(.3, .3, 0); catG.add(hd); [-.05, .05].forEach(z => { const e = new THREE.Mesh(new THREE.ConeGeometry(.035, .08, 4), c); e.position.set(.3, .42, z); catG.add(e); }); const tl2 = new THREE.Mesh(new THREE.CylinderGeometry(.015, .015, .4, 6), c); tl2.position.set(-.3, .3, 0); tl2.rotation.z = .6; catG.add(tl2); }
+
+function buildGeo() {
+  if (plate) { root.remove(plate); plate.geometry.dispose(); } if (lines) { root.remove(lines); lines.geometry.dispose(); }
+  const n = M.nt, g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 9), 3)); g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 9), 3));
+  plate = new THREE.Mesh(g, plateMat); plate.userData.plate = true; plate.frustumCulled = false; root.add(plate);
+  const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 18), 3));
+  lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: n > 8000 ? .12 : .3 })); lines.frustumCulled = false; root.add(lines);
+}
+const col = new THREE.Color();
+function paint() {
+  if (!plate || !R) return; const cA = plate.geometry.attributes.color.array, ref = relScale ? Math.max(R.vmax, 1e-9) : FY;
+  for (let e = 0; e < M.nt; e++) { const s = Math.min(1, R.vm[e] / ref); col.setHSL((1 - s) * .66, .75, .5); for (let k = 0; k < 3; k++) cA.set([col.r, col.g, col.b], 9 * e + 3 * k); }
+  plate.geometry.attributes.color.needsUpdate = true;
+}
+function placeGeo() {
+  if (!plate) return; const pA = plate.geometry.attributes.position.array, lA = lines.geometry.attributes.position.array, u = R && !R.mech ? R.u : null;
+  const sc = u && R.umax > 0 ? .05 * Math.max(M.W, M.H) / R.umax * P.mag * dispV : 0;
+  const px = i => (M.X[i] + (u ? u[2 * i] * sc : 0)) * S, py = i => (M.Y[i] + (u ? u[2 * i + 1] * sc : 0)) * S;
+  for (let e = 0; e < M.nt; e++) { const a = M.T[3 * e], b = M.T[3 * e + 1], c = M.T[3 * e + 2]; pA.set([px(a), py(a), 0, px(b), py(b), 0, px(c), py(c), 0], 9 * e);
+    lA.set([px(a), py(a), .001, px(b), py(b), .001, px(b), py(b), .001, px(c), py(c), .001, px(c), py(c), .001, px(a), py(a), .001], 18 * e); }
+  plate.geometry.attributes.position.needsUpdate = true; lines.geometry.attributes.position.needsUpdate = true; plate.geometry.computeBoundingSphere(); lines.visible = showLines;
+  // follow the displaced shape with the props
+  const at = (x, y) => { const i = nearestNode(M, x, y); return [px(i), py(i)]; };
+  if (shape === 'bracket') { const [x0, y0] = at(0, 150), [x1, y1] = at(200, 150); plank.position.set(x0, y0, 0); plank.rotation.z = Math.atan2(y1 - y0, x1 - x0); }
+  if (loadMode === 'point' || loadMode === 'tip') { const [x, y] = loadMode === 'tip' ? at(M.W, BH) : at(loadPt.x, loadPt.y); arrow.position.set(x, y + (loadMode === 'tip' ? 0 : 0), .05); }
+  else { arrow.position.set(2.1, 1.5 + .25 * Math.sin(W.t * 2), .4); }
+  if (cat) { const [x, y] = at(cat.x, 150); catG.position.set(x, y + .18, .3); }
+  boltMeshes.children.forEach((m, k) => { const b = bolts[k]; if (b && !b.free) { const i = nearestNode(M, b.x, b.y); m.position.set(px(i), py(i), .02); } });
+}
+function syncBolts() { boltMeshes.clear(); bolts.forEach((b, k) => { const m = new THREE.Mesh(boltGeo, boltMat); m.rotation.x = Math.PI / 2; m.userData.bolt = k; m.castShadow = true; boltMeshes.add(m); }); }
+
+// ---------- solve orchestration ----------
+let dirty = true, solveTimer = 0;
+const cfgKey = () => [shape, shape === 'beam' ? P.BL : '', P.t, P.F, gusset, wall, loadMode, loadMode === 'point' ? loadPt.x + ',' + loadPt.y : '', bolts.map(b => `${b.x},${b.y}`).join(';')].join('|');
+function remesh() { M = buildMesh(); buildGeo(); R = null; dirty = true; }
+function run(isLive) {
+  dirty = false; R = solveFE(M); if (!isLive) dispK = 0; paint();
+  const h = M.h, key = cfgKey(); (hist[key] ||= {})[lvl] = { h, vm: R.vmax, tip: R.tip, vAway: R.vAway };
+  blip(R.mech ? 140 : 700 + 120 * lvl, .06, .04, R.mech ? 'square' : 'sine');
+  if (R.mech) { W.toast('no stiffness: it swings about the screw · a mechanism'); found('mechanism'); }
+  const an = analytic(); let logerr = NaN;
+  if (shape === 'beam' && !R.mech) { const eT = R.tip / an.dT - 1, eB = R.tip / an.dEB - 1; logerr = Math.log10(Math.abs(eT) + 1e-12);
+    if (lvl === 0 && eB < -.3) found('stiff'); if (Math.abs(eT) < .01) found('converge'); if (P.BL <= 60 && Math.abs(eT) < .03 && an.dT / an.dEB > 1.1) found('shear'); }
+  W.record({ logh: Math.log10(h), logerr, vm: R.vmax });
+  if (shape === 'bracket' && !R.mech && !gusset && wall) { const hs = hist[key]; const v = [0, 1, 2, 3].map(l => hs[l]?.vm).filter(Boolean); if (v.length >= 3 && v.every((x, i) => !i || x > v[i - 1] * 1.08)) found('singular'); }
+  if (shape === 'bracket' && !R.mech && gusset) { const k2 = key.replace('|true|', '|false|'), o = hist[k2]?.[lvl]; if (o && R.vmax < .7 * o.vm) found('gusset'); }
+  if (shape === 'bracket' && loadMode === 'shelf' && !cat && Math.random() < 1 / 30) { cat = { x: rnd(60, 190), t: 7 }; catG.visible = true; W.toast('a cat jumps on the shelf (+39 N)'); found('cat'); dirty = true; }
+}
+function analytic() { const I = P.t * BH ** 3 / 12, L = P.BL, F = P.F, G = E / (2 * (1 + NU)), A = P.t * BH; const dEB = F * L ** 3 / (3 * E * I); return { I, dEB, dT: dEB + F * L / (5 / 6 * G * A), sig: F * L * (BH / 2) / I }; }
+
+// ---------- slider ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() { ticksEl.innerHTML = ''; const n = LEV[shape].length; for (let i = 0; i < n; i++) { const e = document.createElement('i'); e.style.left = i / (n - 1) * 100 + '%'; ticksEl.appendChild(e); } }
+function setLvl(v) { const n = LEV[shape].length, nv = Math.max(0, Math.min(n - 1, Math.round(v))); sl.value = nv; if (nv === lvl && M) return; lvl = nv; W.toast(`element size ${LEV[shape][lvl]} mm`); remesh(); }
+sl.oninput = () => setLvl(+sl.value);
+function setShape(s, keep) {
+  shape = s; sl.max = LEV[s].length - 1; if (!keep) lvl = Math.min(lvl, LEV[s].length - 1); else lvl = 1; sl.value = lvl; cat = null; catG.visible = false;
+  if (s === 'beam') { loadMode = 'tip'; wall = true; } else { loadMode = 'shelf'; if (keep) { wall = true; bolts = []; gusset = false; } }
+  syncBolts(); setTicks(); remesh(); W.clear(); hist = keep ? {} : hist;
+  plank.visible = s === 'bracket'; trayBolt.visible = trayLabel.visible = s === 'bracket'; wallM.visible = true;
+  trayBolt.position.set(1.5, .6, .02); trayLabel.position.set(1.5, .45, 0);
+  const [Wd, Ht] = dims(); W.controls.target.set(Wd * S * .5, .6 + Ht * S * .5 + (s === 'bracket' ? .3 : 0), 0); W.camera.position.set(Wd * S * .55, .6 + Ht * S * .6 + .6, s === 'beam' ? Math.max(2.2, Wd * S * 1.6) : 4.4);
+}
+
+// ---------- pointer ----------
+let drg = null, lastLive = 0;
+const pickList = () => [arrow, trayBolt, ...boltMeshes.children, plate].filter(o => o && o.visible !== false);
+function triAt(x, y) { for (let e = 0; e < M.nt; e++) { const a = M.T[3 * e], b = M.T[3 * e + 1], c = M.T[3 * e + 2], ax = M.X[a], ay = M.Y[a], bx = M.X[b], by = M.Y[b], cx = M.X[c], cy = M.Y[c];
+  const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy), l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / d, l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / d; if (l1 >= -1e-6 && l2 >= -1e-6 && 1 - l1 - l2 >= -1e-6) return e; } return -1; }
+const toMM = p => ({ x: p.x / S, y: (p.y - .6) / S });
+W.drag(pickList, {
+  start: (hit, e) => { const u = hit.object.userData, q = toMM(hit.point); drg = { sx: e.clientX, sy: e.clientY, moved: 0, q };
+    if (u.arrow) drg.arrow = true; else if (u.tray) { bolts.push({ x: q.x, y: q.y, free: true }); syncBolts(); drg.bolt = bolts.length - 1; drg.fresh = true; } else if (u.bolt !== undefined) drg.bolt = u.bolt; else drg.plate = true; },
+  move: (p, h, e) => { if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy)); const q = toMM(p); drg.q = q;
+    if (drg.arrow && drg.moved > 3) { if (loadMode !== 'point') { loadMode = 'point'; W.toast('point load: drop it on an edge'); } const i = nearestNode(M, q.x, q.y); if (i >= 0 && (M.X[i] !== loadPt.x || M.Y[i] !== loadPt.y)) { loadPt = { x: M.X[i], y: M.Y[i] }; blip(1800, .02, .03, 'square'); live(); } }
+    else if (drg.bolt !== undefined) { const b = bolts[drg.bolt]; b.free = !inside(q.x, q.y) && !onEdge(q.x, q.y); if (!b.free) { const i = nearestNode(M, q.x, q.y); if (b.x !== M.X[i] || b.y !== M.Y[i]) { b.x = M.X[i]; b.y = M.Y[i]; blip(1600, .02, .03, 'square'); live(); } } else { b.x = q.x; b.y = q.y; } boltMeshes.children[drg.bolt]?.position.set(p.x, p.y - .6, .02); } },
+  end: () => { const d = drg; drg = null; if (!d) return;
+    if (d.bolt !== undefined) { const b = bolts[d.bolt]; if (b.free || (d.fresh && d.moved < 5)) { bolts.splice(d.bolt, 1); W.toast('screw removed'); } else W.toast(`screw at ${b.x.toFixed(1)}, ${b.y.toFixed(1)} mm`); syncBolts(); dirty = true; }
+    else if (d.arrow) dirty = true;
+    else if (d.plate && d.moved < 5 && R) { const e = triAt(d.q.x, d.q.y); if (e >= 0) W.toast(`σ_vM ${R.vm[e].toFixed(1)} MPa · σ_x ${R.sx[e].toFixed(1)} MPa · ${(R.vm[e] / FY * 100).toFixed(0)} % of yield`); } },
+});
+const onEdge = (x, y) => { const hh = M.h * .6; return inside(x + hh, y) || inside(x - hh, y) || inside(x, y + hh) || inside(x, y - hh); };
+function live() { if (M.nn < 2500 && performance.now() - lastLive > 60) { lastLive = performance.now(); run(true); } else dirty = true; }
+
+// ---------- keyboard ----------
+W.key('1', 'cantilever beam', () => setShape('beam', true));
+W.key('2', 'shelf bracket', () => setShape('bracket', true));
+W.key('f', 'finer mesh', () => setLvl(lvl + 1));
+W.key('c', 'coarser mesh', () => setLvl(lvl - 1));
+W.key('w', 'bracket: clamp the wall edge on / off', () => { if (shape !== 'bracket') return; wall = !wall; W.toast(wall ? 'wall edge clamped' : 'wall clamp off: screws only'); dirty = true; });
+W.key('g', 'bracket: gusset on / off', () => { if (shape !== 'bracket') return; gusset = !gusset; W.toast(gusset ? 'gusset welded in' : 'gusset removed'); remesh(); });
+W.key('l', 'load: shelf / point', () => { if (shape === 'beam') { loadMode = loadMode === 'tip' ? 'point' : 'tip'; if (loadMode === 'point') loadPt = { x: P.BL / 2, y: BH }; } else loadMode = loadMode === 'shelf' ? 'point' : 'shelf'; W.toast('load: ' + loadMode); dirty = true; });
+W.key('b', 'bracket: add a screw', () => { if (shape !== 'bracket') return; const spots = [[15, 135], [15, 25], [15, 80], [100, 135]]; const s = spots.find(([x, y]) => !bolts.some(b => Math.hypot(b.x - x, b.y - y) < 5)); if (!s) return; const i = nearestNode(M, s[0], s[1]); bolts.push({ x: M.X[i], y: M.Y[i] }); syncBolts(); dirty = true; });
+W.key('x', 'remove the last screw', () => { bolts.pop(); syncBolts(); dirty = true; });
+W.key('ArrowUp', 'more load (+10 %)', () => { W.setParam('F', Math.min(3000, Math.round(P.F * 1.1))); dirty = true; });
+W.key('ArrowDown', 'less load', () => { W.setParam('F', Math.max(10, Math.round(P.F / 1.1))); dirty = true; });
+W.key('ArrowLeft', 'move the point load left', () => movePt(-1));
+W.key('ArrowRight', 'move the point load right', () => movePt(1));
+function movePt(d) { if (loadMode !== 'point') { loadMode = 'point'; loadPt = shape === 'beam' ? { x: P.BL, y: BH } : { x: 200, y: 150 }; } const top = shape === 'beam' ? BH : 150; loadPt = { x: Math.max(shape === 'beam' ? M.h : 0, Math.min(M.W, Math.round((loadPt.x + d * Math.max(M.h, 10)) / M.h) * M.h)), y: top }; dirty = true; }
+W.key('v', 'colour scale: relative / yield', () => { relScale = !relScale; paint(); W.toast(relScale ? 'colours: 0 → peak' : 'colours: 0 → 235 MPa'); });
+W.key('m', 'mesh lines on / off', () => { showLines = !showLines; });
+W.key('Enter', 'submit the two-screw challenge', submit);
+W.key('p', 'preset: steel shelf bracket, 2 screws, 226 N', () => { setShape('bracket', true); wall = false; bolts = [{ x: 15, y: 137.5 }, { x: 15, y: 25 }]; W.setParam('F', 226); W.setParam('t', 5); lvl = 2; sl.value = 2; syncBolts(); remesh(); W.toast('shelf 800 × 250 mm, ≈46 kg on two brackets → 226 N each'); });
+let lastWin = '';
+function submit() {
+  if (shape !== 'bracket' || wall) { W.toast('challenge: bracket (2), wall clamp off (w), at most two screws'); return; }
+  if (!R || R.mech || dirty) { W.toast(R?.mech ? 'a mechanism holds nothing' : 'solving…'); return; }
+  if (bolts.length > 2 || !bolts.length) { W.toast('one or two screws only'); return; }
+  const util = 1.5 * R.vAway / FY, k = cfgKey() + lvl;
+  if (util >= 1) { W.toast(`utilisation ${(util * 100).toFixed(0)} % · fails`); return; }
+  if (k === lastWin) { W.toast('already scored · move something'); return; }
+  lastWin = k; win(Math.max(1, Math.round(5 + 40 * (1 - util))), `utilisation ${(util * 100).toFixed(0)} %`);
+}
+
+// ---------- loop ----------
+setShape('beam', true);
+const idleD = new Drift(0, 1, 5, 12); let idleNext = 0;
+W.run(dt => {
+  W.t += dt;
+  if (W.idle && W.t > idleNext) { idleNext = W.t + rnd(5, 10); if (Math.random() < .5) setLvl(Math.floor(Math.random() * LEV[shape].length)); else if (shape === 'bracket') { gusset = !gusset; remesh(); } else setShape('bracket', true); }
+  if (cat && (cat.t -= dt) <= 0) { cat = null; catG.visible = false; dirty = true; }
+  if (dirty && !drg && (solveTimer += dt) > .05) { solveTimer = 0; run(); }
+  dispK = Math.min(1, dispK + dt * 2.5); dispV = dispK >= 1 ? 1 : 1 - Math.exp(-6 * dispK) * Math.cos(9 * dispK);
+  placeGeo();
+  const an = analytic(), h = M.h;
+  goal(shape === 'beam' ? `refine until the tip deflection is within 1 % of the 2D answer · ${R && !R.mech ? `now ${((R.tip / an.dT - 1) * 100).toFixed(2)} %` : '—'}` : `two screws only (w: wall clamp off) · keep 1.5 × peak under yield · enter to submit`);
+  tl.textContent = R ? `h ${h} mm · ${M.nt} triangles · ${R.neq} unknowns · ${R.mech ? 'mechanism' : `peak σ_vM ${R.vmax.toFixed(1)} MPa${shape === 'beam' ? ` · tip ${(R.tip * 1000).toFixed(1)} µm` : ''}`} · ${R.ms.toFixed(0)} ms` : 'solving…';
+  if (R && Math.floor(W.t * 3) !== Math.floor((W.t - dt) * 3)) {
+    let txt = `${shape === 'beam' ? `cantilever ${P.BL} × ${BH} mm, t = ${P.t} mm, clamped edge, P = ${P.F} N at the tip` : `L-bracket 200 × 150 mm, flat 30 mm, t = ${P.t} mm${gusset ? ', gusset 40 mm' : ''}, ${wall ? 'wall edge clamped' : bolts.length + ' screw(s)'}, ${loadMode} load ${P.F} N${cat ? ' + cat 39 N' : ''}`}
+E = ${E} MPa, ν = ${NU} · h = ${h} mm · ${M.nt} CST · ${R.neq} dof · skyline ${R.prof} entries · ${R.ms.toFixed(0)} ms`;
+    if (R.mech) txt += '\nstiffness matrix singular: a mechanism';
+    else if (shape === 'beam') {
+      txt += `\nFE tip deflection (mean over tip edge) = ${(R.tip * 1000).toFixed(3)} µm\nPL³/3EI = ${(an.dEB * 1000).toFixed(3)} µm → FE/EB = ${(R.tip / an.dEB).toFixed(4)}\n+ shear PL/κGA = ${(an.dT * 1000).toFixed(3)} µm → FE/T = ${(R.tip / an.dT).toFixed(4)} ${Math.abs(R.tip / an.dT - 1) < .01 ? '✓' : ''}\nroot bending stress PL(h/2)/I = ${an.sig.toFixed(1)} MPa · FE peak ${R.vmax.toFixed(1)} (clamped corners are singular), away from supports ${R.vAway.toFixed(1)} MPa\nconvergence (error vs Timoshenko):`;
+      const hs = hist[cfgKey()] || {}; LEV.beam.forEach((hh, l) => { const r = hs[l]; if (r) txt += `\n  h ${String(hh).padEnd(5)} δ ${(r.tip * 1000).toFixed(3)} µm  err_T ${((r.tip / an.dT - 1) * 100).toFixed(2).padStart(7)} %  err_EB ${((r.tip / an.dEB - 1) * 100).toFixed(2).padStart(7)} %`; });
+    } else {
+      const util = 1.5 * R.vmax / FY, utilA = 1.5 * R.vAway / FY;
+      const Mc = P.F * (loadMode === 'shelf' ? 100 : Math.max(0, loadPt.x)), Zs = P.t * 30 * 30 / 6;
+      txt += `\nhand check at the arm root: M ≈ ${(Mc / 1000).toFixed(1)} N·m, σ = M/(t·30²/6) = ${(Mc / Zs).toFixed(1)} MPa\nFE peak σ_vM = ${R.vmax.toFixed(1)} MPa (element ${R.eMax}), away from screws / point loads ${R.vAway.toFixed(1)} MPa`;
+      const hs = hist[cfgKey()] || {}; txt += `\npeak by mesh: ` + LEV.bracket.map((hh, l) => hs[l] ? `${hh} mm → ${hs[l].vm.toFixed(0)}` : null).filter(Boolean).join(' · ');
+      txt += `\ninspector (×1.5 load, f_y ${FY} MPa): peak ${(util * 100).toFixed(0)} % · ${util <= 1 ? 'pass' : 'FAIL'}; away from singular points ${(utilA * 100).toFixed(0)} % · ${utilA <= 1 ? 'pass' : 'FAIL'}`;
+      R.reac.forEach(([rx, ry], k) => { txt += `\n  screw ${k + 1} at (${bolts[k].x.toFixed(0)}, ${bolts[k].y.toFixed(0)}): pull ${(-rx).toFixed(0)} N, shear ${ry.toFixed(0)} N${-rx * 1.5 > 400 ? ' · above a typical plug rating' : ''}`; });
+      if (wall) txt += `\n  wall edge reaction: H ${R.wallR[0].toFixed(1)} N, V ${R.wallR[1].toFixed(1)} N`;
+      const sumV = R.reac.reduce((s, r) => s + r[1], 0) + (wall ? R.wallR[1] : 0); txt += `\n  equilibrium ΣV = ${sumV.toFixed(2)} N vs applied ${(P.F + (cat ? 39.24 : 0)).toFixed(2)} N ${Math.abs(sumV - P.F - (cat ? 39.24 : 0)) < .01 * P.F ? '✓' : ''}`;
+    }
+    W.check(txt);
+  }
+});
+</script></body></html>

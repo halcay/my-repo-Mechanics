@@ -124,6 +124,20 @@ const sb = W.addBtn('♪', 'hear the hammer', () => { ac = ac || new AudioContex
 function knock(v, f) { if (!soundOn) return; const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime; o.type = 'square'; o.frequency.value = f; g.gain.setValueAtTime(Math.min(.08, .005 + v * .012), t); g.gain.exponentialRampToValueAtTime(1e-4, t + .09); o.connect(g).connect(ac.destination); o.start(t); o.stop(t + .1); }
 W.addBtn('clear', 'clear the portrait', () => { dn = dw = 0; seed(); });
 
+// ---------- keyboard: a cursor on the torus, Space starts the lead orbit there ----------
+const kCur = { th: Math.PI, p: 0 }, kMv = [0, 0];
+const curMark = new THREE.Mesh(new THREE.SphereGeometry(.07, 12, 8), new THREE.MeshBasicMaterial({ color: 0xa8f0b0 })); curMark.visible = false; tor.add(curMark);
+const kShow = () => { tpos(kCur.th, kCur.p, TP, r0 * 1.06); curMark.position.set(...TP); curMark.visible = true; };
+[['ArrowLeft', 0, -1], ['ArrowRight', 0, 1], ['ArrowUp', 1, 1], ['ArrowDown', 1, -1]].forEach(([k, ax, s]) => W.key(k, `move the torus cursor ${ax ? '(p)' : '(θ)'} ${k.slice(5).toLowerCase()} (hold)`, on => { kMv[ax] = on ? s : kMv[ax] === s ? 0 : kMv[ax]; if (on) kShow(); }, true));
+W.key('Space', 'start the lead orbit at the cursor', () => { kShow(); startLead(kCur.th, kCur.p); W.toast(`θ = ${kCur.th.toFixed(2)}, p = ${kCur.p.toFixed(2)}`); });
+W.key('s', 'spin the wheel at random', () => { startLead(lead.th, rnd(-8, 8)); W.toast(`spun · p = ${lead.p.toFixed(2)}`); });
+W.key('1', 'K = K_c (the last golden torus)', () => { glide = KC; });
+W.key('2', 'K = 6.6 (accelerator modes)', () => { glide = 6.6; });
+W.key('3', 'K = 0.5 (tori intact)', () => { glide = .5; });
+W.key('4', 'K = 5 (global chaos)', () => { glide = 5; });
+W.key('c', 'clear the portrait', () => { dn = dw = 0; seed(); });
+W.key('m', 'sound on / off', () => sb.click());
+
 // ---------- pointer ----------
 let pd = null;
 W.renderer.domElement.addEventListener('pointerdown', e => { pd = [e.clientX, e.clientY]; });
@@ -141,6 +155,7 @@ W.run(dt => {
   if (W.idle && (idleT += dt) > 22) { idleT = 0; const r = Math.random(); if (r < .3) glide = r < .06 ? KC : r < .12 ? 6.6 : rnd(.3, 7.8); else startLead(rnd(0, TAU), rnd(0, TAU)); }
   if (glide !== null) { const k = K + (glide - K) * Math.min(1, dt * 2); setK(Math.abs(k - glide) < 1e-3 ? glide : k); if (K === glide) glide = null; }
   if (dirty > 0 && (dirty -= dt) <= 0) ensemble();
+  if (kMv[0] || kMv[1]) { kCur.th = wrap(kCur.th + kMv[0] * 1.2 * dt); kCur.p = wrap(kCur.p + kMv[1] * 1.2 * dt); kShow(); }
   // background orbits
   for (const o of orbits) { if (o.left <= 0) continue; for (let i = 0; i < 6 && o.left > 0; i++, o.left--) { o.p += K * Math.sin(o.th); o.th += o.p; addDot(wrap(o.th), wrap(o.p), o.col); } }
   orbits = orbits.filter(o => o.left > 0);

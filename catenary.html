@@ -1,0 +1,224 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="2" max="16" step=".01" value="9"><span id="sv">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, N = 48, RHO = 1;   // links, kg/m in the scene
+const W = world({
+  title: 'Catenary', line: 'drag the tops of the posts · tap the chain to land a bird, tap a bird to shoo it · the slider sets the length · flip turns it into an arch',
+  eq: '$$y=y_0+a\\cosh\\frac{x-x_1}{a},\\qquad a=\\frac{H}{\\rho g}$$$$\\sqrt{L^2-h^2}=2a\\sinh\\frac{d}{2a}\\qquad(d\\text{ span},\\;h\\text{ rise},\\;L\\text{ length})$$$$\\text{links: }\\mathbf T_k=\\mathbf T_{k-1}+(0,w_k),\\quad \\mathbf x_{k+1}=\\mathbf x_k+\\ell\\,\\frac{\\mathbf T_k}{|\\mathbf T_k|},\\quad \\sum_k\\ell\\frac{\\mathbf T_k}{|\\mathbf T_k|}=\\mathbf x_B-\\mathbf x_A$$$$T(x)=\\rho g\\,(y-y_0),\\qquad \\text{parabola: }H\\approx\\frac{wd^2}{8f}$$',
+  notes: 'The chain is ' + N + ' rigid links of equal length ℓ = L/' + N + '; every joint carries one link’s weight ρgℓ plus any bird on it. Statics of an inextensible chain has a closed recursion: the horizontal tension H is the same in every link and the vertical component jumps by the weight at each joint, so the whole shape follows from two unknowns (H and the vertical pull at the left post), found by Newton’s method so that the last link ends exactly at the right post. The drawn chain eases toward that equilibrium (it is not a dynamic simulation). The check compares the discrete chain with the continuous catenary y = y₀ + a cosh((x − x₁)/a), a solved from length and span by bisection, and with the parabola of the same sag. Flip reflects gravity: the same shape in pure compression is the ideal arch.<br><br><b>in the world</b> · overhead power lines and phone wires (sag is set so tension stays near 15–25 % of the conductor’s rated strength, and grows in winter cold and under ice) · the gateway arch in st. louis (192 m high and wide, a weighted inverted catenary) · gaudí’s hanging-chain models for the sagrada família · suspension-bridge main cables (close to a parabola, because the deck dominates) · necklaces and chains. Key 6 sets a 300 m span of drake acsr conductor (1.63 kg/m, rated tensile strength 140 kN) at 1 : 30 scale with a 9 m sag; the check restates the tension at full size against the rating.',
+  params: { bird: { v: 1, min: .05, max: 20, step: .05, label: 'bird mass', unit: 'kg' }, ease: { v: 6, min: 1, max: 20, step: .5, label: 'settle rate', unit: '1/s' } },
+  plots: [{ label: 'horizontal tension H and end tensions (N)', keys: ['H', 'TA', 'TB'] }, { label: 'discrete − continuous max |Δy| (mm)', keys: ['dev'] }],
+  cam: [0, 2.2, 13], target: [0, 1.8, 0], integrator: null,
+  reset: () => { style(1); posts[0].x = -4; posts[1].x = 4; posts[0].y = posts[1].y = 3.2; Lc = 9.5; sl.value = Lc; clearBirds(); flip = false; real = false; newGhost(); },
+});
+const { P } = W;
+
+// ---------- discoveries & score ----------
+const PAGE = 'catenary', DISC = { parabola: 'so shallow the parabola fits to a millimetre', arch: 'upside down it stands as an arch', flock: 'eight birds on one line', vee: 'a bird heavier than the whole chain', taut: 'no length can be pulled straight', gateway: 'an arch as wide as it is tall', lopsided: 'the lowest point is a post' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- scene ----------
+W.floor.material.color.set(0x12160f); W.grid.visible = false;
+const posts = [{ x: -4, y: 3.2 }, { x: 4, y: 3.2 }];
+const woodM = W.mat(0x5a4030, { metalness: 0, roughness: .9 }), steelM = W.mat(0x9aa0aa, { metalness: .8 });
+const postM = posts.map((p, i) => { const g = new THREE.Group(); const pole = new THREE.Mesh(new THREE.CylinderGeometry(.08, .11, 1, 12), woodM); pole.castShadow = true; g.add(pole); const arm = new THREE.Mesh(new THREE.BoxGeometry(.08, .08, .9), woodM); g.add(arm); const knob = new THREE.Mesh(new THREE.SphereGeometry(.14, 16, 12), W.mat(0x8fb8ff, { metalness: .5 })); knob.userData.post = i; g.add(knob); g.userData = { pole, arm, knob }; W.scene.add(g); return g; });
+let Lc = 9.5, flip = false, real = false, sty = 1, selP = 1;
+const ell = () => Lc / N;
+
+// chain renderers
+const pearlI = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 8), new THREE.MeshPhysicalMaterial({ color: 0xf4eee2, roughness: .15, clearcoat: 1, sheen: 1 }), N + 1);
+const linkI = new THREE.InstancedMesh(new THREE.TorusGeometry(.5, .12, 6, 14), W.mat(0xb8bcc8, { metalness: .9, roughness: .3 }), N);
+const wireI = new THREE.InstancedMesh(new THREE.CylinderGeometry(.025, .025, 1, 6), W.mat(0x222226, { metalness: .5 }), N);
+const stoneI = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), W.mat(0xb8a88a, { metalness: 0, roughness: .9 }), N);
+[pearlI, linkI, wireI, stoneI].forEach(m => { m.castShadow = true; m.frustumCulled = false; W.scene.add(m); });
+const hitLine = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ visible: false })); // not used for picking
+const STY = ['', 'necklace', 'chain', 'power line'];
+function style(s) { sty = s; if (s !== 3) real = false; W.toast(STY[s]); }
+
+// overlays
+const mkLine = (c, dash) => { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 81 }, () => new THREE.Vector3())), dash ? new THREE.LineDashedMaterial({ color: c, dashSize: .12, gapSize: .08, transparent: true, opacity: .6 }) : new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: .7 })); l.frustumCulled = false; W.scene.add(l); return l; };
+const paraL = mkLine(0xff9a6a), ghostL = mkLine(0xbfe3ff, true); let showPara = false;
+
+// birds
+let birds = []; // {node, mesh, v}
+const birdBody = new THREE.SphereGeometry(.09, 12, 8), birdBeak = new THREE.ConeGeometry(.025, .07, 6);
+function makeBird() { const gr = new THREE.Group(), c = new THREE.Color().setHSL(rnd(0, 1), .3, rnd(.2, .5)); const b = new THREE.Mesh(birdBody, W.mat(c, { metalness: 0 })); b.scale.set(1.3, 1, 1); b.position.y = .1; gr.add(b); const h = new THREE.Mesh(new THREE.SphereGeometry(.055, 10, 8), W.mat(c, { metalness: 0 })); h.position.set(.1, .18, 0); gr.add(h); const k = new THREE.Mesh(birdBeak, W.mat(0xe0a030)); k.rotation.z = -Math.PI / 2; k.position.set(.17, .18, 0); gr.add(k); const t = new THREE.Mesh(new THREE.BoxGeometry(.12, .02, .06), W.mat(c, { metalness: 0 })); t.position.set(-.15, .12, 0); t.rotation.z = .4; gr.add(t); gr.traverse(m => { m.castShadow = true; m.userData.bird = gr; }); W.scene.add(gr); return gr; }
+function land(node) { node = Math.max(1, Math.min(N - 1, node)); if (birds.length >= 12) { W.toast('the line is full'); return; } const m = makeBird(); birds.push({ node, mesh: m, m: P.bird, fly: 1 }); vel[node] -= 1.2; blip(1800 + rnd(0, 600), .05, .03); if (birds.length >= 8) found('flock'); if (P.bird * g > RHO * g * Lc) found('vee'); }
+function shoo(b) { b.fly = -1; b.leaving = true; blip(2200, .08, .03); }
+function clearBirds() { birds.forEach(b => W.scene.remove(b.mesh)); birds = []; }
+
+// ---------- solvers ----------
+function weights() { const w = new Float64Array(N + 1); for (let k = 1; k < N; k++) w[k] = RHO * g * ell(); for (const b of birds) if (!b.leaving) w[b.node] += b.m * g; return w; }
+function walk(H, V0, w, A, out) { let x = A[0], y = A[1], V = V0; if (out) { out[0] = x; out[1] = y; } for (let k = 0; k < N; k++) { if (k > 0) V += w[k]; const T = Math.hypot(H, V); x += ell() * H / T; y += ell() * V / T; if (out) { out[2 * k + 2] = x; out[2 * k + 3] = y; } } return [x, y]; }
+const cont = (A, B, L) => { // continuous catenary through A,B with length L (y up, gravity down)
+  const d = B[0] - A[0], h = B[1] - A[1], s = Math.sqrt(Math.max(1e-12, L * L - h * h)); let lo = 1e-4, hi = 1e5;
+  for (let i = 0; i < 200; i++) { const a = Math.sqrt(lo * hi); if (2 * a * Math.sinh(d / (2 * a)) > s) lo = a; else hi = a; }
+  const a = Math.sqrt(lo * hi), x1 = (A[0] + B[0]) / 2 - a * Math.atanh(h / L), y0 = A[1] - a * Math.cosh((A[0] - x1) / a);
+  return { a, x1, y0, y: x => y0 + a * Math.cosh((x - x1) / a) };
+};
+let H = 10, V0 = -40, nres = 0; const pos = new Float64Array(2 * (N + 1));
+function solveChain(A, B) {
+  const w = weights(); const c0 = cont(A, B, Lc);
+  if (!(H > 0) || !isFinite(V0)) { H = RHO * g * c0.a; V0 = H * Math.sinh((A[0] - c0.x1) / c0.a); }
+  let r = walk(H, V0, w, A); let e0 = Math.hypot(r[0] - B[0], r[1] - B[1]);
+  for (let it = 0; it < 40 && e0 > 1e-11; it++) {
+    const hH = H * 1e-6, hV = Math.max(1e-6, Math.abs(V0) * 1e-6);
+    const rH = walk(H + hH, V0, w, A), rV = walk(H, V0 + hV, w, A);
+    const j11 = (rH[0] - r[0]) / hH, j21 = (rH[1] - r[1]) / hH, j12 = (rV[0] - r[0]) / hV, j22 = (rV[1] - r[1]) / hV, det = j11 * j22 - j12 * j21;
+    const fx = B[0] - r[0], fy = B[1] - r[1], dH = (fx * j22 - j12 * fy) / det, dV = (j11 * fy - j21 * fx) / det;
+    let lam = 1, ok = false;
+    for (let s = 0; s < 30; s++) { const nH = H + lam * dH, nV = V0 + lam * dV; if (nH > 0) { const rn = walk(nH, nV, w, A), en = Math.hypot(rn[0] - B[0], rn[1] - B[1]); if (en < e0) { H = nH; V0 = nV; r = rn; e0 = en; ok = true; break; } } lam /= 2; }
+    if (!ok) { H = RHO * g * c0.a; V0 = H * Math.sinh((A[0] - c0.x1) / c0.a); r = walk(H, V0, w, A); e0 = Math.hypot(r[0] - B[0], r[1] - B[1]); break; }
+  }
+  walk(H, V0, w, A, pos); nres = e0; return { w, c0 };
+}
+
+// ---------- ghost (target) ----------
+let ghost = null, ghostT = 0;
+function newGhost() { for (let tries = 0; tries < 50; tries++) { const A = [rnd(-5, -1.5), rnd(1.5, 4)], B = [rnd(1.5, 5), rnd(1.5, 4)], d = Math.hypot(B[0] - A[0], B[1] - A[1]), L = d * rnd(1.03, 1.35); const c = cont(A, B, L); let low = 1e9; for (let i = 0; i <= 40; i++) low = Math.min(low, c.y(A[0] + (B[0] - A[0]) * i / 40)); if (low > .25) { ghost = { A, B, L, c }; break; } } const pts = ghostL.geometry.attributes.position; for (let i = 0; i <= 80; i++) { const x = ghost.A[0] + (ghost.B[0] - ghost.A[0]) * i / 80; pts.setXYZ(i, x, ghost.c.y(x), -.02); } pts.needsUpdate = true; ghostL.computeLineDistances(); ghostT = 0; }
+
+// ---------- slider: chain length ----------
+const sl = document.getElementById('sl'), sv = document.getElementById('sv'), ticksEl = document.getElementById('ticks');
+for (let a = 3; a < 16; a++) { const i = document.createElement('i'); i.style.left = (a - 2) / 14 * 100 + '%'; ticksEl.appendChild(i); }
+const span = () => Math.hypot(posts[1].x - posts[0].x, posts[1].y - posts[0].y);
+sl.oninput = () => { const v = +sl.value, m = span() / .999; if (v < m) { Lc = m; sl.value = m; W.toast('taut — it cannot get shorter'); found('taut'); } else Lc = v; };
+sl.onchange = () => { const r = Math.round(Lc * 2) / 2; if (Math.abs(r - Lc) < .06 && r >= span() / .999) { Lc = r; sl.value = r; } };
+sl.value = Lc;
+function movePost(i, x, y) {
+  const p = posts[i]; p.x = i ? Math.max(.3, Math.min(6, x)) : Math.max(-6, Math.min(-.3, x)); p.y = Math.max(.4, Math.min(5, y));
+  const o = posts[1 - i], dx = p.x - o.x, dy = p.y - o.y, d = Math.hypot(dx, dy), m = .999 * Lc;
+  if (d > m) { p.x = o.x + dx * m / d; p.y = o.y + dy * m / d; if (!movePost.t || W.t - movePost.t > 2) { W.toast('taut'); movePost.t = W.t; } found('taut'); }
+  real = real && false;
+}
+
+// ---------- pointer ----------
+W.drag(() => postM.map(g => g.userData.knob), { start: h => { selP = h.object.userData.post; }, move: q => movePost(selP, q.x, q.y) });
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  const hb = W.pick(e, birds.filter(b => !b.leaving).map(b => b.mesh)); if (hb) { shoo(birds.find(b => b.mesh === hb.object.userData.bird)); return; }
+  if (flip) return;
+  const q = W.rayPlane(e, new THREE.Plane(new THREE.Vector3(0, 0, 1), 0)); if (!q) return;
+  let best = -1, bd = .35; for (let k = 1; k < N; k++) { const d = Math.hypot(disp[2 * k] - q.x, disp[2 * k + 1] - q.y); if (d < bd) { bd = d; best = k; } }
+  if (best > 0) land(best);
+});
+function doFlip() { flip = !flip; if (flip) { clearBirds(); found('arch'); } W.toast(flip ? 'arch · pure compression' : 'hanging · pure tension'); blip(flip ? 330 : 220, .2); }
+function realPreset() { style(3); clearBirds(); flip = false; posts[0].x = -5; posts[1].x = 5; posts[0].y = posts[1].y = 3.4; const d = 10, s = .3; Lc = d + 8 * s * s / (3 * d); sl.value = Lc; real = true; W.toast('300 m span at 1 : 30 · drake acsr · 9 m sag'); }
+W.addBtn('flip', 'hang ↔ arch (F)', doFlip);
+W.addBtn('parabola', 'parabola overlay (L)', () => { showPara = !showPara; });
+W.addBtn('new shape', 'new ghost shape (G)', newGhost);
+W.key('Space', 'land a bird somewhere on the chain', () => { if (!flip) land(Math.round(rnd(4, N - 4))); });
+W.key('b', 'shoo all birds', () => birds.forEach(shoo));
+W.key('f', 'flip: hang ↔ arch', doFlip);
+W.key('l', 'parabola overlay', () => { showPara = !showPara; });
+W.key('g', 'new ghost shape', newGhost);
+['1', '2', '3'].forEach((k, i) => W.key(k, STY[i + 1], () => style(i + 1)));
+W.key('4', 'choose the left post', () => { selP = 0; W.toast('left post'); });
+W.key('5', 'choose the right post', () => { selP = 1; W.toast('right post'); });
+W.key('6', 'power line: 300 m span, 1 : 30', realPreset);
+let keyX = 0, keyY = 0;
+W.key('ArrowLeft', 'move the chosen post left', on => { keyX = on ? -1 : 0; }, true);
+W.key('ArrowRight', 'move the chosen post right', on => { keyX = on ? 1 : 0; }, true);
+W.key('ArrowUp', 'raise the chosen post', on => { keyY = on ? 1 : 0; }, true);
+W.key('ArrowDown', 'lower the chosen post', on => { keyY = on ? -1 : 0; }, true);
+
+// ---------- loop ----------
+const disp = new Float64Array(2 * (N + 1)), vel = new Float64Array(N + 1);
+let first = true, matchT = 0, idleT = 0, lastChk = -1;
+const swayD = new Drift(-1, 1, 3, 9), idleH = [new Drift(1.5, 4.2, 8, 20), new Drift(1.5, 4.2, 8, 20)], idleX = [new Drift(-5.5, -2, 9, 24), new Drift(2, 5.5, 9, 24)];
+const M4 = new THREE.Matrix4(), Q = new THREE.Quaternion(), Q2 = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2), V = new THREE.Vector3(), S = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), DIR = new THREE.Vector3();
+style(1); newGhost();
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { for (const i of [0, 1]) movePost(i, idleX[i].update(dt), idleH[i].update(dt)); if ((idleT += dt) > rnd(3, 12)) { idleT = 0; const r = Math.random(); if (r < .45 && !flip) land(Math.round(rnd(3, N - 3))); else if (r < .8 && birds.length) shoo(birds[Math.floor(Math.random() * birds.length)]); else if (r < .86) doFlip(); else if (r < .9) style(1 + Math.floor(Math.random() * 3)); } }
+  if (keyX || keyY) movePost(selP, posts[selP].x + keyX * dt * 1.5, posts[selP].y + keyY * dt * 1.5);
+  if (Lc < span() / .999) { Lc = span() / .999; sl.value = Lc; }
+  // equilibrium (flip: solve the mirrored hanging problem, then mirror back)
+  const s = flip ? -1 : 1, A = [posts[0].x, s * posts[0].y], B = [posts[1].x, s * posts[1].y];
+  const { w, c0 } = solveChain(A, B);
+  // ease display toward equilibrium
+  const k = P.ease;
+  for (let i = 0; i <= N; i++) { const tx = pos[2 * i], ty = s * pos[2 * i + 1]; if (first || i === 0 || i === N) { disp[2 * i] = tx; disp[2 * i + 1] = ty; vel[i] = 0; continue; }
+    disp[2 * i] += (tx - disp[2 * i]) * Math.min(1, k * dt); vel[i] += (-(disp[2 * i + 1] - ty) * k * k - 2 * k * .35 * vel[i]) * dt; disp[2 * i + 1] += vel[i] * dt; }
+  first = false;
+  // draw posts
+  postM.forEach((gr, i) => { const p = posts[i], { pole, arm, knob } = gr.userData; gr.position.set(p.x, 0, 0); pole.scale.y = p.y; pole.position.y = p.y / 2; arm.position.y = p.y - .1; arm.visible = sty === 3; knob.position.y = p.y; knob.material.color.set(i === selP ? 0xffe08a : 0x8fb8ff); pole.visible = !flip; });
+  // draw chain
+  const sway = swayD.update(dt) * .06;
+  [pearlI, linkI, wireI, stoneI].forEach(m => m.visible = false);
+  const zOf = i => sway * Math.sin(Math.PI * i / N) * (flip ? 0 : 1);
+  if (flip) { stoneI.visible = true; for (let i = 0; i < N; i++) { const ax = disp[2 * i], ay = disp[2 * i + 1], bx = disp[2 * i + 2], by = disp[2 * i + 3]; DIR.set(bx - ax, by - ay, 0); const L = DIR.length(); DIR.normalize(); Q.setFromUnitVectors(new THREE.Vector3(1, 0, 0), DIR); V.set((ax + bx) / 2, (ay + by) / 2, 0); S.set(L * .96, .22, .5); stoneI.setMatrixAt(i, M4.compose(V, Q, S)); } stoneI.instanceMatrix.needsUpdate = true; }
+  else if (sty === 1) { pearlI.visible = true; const r = Math.min(.09, ell() * .48); for (let i = 0; i <= N; i++) { V.set(disp[2 * i], disp[2 * i + 1], zOf(i)); S.setScalar(r); pearlI.setMatrixAt(i, M4.compose(V, Q.identity(), S)); } pearlI.instanceMatrix.needsUpdate = true; }
+  else { const I = sty === 2 ? linkI : wireI; I.visible = true; for (let i = 0; i < N; i++) { const ax = disp[2 * i], ay = disp[2 * i + 1], bx = disp[2 * i + 2], by = disp[2 * i + 3]; DIR.set(bx - ax, by - ay, zOf(i + 1) - zOf(i)); const L = DIR.length(); DIR.normalize(); Q.setFromUnitVectors(UP, DIR); if (sty === 2 && i % 2) Q.multiply(Q2); V.set((ax + bx) / 2, (ay + by) / 2, (zOf(i) + zOf(i + 1)) / 2); if (sty === 2) S.set(L * .55, L * 1.25, L * .55); else S.set(1, L, 1); I.setMatrixAt(i, M4.compose(V, Q, S)); } I.instanceMatrix.needsUpdate = true; }
+  // birds
+  for (const b of birds) { const i = b.node; if (b.leaving) { b.fly += dt; b.mesh.position.y += dt * 3; b.mesh.position.x += dt * 2; } else { b.mesh.position.set(disp[2 * i], disp[2 * i + 1] + (sty === 1 ? .05 : 0), zOf(i)); b.mesh.rotation.y = Math.sin(W.t * .7 + i) * .4; } }
+  birds = birds.filter(b => { if (b.leaving && b.fly > 1.5) { W.scene.remove(b.mesh); return false; } return true; });
+  // continuous catenary (no birds) and parabola of the same sag
+  const cB = cont([posts[0].x, posts[0].y], [posts[1].x, posts[1].y], Lc), xm = (posts[0].x + posts[1].x) / 2, chord = x => posts[0].y + (posts[1].y - posts[0].y) * (x - posts[0].x) / (posts[1].x - posts[0].x), sag = chord(xm) - cB.y(xm), d = posts[1].x - posts[0].x;
+  const para = x => chord(x) - 4 * sag * (x - posts[0].x) * (posts[1].x - x) / (d * d);
+  let pdev = 0; for (let i = 0; i <= 80; i++) { const x = posts[0].x + d * i / 80; pdev = Math.max(pdev, Math.abs(para(x) - cB.y(x))); }
+  paraL.visible = showPara && !flip; if (paraL.visible) { const pa = paraL.geometry.attributes.position; for (let i = 0; i <= 80; i++) { const x = posts[0].x + d * i / 80; pa.setXYZ(i, x, para(x), .02); } pa.needsUpdate = true; }
+  ghostL.visible = !flip;
+  // discoveries
+  const live = birds.filter(b => !b.leaving);
+  if (!live.length && sag > .05 && pdev < .002) found('parabola');
+  if (flip) { let lo = 1e9; for (let i = 0; i <= N; i++) lo = Math.min(lo, pos[2 * i + 1]); const rise = -lo - (posts[0].y + posts[1].y) / 2; if (Math.abs(rise - d) < .03 * d) found('gateway'); }
+  const Vend = V0 + w.reduce((a, b, i) => a + (i > 0 && i < N ? b : 0), 0);
+  if (!flip && (V0 >= 0 || Vend <= 0)) found('lopsided');
+  // game: match the ghost
+  let rms = 0; if (!flip && ghost) { for (let i = 0; i <= N; i++) { const x = disp[2 * i]; const inR = x >= ghost.A[0] - .05 && x <= ghost.B[0] + .05; rms += inR ? (disp[2 * i + 1] - ghost.c.y(Math.max(ghost.A[0], Math.min(ghost.B[0], x)))) ** 2 : 1; } rms = Math.sqrt(rms / (N + 1)); }
+  if (!flip && rms < .04) { matchT += dt; if (matchT > 1.2) { win(10 + (live.length ? 5 : 0), `fit to ${(rms * 100).toFixed(1)} cm`); newGhost(); } } else matchT = 0;
+  goal(flip ? 'flip back to play' : `fit the chain to the ghost line: ${(rms * 100).toFixed(1)} cm rms (need &lt; 4)`);
+  sv.textContent = `length ${Lc.toFixed(2)} m · span ${d.toFixed(2)} m · sag ${(sag * 100).toFixed(0)} cm · ${live.length} bird${live.length === 1 ? '' : 's'}`;
+  const TA = Math.hypot(H, V0), TB = Math.hypot(H, Vend);
+  // continuous comparison against the discrete chain (birds excluded)
+  let dev = NaN; if (!live.length) { dev = 0; for (let i = 0; i <= N; i++) dev = Math.max(dev, Math.abs(s * pos[2 * i + 1] - (flip ? -c0.y(pos[2 * i]) : c0.y(pos[2 * i])))); }
+  W.record({ t: W.t, H, TA, TB, dev: isNaN(dev) ? 0 : dev * 1000 });
+  if (W.t - lastChk > .25) { lastChk = W.t;
+    // joint equilibrium from the solved geometry: tensions along links, weights at joints
+    let jr = 0; for (let i = 1; i < N; i++) { let Vb = V0; for (let q = 1; q < i; q++) Vb += w[q]; const Tb = Math.hypot(H, Vb), Va = Vb + w[i], Ta = Math.hypot(H, Va);
+      const ux0 = (pos[2 * i] - pos[2 * i - 2]) / ell(), uy0 = (pos[2 * i + 1] - pos[2 * i - 1]) / ell(), ux1 = (pos[2 * i + 2] - pos[2 * i]) / ell(), uy1 = (pos[2 * i + 3] - pos[2 * i + 1]) / ell();
+      jr = Math.max(jr, Math.hypot(Ta * ux1 - Tb * ux0, Ta * uy1 - Tb * uy0 - w[i])); }
+    let c = `${N} links, ℓ = ${(ell() * 100).toFixed(2)} cm, ρ = ${RHO} kg/m, chain weight ${(RHO * g * Lc).toFixed(1)} N${live.length ? `, birds ${live.map(b => b.m + ' kg').join(' ')}` : ''}${flip ? '  (arch: mirrored, all forces compressive)' : ''}
+Newton: H = ${H.toFixed(3)} N, V_A = ${(-V0 * s).toFixed(3)} N, end mismatch ${nres.toExponential(1)} m
+joint equilibrium max |ΣF| = ${jr.toExponential(1)} N;  ΣV: V_B − V_A = ${(Vend - V0).toFixed(3)} N vs total weight ${w.reduce((a, b) => a + b, 0).toFixed(3)} N
+end ${flip ? 'thrusts' : 'tensions'} T_A = ${TA.toFixed(2)} N, T_B = ${TB.toFixed(2)} N\n`;
+    if (!live.length) c += `continuous: a = ${c0.a.toFixed(4)} m → ρga = ${(RHO * g * c0.a).toFixed(3)} N (discrete H ${H.toFixed(3)}), end check y(x_B) − y_B = ${(c0.y(B[0]) - B[1]).toExponential(1)} m
+discrete vs y = y₀ + a cosh((x − x₁)/a): max |Δy| = ${(dev * 1000).toFixed(2)} mm  (shrinks ~ 1/N²; end links carry half a link less, hence the small T_A gap)
+T_A vs ρg(y_A − y₀) = ${(RHO * g * (A[1] - c0.y0)).toFixed(2)} N
+parabola of the same sag (${(sag * 100).toFixed(1)} cm): max gap ${(pdev * 1000).toFixed(1)} mm; wd²/8f = ${(RHO * g * Lc / d * d * d / (8 * Math.max(1e-6, sag))).toFixed(2)} N vs H ${(RHO * g * cB.a).toFixed(2)} N\n`;
+    else c += 'birds on the line: the continuous comparison needs a bare chain (the polygon between birds is still exact)\n';
+    if (real && !flip) { const sc = 30, rhoR = 1.63, aR = cB.a * sc, HR = rhoR * g * aR, TR = rhoR * g * (Math.max(posts[0].y, posts[1].y) - cB.y0) * sc, RTS = 140e3;
+      c += `full size (×${sc}): span ${(d * sc).toFixed(0)} m, sag ${(sag * sc).toFixed(2)} m, H = ${(HR / 1000).toFixed(1)} kN, top tension ${(TR / 1000).toFixed(1)} kN = ${(TR / RTS * 100).toFixed(1)}% of RTS 140 kN → ${TR / RTS <= .25 ? 'pass (everyday limit ~20–25%)' : 'too tight: more sag needed'}`; }
+    W.check(c);
+  }
+});
+</script></body></html>

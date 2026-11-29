@@ -1,0 +1,311 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min=".4" max="1.6" step=".01" value=".8"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, Y0 = 1.0, NS = 200;
+const W = world({
+  title: 'Beam Bending', line: 'drag books from the stool onto the shelf · tap the shelf to drop one there · slider sets the span · 1–3 change the section · hold space to lean on it · p: a steel floor beam',
+  eq: '$$M(x)=R_Ax-\\frac{wx^2}{2}-\\sum_{a_i<x}P_i\\,(x-a_i),\\qquad V=\\frac{dM}{dx}$$$$EI\\,\\frac{d^2\\delta}{dx^2}=-M(x),\\qquad \\delta(0)=\\delta(L)=0$$$$\\delta_P(x)=\\frac{P\\,b\\,x\\,(L^2-b^2-x^2)}{6LEI}\\ (x\\le a,\\ b=L-a),\\qquad \\delta_w(x)=\\frac{w\\,x\\,(L^3-2Lx^2+x^3)}{24EI}$$$$\\sigma(x,y)=-\\frac{M(x)\\,y}{I},\\qquad \\sigma_{max}=\\frac{M_{max}}{W_{el}},\\quad W_{el}=\\frac Ic$$$$\\text{floor beam: } \\delta=\\frac{5wL^4}{384EI}\\le\\frac L{250},\\quad M_{Ed}=\\frac{w_{Ed}L^2}{8}\\le W_{pl}f_y$$',
+  notes: '<b>in the world</b> · sagging bookshelves (chipboard creeps: long-term sag is about 2–3× the instant value), floor joists and steel floor beams, diving boards, bridge girders, aircraft wing spars, the I-shape of rails and joists (material where the stress is, far from the neutral axis). Preset P: a steel floor beam IPE 300, S235, simply supported over 6 m, carrying a 2.5 m strip of floor: permanent 4 kN/m² (slab, finishes) plus the imposed load from the slider (3 kN/m² is an office). The inspector checks deflection under service load ≤ L/250, the service bending stress against f_y, and the factored moment 1.35 g + 1.5 q against W_pl f_y (beam assumed laterally restrained by the slab; section values from tables, I = 8356 cm⁴, W_el = 557 cm³, W_pl = 628 cm³).<br>Shelf: a 16–18 mm chipboard board resting on two brackets (simply supported), E ≈ 3 GPa, bending strength ≈ 13 MPa, own weight included. Each book is a point load at its centre; the hand is a point load at the marker. Deflection is the closed-form superposition of point loads and the uniform self-weight; the check integrates M/EI twice numerically and compares. Sag is drawn exaggerated (×, expert slider or X); colours show bending stress σ = −My/I, blue compression on top, red tension below, grey on the neutral axis (shown on a √ scale so small stresses are visible). Past the strength the board breaks at the peak moment (animation only).',
+  params: { ex: { v: 5, min: 1, max: 60, step: 1, label: 'sag drawn ×', unit: '' }, E: { v: 3, min: 1, max: 14, step: .1, label: 'board E', unit: 'GPa' }, fb: { v: 13, min: 5, max: 60, step: 1, label: 'board strength', unit: 'MPa' } },
+  plots: [{ label: 'midspan sag and the L/250 limit (mm)', keys: ['sag', 'lim'] }, { label: 'utilisation σ_max / strength', keys: ['util'] }],
+  cam: [.35, Y0 + .45, 1.9], target: [0, Y0 + .08, 0], integrator: null,
+  reset: () => fresh(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'beam', DISC = { edge: 'on edge: the same board, far stiffer', ibeam: 'an I of the same board: less sag than flat', ends: 'books over the brackets hardly bend it', span: 'twice the span, about ten times the sag', sag: 'past L/250: a shelf that will sag for good', snap: 'the board snapped where the moment peaks', cat: 'a cat on the shelf', floor: 'a steel floor beam, checked and passed' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- sections ----------
+const SEC = [
+  { n: 'flat board 250 × 18', k: 'rect', b: .25, h: .018 },
+  { n: 'board on edge 18 × 250', k: 'rect', b: .018, h: .25 },
+  { n: 'I of the same board', k: 'I', bf: .12, tf: .012, tw: .012, H: .159 },
+];
+const IPE = { n: 'IPE 300', k: 'I', bf: .15, tf: .0107, tw: .0071, H: .3, I: 8356e-8, Wel: 557e-6, Wpl: 628e-6, A: 53.8e-4, mpm: 42.2, E: 210e9, fy: 235e6 };
+function props(s) {
+  if (s.I) return { I: s.I, c: s.H / 2, A: s.A, top: s.H / 2, face: s.tw / 2 };
+  if (s.k === 'rect') return { I: s.b * s.h ** 3 / 12, c: s.h / 2, A: s.b * s.h, top: s.h / 2, face: s.b / 2 };
+  const hw = s.H - 2 * s.tf; return { I: (s.bf * s.H ** 3 - (s.bf - s.tw) * hw ** 3) / 12, c: s.H / 2, A: 2 * s.bf * s.tf + s.tw * hw, top: s.H / 2, face: s.tw / 2 };
+}
+function shapeOf(s) {
+  const sh = new THREE.Shape();
+  if (s.k === 'rect') { sh.moveTo(-s.b / 2, -s.h / 2); sh.lineTo(s.b / 2, -s.h / 2); sh.lineTo(s.b / 2, s.h / 2); sh.lineTo(-s.b / 2, s.h / 2); }
+  else { const a = s.bf / 2, H = s.H / 2, t = s.tw / 2, f = s.tf; [[-a, -H], [a, -H], [a, -H + f], [t, -H + f], [t, H - f], [a, H - f], [a, H], [-a, H], [-a, H - f], [-t, H - f], [-t, -H + f], [-a, -H + f]].forEach(([u, v], i) => i ? sh.lineTo(u, v) : sh.moveTo(u, v)); }
+  sh.closePath(); return sh;
+}
+
+// ---------- scene ----------
+W.floor.material.color.set(0x1d1a18); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .7, ...o });
+const shelfG = new THREE.Group(), floorG = new THREE.Group(); W.scene.add(shelfG, floorG);
+const wall = new THREE.Mesh(new THREE.PlaneGeometry(8, 4), M_(0x2a2622)); wall.position.set(0, 1.6, -.16); wall.receiveShadow = true; shelfG.add(wall);
+const brackets = [0, 1].map(() => { const b = new THREE.Group(); const m = M_(0x3a3a40, { metalness: .6, roughness: .4 }); const v = new THREE.Mesh(new THREE.BoxGeometry(.025, .18, .02), m); v.position.set(0, -.09, -.14); b.add(v); const h = new THREE.Mesh(new THREE.BoxGeometry(.025, .02, .26), m); h.position.set(0, -.01, -.02); b.add(h); const d = new THREE.Mesh(new THREE.BoxGeometry(.02, .2, .02), m); d.position.set(0, -.08, -.08); d.rotation.x = .78; b.add(d); b.traverse(q => q.castShadow = true); shelfG.add(b); return b; });
+const stool = new THREE.Group(); { const m = M_(0x5a3a24); const top = new THREE.Mesh(new THREE.CylinderGeometry(.17, .17, .03, 24), m); top.position.y = .44; stool.add(top); for (let i = 0; i < 3; i++) { const l = new THREE.Mesh(new THREE.CylinderGeometry(.015, .015, .44, 8), m); const a = i * 2.094; l.position.set(Math.cos(a) * .12, .22, Math.sin(a) * .12); stool.add(l); } stool.traverse(q => q.castShadow = true); stool.position.set(1.25, 0, .15); shelfG.add(stool); }
+const cols = [0, 1].map(() => { const c = new THREE.Mesh(new THREE.BoxGeometry(.3, 3, .3), M_(0x8a8a86)); c.castShadow = c.receiveShadow = true; floorG.add(c); return c; });
+const slabs = Array.from({ length: 12 }, () => { const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), M_(0xa89a80)); m.castShadow = true; floorG.add(m); return m; });
+const ground = new THREE.Mesh(new THREE.BoxGeometry(9, .1, 3), M_(0x55524c)); ground.position.y = -.05; floorG.add(ground);
+
+let mode = 'shelf', si = 0, L = .8, qk = 3, beam = null, base = null, na = null, rebuild = true, state = 'ok', brk = null, X = 5;
+const PAL = [0x8a2a2a, 0x2a4a7a, 0x3a6a3a, 0xc8a048, 0x5a3a6a, 0x2a6a6a, 0xb85a2a, 0x444a58, 0xe0d0b0, 0x7a2a4a];
+const books = Array.from({ length: 21 }, (_, i) => {
+  const big = i === 20, t = big ? .07 : rnd(.02, .045), h = big ? .27 : rnd(.19, .25), d = big ? .19 : rnd(.14, .18);
+  const m = big ? 3.2 : +(t * h * d * 720).toFixed(2);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(t, h, d), M_(big ? 0x1a1a1a : PAL[i % PAL.length], { roughness: .8 })); mesh.castShadow = true;
+  const band = new THREE.Mesh(new THREE.BoxGeometry(t * 1.02, h * .08, d * 1.02), M_(0xd8c890)); band.position.y = h * .25; mesh.add(band);
+  const b = { mesh, t, h, d, m, on: false, x: 0, drag: false, fall: null, name: big ? 'dictionary' : 'book' }; mesh.traverse(q => q.userData.book = b); shelfG.add(mesh); return b;
+});
+const cat = { g: new THREE.Group(), on: false, x: 0, m: 4.5, until: 0 };
+{ const c = M_(0xd08a3a); const body = new THREE.Mesh(new THREE.SphereGeometry(.09, 16, 12), c); body.scale.set(1.6, .9, .9); body.position.y = .08; cat.g.add(body); const head = new THREE.Mesh(new THREE.SphereGeometry(.06, 14, 10), c); head.position.set(.15, .15, 0); cat.g.add(head); for (const z of [-1, 1]) { const e = new THREE.Mesh(new THREE.ConeGeometry(.02, .04, 6), c); e.position.set(.16, .21, z * .03); cat.g.add(e); } const tail = new THREE.Mesh(new THREE.CylinderGeometry(.012, .012, .2, 6), c); tail.position.set(-.17, .14, 0); tail.rotation.z = -.6; cat.g.add(tail); cat.g.traverse(q => { q.castShadow = true; q.userData.cat = true; }); cat.g.visible = false; shelfG.add(cat.g); }
+const marker = new THREE.Mesh(new THREE.ConeGeometry(.018, .05, 12), new THREE.MeshBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .7 })); marker.rotation.x = Math.PI; shelfG.add(marker);
+const hand = new THREE.Group(); { const s = M_(0xe8c4a0); const p = new THREE.Mesh(new THREE.SphereGeometry(.04, 14, 10), s); p.scale.set(1.3, .6, 1); hand.add(p); const arm = new THREE.Mesh(new THREE.CylinderGeometry(.03, .035, .4, 10), M_(0x3a5a8a)); arm.position.y = .22; hand.add(arm); hand.visible = false; shelfG.add(hand); }
+// diagrams on the wall
+const mkLine = (c, n) => { const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3)); const l = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: .85 })); l.frustumCulled = false; W.scene.add(l); return l; };
+const mkSeg = (c, n) => { const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3)); const l = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: c, transparent: true, opacity: .25 })); l.frustumCulled = false; W.scene.add(l); return l; };
+const DN = 81, mLine = mkLine(0xffb38f, DN), vLine = mkLine(0x8fb8ff, DN), mHatch = mkSeg(0xffb38f, DN), vHatch = mkSeg(0x8fb8ff, DN);
+let diag = true;
+
+function buildBeam() {
+  if (beam) { W.scene.remove(beam); beam.geometry.dispose(); }
+  const s = mode === 'floor' ? IPE : SEC[si];
+  const geo = new THREE.ExtrudeGeometry(shapeOf(s), { depth: L, steps: 90, bevelEnabled: false, curveSegments: 4 });
+  geo.rotateY(Math.PI / 2); base = geo.attributes.position.array.slice();
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(base.length), 3));
+  beam = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: mode === 'floor' ? .45 : .8, metalness: mode === 'floor' ? .4 : 0 }));
+  beam.castShadow = beam.receiveShadow = true; beam.userData.plank = true; beam.position.set(-L / 2, mode === 'floor' ? 3 + IPE.H / 2 : Y0, 0); W.scene.add(beam);
+  if (!na) na = mkLine(0xe9e7f5, NS + 1);
+  rebuild = false;
+}
+
+// ---------- statics ----------
+function section() { const s = mode === 'floor' ? IPE : SEC[si], p = props(s); const E = mode === 'floor' ? IPE.E : P.E * 1e9; return { ...p, E, EI: E * p.I, f: mode === 'floor' ? IPE.fy : P.fb * 1e6, self: (mode === 'floor' ? IPE.mpm : p.A * 650) * g }; }
+let handF = 0, cur = .4;
+function pointLoads() { const Ps = []; if (mode === 'floor') return Ps; for (const b of books) if (b.on) Ps.push({ a: b.x, P: b.m * g }); if (cat.on) Ps.push({ a: cat.x, P: cat.m * g }); if (handF > 0) Ps.push({ a: cur, P: handF }); return Ps; }
+const GK = 4, BW = 2.5;
+function udl(sc) { return mode === 'floor' ? (GK + qk) * BW * 1e3 + sc.self : sc.self; }
+function analyse(Lb, EI, w, Ps) {
+  let RA = w * Lb / 2, tot = w * Lb; for (const p of Ps) { RA += p.P * (Lb - p.a) / Lb; tot += p.P; }
+  const M = new Float64Array(NS + 1), V = new Float64Array(NS + 1), D = new Float64Array(NS + 1);
+  for (let k = 0; k <= NS; k++) {
+    const x = k / NS * Lb; let m = RA * x - w * x * x / 2, v = RA - w * x, d = w * x * (Lb ** 3 - 2 * Lb * x * x + x ** 3) / (24 * EI);
+    for (const p of Ps) { if (p.a < x) { m -= p.P * (x - p.a); v -= p.P; } const a = p.a, b = Lb - a; d += x <= a ? p.P * b * x * (Lb * Lb - b * b - x * x) / (6 * Lb * EI) : p.P * a * (Lb - x) * (Lb * Lb - a * a - (Lb - x) ** 2) / (6 * Lb * EI); }
+    M[k] = m; V[k] = v; D[k] = d;
+  }
+  return { M, V, D, RA, RB: tot - RA };
+}
+function numeric(Lb, EI, w, Ps, n = 4000) {   // δ'' = −M/EI, trapezoid twice, then fix δ(0)=δ(L)=0
+  let RA = w * Lb / 2; for (const p of Ps) RA += p.P * (Lb - p.a) / Lb;
+  const Mx = x => { let m = RA * x - w * x * x / 2; for (const p of Ps) if (p.a < x) m -= p.P * (x - p.a); return m; };
+  const h = Lb / n, U = new Float64Array(n + 1); let th = 0, kp = -Mx(0) / EI;
+  for (let k = 1; k <= n; k++) { const kk = -Mx(k * h) / EI, th1 = th + h * (kp + kk) / 2; U[k] = U[k - 1] + h * (th + th1) / 2; th = th1; kp = kk; }
+  let mx = 0; for (let k = 0; k <= n; k++) { const d = U[k] - k / n * U[n]; if (Math.abs(d) > Math.abs(mx)) mx = d; }
+  return { mid: U[n / 2] - .5 * U[n], max: mx };
+}
+let R = null, SC = null;
+const at = (A, x) => { const s = Math.max(0, Math.min(NS, x / L * NS)), i = Math.min(NS - 1, Math.floor(s)), f = s - i; return A[i] * (1 - f) + A[i + 1] * f; };
+const sagAt = x => R ? at(R.D, x) * X + brkDrop(x) : 0;
+const slopeAt = x => (sagAt(Math.min(L, x + .005)) - sagAt(Math.max(0, x - .005))) / .01;
+function brkDrop(x) { if (!brk) return 0; return brk.k * .22 * (x < brk.x ? x / brk.x : (L - x) / (L - brk.x)); }
+const maxAbs = A => A.reduce((m, v) => Math.abs(v) > Math.abs(m) ? v : m, 0);
+
+// ---------- books ----------
+const onShelf = () => books.filter(b => b.on);
+const pileBooks = () => books.filter(b => !b.on && !b.drag && !b.fall);
+function freeSlot(b, want) {
+  const lo = b.t / 2 + .005, hi = L - b.t / 2 - .005, occ = [...onShelf().filter(o => o !== b).map(o => [o.x, o.t]), ...(cat.on ? [[cat.x, .3]] : [])];
+  const ok = x => x >= lo && x <= hi && occ.every(([ox, ot]) => Math.abs(x - ox) >= (ot + b.t) / 2 + .001);
+  const cand = [Math.round(want * 100) / 100, ...occ.flatMap(([ox, ot]) => [ox - (ot + b.t) / 2 - .002, ox + (ot + b.t) / 2 + .002])].filter(ok);
+  return cand.length ? cand.reduce((a, c) => Math.abs(c - want) < Math.abs(a - want) ? c : a) : null;
+}
+function putOn(b, want) { const x = freeSlot(b, want); if (x === null) { b.on = false; W.toast('no room there'); return false; } b.on = true; b.x = x; blip(420 + b.m * 60, .07, .05, 'triangle'); return true; }
+function takeOff(b) { b.on = false; blip(300, .06, .04, 'triangle'); }
+
+// ---------- modes ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() {
+  ticksEl.innerHTML = ''; const [mn, mx, st, hot] = mode === 'floor' ? [0, 10, 1, [3]] : [.4, 1.6, .2, [.8]];
+  for (let v = mn + st; v < mx - 1e-9; v += st) { const i = document.createElement('i'); i.style.left = (v - mn) / (mx - mn) * 100 + '%'; ticksEl.appendChild(i); }
+  hot.forEach(v => { const i = document.createElement('i'); i.className = 'hot'; i.style.left = (v - mn) / (mx - mn) * 100 + '%'; ticksEl.appendChild(i); });
+}
+let target = 0, qlim = 0;
+function newTarget() { const sc = section(), Ps = [{ a: L / 2, P: books.reduce((s, b) => s + b.m, 0) * g }], full = analyse(L, sc.EI, sc.self, Ps).D[NS / 2]; target = +(rnd(.15, .6) * full * 1000).toFixed(2); }
+function setMode(m) {
+  mode = m; const fl = m === 'floor'; shelfG.visible = !fl; floorG.visible = fl; state = 'ok'; brk = null;
+  if (fl) { L = 6; X = 20; sl.min = 0; sl.max = 10; sl.step = .1; sl.value = qk; W.controls.target.set(0, 3, 0); W.camera.position.set(2.5, 4.2, 11); cols.forEach((c, i) => c.position.set((i ? 1 : -1) * 3, 1.5, 0)); qlim = limitQ(); }
+  else { L = +sl.value; X = P.ex; sl.min = .4; sl.max = 1.6; sl.step = .01; sl.value = L; W.controls.target.set(0, Y0 + .08, 0); W.camera.position.set(.35, Y0 + .45, 1.9); }
+  setTicks(); rebuild = true;
+}
+function fresh() { brk = null; state = 'ok'; books.forEach(b => { b.on = false; b.fall = null; b.drag = false; }); cat.on = false; handF = 0; if (mode === 'shelf') { L = +sl.value; newTarget(); } rebuild = true; W.clear(); }
+function setSec(i) { const was = mode; si = i; if (was === 'floor') { sl.value = .8; setMode('shelf'); } else { rebuild = true; if (state !== 'ok') fresh(); } W.toast(SEC[i].n); }
+sl.oninput = () => {
+  if (mode === 'floor') { qk = +sl.value; return; }
+  if (state !== 'ok') fresh(); L = +sl.value; rebuild = true;
+  for (const b of onShelf()) if (b.x > L - b.t / 2 - .005) { b.on = false; } if (cat.on && cat.x > L - .15) cat.on = false; cur = Math.min(cur, L - .02);
+};
+let spanRef = null;
+sl.onchange = () => {
+  const st = mode === 'floor' ? .5 : .1, mn = +sl.min, r = mn + Math.round((+sl.value - mn) / st) * st;
+  if (Math.abs(r - +sl.value) < st * .15) { sl.value = r; sl.oninput(); }
+  if (mode === 'shelf') { const n = onShelf().length, sc = section(), d = analyse(L, sc.EI, sc.self, pointLoads()).D[NS / 2]; if (spanRef && spanRef.n === n && n > 0 && L / spanRef.L >= 1.9 && d / spanRef.d >= 7) found('span'); spanRef = { L, n, d }; }
+};
+
+// floor beam checks
+function floorChecks(q) {
+  const sc = { E: IPE.E, I: IPE.I }, ws = (GK + q) * BW * 1e3 + IPE.mpm * g, wd = 1.35 * (GK * BW * 1e3 + IPE.mpm * g) + 1.5 * q * BW * 1e3;
+  const d = 5 * ws * L ** 4 / (384 * sc.E * sc.I), Ms = ws * L * L / 8, Md = wd * L * L / 8, Vd = wd * L / 2, Mrd = IPE.Wpl * IPE.fy, Vrd = 25.7e-4 * IPE.fy / Math.sqrt(3);
+  return { d, lim: L / 250, sig: Ms / IPE.Wel, Md, Mrd, Vd, Vrd, ok: d <= L / 250 && Ms / IPE.Wel <= IPE.fy && Md <= Mrd && Vd <= Vrd };
+}
+function limitQ() { let a = 0, b = 40; for (let i = 0; i < 50; i++) { const m = (a + b) / 2; if (floorChecks(m).ok) a = m; else b = m; } return a; }
+
+// ---------- pointer ----------
+let drg = null;
+W.drag(() => mode === 'floor' ? [] : [beam, cat.g, ...books.filter(b => !b.fall).map(b => b.mesh)], {
+  start: (h, e) => { const u = h.object.userData; drg = { b: u.book || null, plank: !!u.plank && !u.book, cat: !!u.cat, x: h.point.x, sx: e.clientX, sy: e.clientY, moved: 0 }; },
+  move: (p, h, e) => {
+    if (!drg) return; drg.moved = Math.max(drg.moved, Math.hypot(e.clientX - drg.sx, e.clientY - drg.sy));
+    if (drg.b && drg.moved > 4 && state === 'ok') { const b = drg.b; if (!b.drag) { b.drag = true; if (b.on) takeOff(b); } b.mesh.position.set(p.x, Math.max(b.h / 2, p.y), 0); b.mesh.rotation.set(0, 0, 0); cur = Math.max(.02, Math.min(L - .02, p.x + L / 2)); }
+  },
+  end: () => {
+    const d = drg; drg = null; if (!d) return;
+    if (state !== 'ok') { if (d.moved < 5) fresh(); return; }
+    if (d.cat && d.moved < 5) { shoo(); return; }
+    if (d.b && d.b.drag) { const b = d.b; b.drag = false; const x = b.mesh.position.x + L / 2, y = b.mesh.position.y; if (x > 0 && x < L && y > Y0 - .15 && y < Y0 + .6) putOn(b, x); return; }
+    if (d.moved >= 5) return;
+    if (d.b) { if (d.b.on) takeOff(d.b); else putOn(d.b, cur); return; }
+    if (d.plank) { const x = d.x + L / 2; cur = Math.max(.02, Math.min(L - .02, x)); const b = pileBooks().pop(); if (b) putOn(b, x); else W.toast('the stool is empty'); }
+  },
+});
+function shoo() { if (!cat.on) return; cat.on = false; blip(700, .08); setTimeout(() => blip(520, .15), 90); W.toast('the cat leaves'); }
+
+// ---------- keyboard ----------
+SEC.forEach((s, i) => W.key(String(i + 1), s.n, () => setSec(i)));
+W.key('p', 'preset: IPE 300 floor beam, 6 m', () => { if (mode !== 'floor') { qk = 3; setMode('floor'); } W.toast('IPE 300 · 6 m · 2.5 m strip · 4 + 3 kN/m²'); });
+W.key('ArrowLeft', 'move the marker left', () => { cur = Math.max(.02, cur - .02); });
+W.key('ArrowRight', 'move the marker right', () => { cur = Math.min(L - .02, cur + .02); });
+W.key(['ArrowUp', 'a'], 'put a book at the marker', () => { if (mode !== 'shelf' || state !== 'ok') return; const b = pileBooks().pop(); if (b) putOn(b, cur); });
+W.key(['ArrowDown', 'Backspace'], 'take the nearest book', () => { const s = onShelf(); if (!s.length) return; takeOff(s.reduce((a, b) => Math.abs(b.x - cur) < Math.abs(a.x - cur) ? b : a)); });
+W.key('f', 'fill the shelf evenly', () => { if (mode !== 'shelf') return; if (state !== 'ok') fresh(); const all = books.filter(b => !b.fall); all.forEach(b => b.on = false); const tw = all.reduce((s, b) => s + b.t, 0), gap = Math.max(0, (L - .02 - tw) / all.length); let x = .01 + gap / 2; for (const b of all) { if (x + b.t > L - .01) break; b.x = x + b.t / 2; b.on = true; x += b.t + gap; } blip(500, .1); });
+W.key('Space', 'lean on the shelf at the marker', on => { lean = on; if (!on) handF = 0; }, true);
+W.key('d', 'moment / shear diagrams', () => { diag = !diag; });
+W.key('x', 'sag drawn ×1 / ×5 / ×20', () => { X = X === 1 ? 5 : X === 5 ? 20 : 1; W.setParam('ex', X); W.toast(`sag drawn ×${X}`); });
+W.key('Enter', 'call it', callIt);
+W.key('n', 'empty the shelf', () => fresh());
+let lean = false;
+document.querySelector('.mc-panel input[data-k="ex"]').addEventListener('input', () => { X = P.ex; });
+
+function callIt() {
+  if (state !== 'ok') return;
+  if (mode === 'floor') { const c = floorChecks(qk), err = Math.abs(qk - qlim) / qlim; if (c.ok && err < .03) win(Math.round(10 + 30 * (1 - err / .03)), `${qk.toFixed(1)} kN/m² · limit ${qlim.toFixed(2)}`); else W.toast(c.ok ? `passes · there is more to give` : `fails · back off`); return; }
+  const d = R.D[NS / 2] * 1000, err = Math.abs(d - target) / target;
+  if (err < .05) { win(Math.round(10 + 30 * (1 - err / .05)) + Math.max(0, 8 - onShelf().length), `sag ${d.toFixed(2)} mm · target ${target.toFixed(2)}`); newTarget(); }
+  else W.toast(`${d.toFixed(2)} mm · target ${target.toFixed(2)} mm`);
+}
+
+// ---------- loop ----------
+const idleD = new Drift(.5, 1.4, 6, 14); let idleNext = 0, catNext = rnd(40, 90), T = 0;
+setMode('shelf'); fresh();
+const tmpC = new THREE.Color();
+W.run(dt => {
+  T += dt; W.t += dt;
+  if (rebuild) buildBeam();
+  if (W.idle && mode === 'shelf') { if (T > idleNext) { idleNext = T + rnd(2, 5); if (state !== 'ok') fresh(); else if (Math.random() < .6) { const b = pileBooks().pop(); if (b) putOn(b, rnd(.05, L - .05)); } else { const s = onShelf(); if (s.length) takeOff(s[Math.floor(Math.random() * s.length)]); } if (Math.random() < .15) { sl.value = idleD.update(3).toFixed(2); sl.oninput(); } } }
+  // lean (hand) and the rare cat
+  if (lean && state === 'ok' && mode === 'shelf') handF = Math.min(800, handF + 120 * dt);
+  if (mode === 'shelf' && state === 'ok' && !cat.on && T > catNext) { catNext = T + rnd(60, 150); const x = freeSlot({ t: .3 }, rnd(.15, L - .15)); if (x !== null && L > .45) { cat.on = true; cat.x = x; cat.until = T + rnd(8, 16); blip(880, .1); setTimeout(() => blip(660, .2), 120); W.toast('a cat jumps up'); found('cat'); } }
+  if (cat.on && T > cat.until) shoo();
+  SC = section(); const Ps = pointLoads(), w = udl(SC); if (mode === 'floor') X = 20;
+  if (state === 'ok') R = analyse(L, SC.EI, w, Ps);
+  const Mm = maxAbs(R.M), Vm = Math.max(Math.abs(R.RA), Math.abs(R.RB)), sigM = Math.abs(Mm) * SC.c / SC.I, util = sigM / SC.f, dmid = R.D[NS / 2];
+  // breaking
+  if (state === 'ok' && mode === 'shelf' && util >= 1) {
+    state = 'broken'; let ki = 0; R.M.forEach((m, k) => { if (Math.abs(m) > Math.abs(R.M[ki])) ki = k; }); brk = { x: Math.max(.05 * L, Math.min(.95 * L, ki / NS * L)), k: 0 };
+    blip(140, .3, .1, 'square'); setTimeout(() => blip(90, .25, .08, 'sawtooth'), 60); W.toast(`snapped at ${(sigM / 1e6).toFixed(1)} MPa · tap or n for a fresh board`); found('snap');
+    for (const b of books) if (b.on) { b.on = false; b.fall = { vx: rnd(-.6, .6), vy: rnd(0, .5), sp: rnd(-6, 6), x: b.mesh.position.x, y: b.mesh.position.y }; }
+    handF = 0;
+  }
+  if (brk) brk.k = Math.min(1, brk.k + dt * 2.5);
+  // deform the beam
+  const pos = beam.geometry.attributes.position.array, col = beam.geometry.attributes.color.array;
+  const baseC = mode === 'floor' ? [.5, .53, .58] : [.78, .66, .48], gain = 1 / SC.f;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = base[i], y = base[i + 1]; pos[i + 1] = y - sagAt(x);
+    const s = -at(R.M, x) * y / SC.I * gain, t = Math.sign(s) * Math.sqrt(Math.min(1, Math.abs(s))), a = Math.abs(t), c = t > 0 ? [1, .3, .2] : [.25, .55, 1];
+    const nb = Math.abs(y) < SC.c * .08 ? .55 : 1;
+    col[i] = (baseC[0] * (1 - a) + c[0] * a) * nb; col[i + 1] = (baseC[1] * (1 - a) + c[1] * a) * nb; col[i + 2] = (baseC[2] * (1 - a) + c[2] * a) * nb;
+  }
+  beam.geometry.attributes.position.needsUpdate = true; beam.geometry.attributes.color.needsUpdate = true; beam.geometry.computeVertexNormals();
+  const by = beam.position.y, x0 = -L / 2;
+  { const a = na.geometry.attributes.position.array; for (let k = 0; k <= NS; k++) { const x = k / NS * L; a[k * 3] = x0 + x; a[k * 3 + 1] = by - sagAt(x); a[k * 3 + 2] = SC.face + .002; } na.geometry.attributes.position.needsUpdate = true; }
+  // diagrams
+  const sc2 = mode === 'floor' ? 1 : .55, yM = by + (mode === 'floor' ? 1.4 : .42), yV = by + (mode === 'floor' ? 2.6 : .64), zD = mode === 'floor' ? -.4 : -.155, hM = mode === 'floor' ? .9 : .14, hV = mode === 'floor' ? .5 : .08;
+  const mA = mLine.geometry.attributes.position.array, vA = vLine.geometry.attributes.position.array, mH = mHatch.geometry.attributes.position.array, vH = vHatch.geometry.attributes.position.array, ms = Math.max(1e-9, Math.abs(Mm)), vs = Math.max(1e-9, Vm);
+  for (let k = 0; k < DN; k++) { const x = k / (DN - 1) * L, X0 = x0 + x, m = at(R.M, x) / ms * hM, v = at(R.V, x) / vs * hV;
+    mA.set([X0, yM - m, zD], k * 3); vA.set([X0, yV + v, zD], k * 3); mH.set([X0, yM, zD, X0, yM - m, zD], k * 6); vH.set([X0, yV, zD, X0, yV + v, zD], k * 6); }
+  [mLine, vLine, mHatch, vHatch].forEach(l => { l.geometry.attributes.position.needsUpdate = true; l.visible = diag && !brk; });
+  // supports
+  if (mode === 'shelf') { brackets[0].position.set(x0, Y0 - SC.c, 0); brackets[1].position.set(-x0, Y0 - SC.c, 0); stool.position.x = Math.max(1.05, L / 2 + .3); }
+  else { cols[0].position.x = x0; cols[1].position.x = -x0; slabs.forEach((s, i) => { const x = (i + .5) / 12 * L, hgt = .04 + .06 * (GK + qk); s.scale.set(L / 12 - .03, hgt, .9); s.position.set(x0 + x, by + IPE.H / 2 - sagAt(x) + hgt / 2, 0); }); }
+  // books
+  const pile = pileBooks(); let py = .455;
+  for (const b of books) {
+    const m = b.mesh;
+    if (b.fall) { const f = b.fall; f.vy -= g * dt; f.x += f.vx * dt; f.y += f.vy * dt; if (f.y < b.t / 2) { f.y = b.t / 2; f.vy = 0; f.vx *= .8; } m.position.set(f.x, f.y, 0); m.rotation.z = f.y <= b.t / 2 + 1e-3 ? Math.PI / 2 : m.rotation.z + f.sp * dt; continue; }
+    if (b.drag) continue;
+    if (b.on) { m.position.set(x0 + b.x, by + SC.top - sagAt(b.x) + b.h / 2, 0); m.rotation.set(0, 0, -Math.atan(slopeAt(b.x))); }
+    else { const i = pile.indexOf(b); m.rotation.set(0, i * .37 % .3 - .15, Math.PI / 2); m.position.set(stool.position.x, py + b.t / 2, stool.position.z); py += b.t; }
+  }
+  if (cat.on) { cat.g.visible = true; cat.g.position.set(x0 + cat.x, by + SC.top - sagAt(cat.x), 0); cat.g.rotation.z = -Math.atan(slopeAt(cat.x)); cat.g.children[cat.g.children.length - 1].rotation.z = Math.sin(T * 3) * .2; } else cat.g.visible = false;
+  marker.visible = mode === 'shelf'; marker.position.set(x0 + cur, by + SC.top - sagAt(cur) + .34, 0);
+  hand.visible = handF > 0; hand.position.set(x0 + cur, by + SC.top - sagAt(cur) + .025, 0);
+  // readouts and discoveries
+  const n = onShelf().length, kg = onShelf().reduce((s, b) => s + b.m, 0) + (cat.on ? cat.m : 0), dmm = dmid * 1000;
+  if (mode === 'shelf') {
+    if (state === 'ok') { if (si === 1 && n >= 6) found('edge'); if (si === 2 && n >= 6) found('ibeam'); if (n >= 8 && onShelf().every(b => b.x < .08 || b.x > L - .08)) found('ends'); if (dmid > L / 250) found('sag'); }
+    goal(`make the middle sag exactly ${target.toFixed(2)} mm (±5 %) · enter · fewer books, more points`);
+    tl.textContent = `span ${L.toFixed(2)} m · ${n} book${n === 1 ? '' : 's'} ${kg.toFixed(1)} kg${handF > 0 ? ` + hand ${handF.toFixed(0)} N` : ''} · sag ${dmm.toFixed(2)} mm (L/${dmid > 0 ? Math.round(L / dmid) : '∞'}) · σ ${(sigM / 1e6).toFixed(1)} MPa · ${(util * 100).toFixed(0)} %${state !== 'ok' ? ' · snapped' : ''}`;
+  } else {
+    const c = floorChecks(qk); if (c.ok && qk >= 3) found('floor');
+    goal(`find the largest imposed load that still passes all checks · enter`);
+    tl.textContent = `q_k ${qk.toFixed(1)} kN/m² · δ ${(c.d * 1000).toFixed(1)} / ${(c.lim * 1000).toFixed(0)} mm · M_Ed ${(c.Md / 1e3).toFixed(0)} / ${(c.Mrd / 1e3).toFixed(0)} kN·m · ${c.ok ? 'pass' : 'FAIL'}`;
+  }
+  W.record({ t: W.t, sag: dmm, lim: L / 250 * 1000, util: mode === 'floor' ? floorChecks(qk).Md / floorChecks(qk).Mrd : util });
+  if (Math.floor(T * 4) !== Math.floor((T - dt) * 4)) {
+    const nm = numeric(L, SC.EI, w, Ps), fmtN = v => Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(3) + ' kN' : v.toFixed(2) + ' N', fmtM = v => Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(3) + ' kN·m' : v.toFixed(3) + ' N·m';
+    let txt = `${mode === 'floor' ? 'IPE 300, S235' : SEC[si].n + ', chipboard'}: L = ${L.toFixed(2)} m, E = ${(SC.E / 1e9).toFixed(1)} GPa, I = ${SC.I.toExponential(3)} m⁴, W_el = ${(SC.I / SC.c).toExponential(3)} m³\nloads: uniform w = ${w.toFixed(1)} N/m${Ps.length ? `, ${Ps.length} point loads Σ ${fmtN(Ps.reduce((s, p) => s + p.P, 0))}` : ''}\nreactions R_A = ${fmtN(R.RA)}, R_B = ${fmtN(R.RB)}  (sum check ${Math.abs(R.RA + R.RB - w * L - Ps.reduce((s, p) => s + p.P, 0)) < 1e-6 * (1 + Math.abs(R.RA)) ? '✓' : '✗'})\nM_max = ${fmtM(Mm)}, |V|_max = ${fmtN(Vm)}, σ_max = M c/I = ${(sigM / 1e6).toFixed(2)} MPa (strength ${(SC.f / 1e6).toFixed(0)} MPa)\nmidspan δ: closed-form superposition ${(dmid * 1e3).toFixed(4)} mm\n           numeric ∬M/EI (4000 steps) ${(nm.mid * 1e3).toFixed(4)} mm  ratio ${(dmid / (nm.mid || 1e-30)).toFixed(5)} ${Math.abs(dmid / nm.mid - 1) < 1e-3 ? '✓' : ''}\nlargest δ ${(nm.max * 1e3).toFixed(4)} mm · limit L/250 = ${(L / .25).toFixed(2)} mm`;
+    if (!Ps.length) txt += `\nuniform only: 5wL⁴/384EI = ${(5 * w * L ** 4 / (384 * SC.EI) * 1e3).toFixed(4)} mm, wL²/8 = ${fmtM(w * L * L / 8)}`;
+    else if (Ps.length === 1) { const p = Ps[0]; txt += `\none point load alone at a = ${p.a.toFixed(3)} m: M = P a b / L = ${fmtM(p.P * p.a * (L - p.a) / L)} (+ wL²/8 nearby)`; }
+    if (mode === 'floor') { const c = floorChecks(qk); txt += `\n\ninspector (2.5 m strip, g_k = ${GK} kN/m² + q_k = ${qk.toFixed(1)} kN/m² + own weight 0.41 kN/m)\n  deflection ${(c.d * 1000).toFixed(1)} mm ≤ L/250 = ${(c.lim * 1000).toFixed(0)} mm · ${(c.d / c.lim * 100).toFixed(0)} % · ${c.d <= c.lim ? 'pass' : 'FAIL'}\n  service stress ${(c.sig / 1e6).toFixed(0)} MPa ≤ f_y 235 MPa · ${(c.sig / IPE.fy * 100).toFixed(0)} % · ${c.sig <= IPE.fy ? 'pass' : 'FAIL'}\n  M_Ed ${(c.Md / 1e3).toFixed(1)} ≤ M_pl,Rd ${(c.Mrd / 1e3).toFixed(1)} kN·m · ${(c.Md / c.Mrd * 100).toFixed(0)} % · ${c.Md <= c.Mrd ? 'pass' : 'FAIL'}\n  V_Ed ${(c.Vd / 1e3).toFixed(1)} ≤ V_pl,Rd ${(c.Vrd / 1e3).toFixed(0)} kN · ${(c.Vd / c.Vrd * 100).toFixed(0)} % · ${c.Vd <= c.Vrd ? 'pass' : 'FAIL'}\n  overall ${c.ok ? 'PASS' : 'FAIL'}`; }
+    else txt += `\n\ninspector (shelf): sag ${(dmid / (L / 250) * 100).toFixed(0)} % of L/250 · stress ${(util * 100).toFixed(0)} % of strength · ${dmid <= L / 250 && util < 1 ? 'pass' : 'FAIL'}`;
+    W.check(txt);
+  }
+});
+</script></body></html>

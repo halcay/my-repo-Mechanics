@@ -1,0 +1,244 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="1" max="15" step="1" value="5"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, TY = .75, EPS = 1e-7;
+const W = world({
+  title: 'Book Overhang', line: 'drag a book sideways · tap the table to add one, tap the top one to take it off · slider sets how many · 1–4 books, blocks, cards, stone',
+  eq: '$$\\text{sub-stack above level }k:\\quad \\bar x_k=\\frac1{n-k}\\sum_{j\\ge k}x_j\\in[\\,\\ell_k,\\;r_k\\,]\\ \\text{(contact with the one below)}$$$$\\text{harmonic stack: } d_j=\\frac L{2j}\\;\\Rightarrow\\;D_n=\\frac L2\\sum_{j=1}^n\\frac1j=\\frac L2H_n\\approx\\frac L2(\\ln n+0.577)$$$$\\text{with counterweights (Paterson–Zwick): } D_n\\sim c\\,n^{1/3}\\,L$$$$\\text{utilisation } u_k=\\frac{|\\bar x_k-m_k|}{b_k/2},\\quad u\\le\\tfrac13\\ \\text{middle third (no tension in masonry)}$$',
+  notes: '<b>in the world</b> · cantilevered balconies, corbelled vaults and the false arches of Mycenae and Maya temples, roof eaves, overhanging cliff dwellings. Preset V: a corbelled vault side, 8 limestone courses 1.2 m long, 0.35 m high, each stepping 0.12 m out (Treasury-of-Atreus-like proportions); the check rates each course like an inspector (pass = resultant in the middle third).<br>Single-wide stacks of identical uniform blocks, quasi-static. After every change each sub-stack (everything from level k up) is tested exactly: its centre of mass must lie on the contact between level k and level k−1 (for the bottom block: its overlap with the table, which ends at x = 0). The lowest failing sub-stack rotates rigidly about the contact edge (I_P from the blocks\' own inertia) and then falls. A held block (while dragging) is not tested until it is let go. Counterweighted multi-wide stacks (Paterson–Zwick) are not built here; their bound is shown for comparison. A knock adds a short sideways shift of 2 mm to every centre of mass.',
+  params: { knock: { v: 2, min: .5, max: 10, step: .5, label: 'knock shift', unit: 'mm' }, snap: { v: 3, min: 0, max: 8, step: .5, label: 'guide snap', unit: 'mm' } },
+  plots: [{ label: 'overhang (block lengths) vs harmonic bound', keys: ['ov', 'Hn2'] }, { label: 'worst margin (mm)', keys: ['margin'] }],
+  cam: [.35, 1.05, 1.0], target: [0, .85, 0], integrator: null,
+  reset: () => newRound(),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'overhang', DISC = { past: 'more than one length past the edge', top: 'the top one entirely over thin air', perfect: 'within 1 % of the harmonic bound', cards: 'a deck of cards past one length', tower: 'fifteen high', knock: 'a knock that brings it down', back: 'a stack that tips backwards' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg, n, ov) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); const perN = { ...(o.perN || {}) }; perN[n] = Math.max(perN[n] || 0, +ov.toFixed(3)); b[PAGE] = { ...o, best: bestV, perN }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 800); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- room ----------
+W.floor.material.color.set(0x241c16); W.grid.visible = false;
+const canvasTex = draw => { const c = document.createElement('canvas'); c.width = c.height = 256; draw(c.getContext('2d')); const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; };
+const woodTex = canvasTex(x => { x.fillStyle = '#8a5a3a'; x.fillRect(0, 0, 256, 256); for (let i = 0; i < 50; i++) { x.strokeStyle = `rgba(50,25,10,${rnd(.1, .3)})`; x.lineWidth = rnd(1, 3); x.beginPath(); const y = rnd(0, 256); x.moveTo(0, y); x.bezierCurveTo(90, y + rnd(-8, 8), 170, y + rnd(-8, 8), 256, y); x.stroke(); } });
+const stoneTex = canvasTex(x => { x.fillStyle = '#b8ad96'; x.fillRect(0, 0, 256, 256); for (let i = 0; i < 900; i++) { x.fillStyle = `rgba(${rnd(60, 120)},${rnd(60, 110)},${rnd(50, 90)},${rnd(.05, .2)})`; x.fillRect(rnd(0, 256), rnd(0, 256), rnd(1, 5), rnd(1, 5)); } });
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .7, ...o });
+const tableG = new THREE.Group(); W.scene.add(tableG);
+const top = new THREE.Mesh(new THREE.BoxGeometry(1.4, .04, .8), M_(0xffffff, { map: woodTex })); top.position.set(-.7, TY - .02, 0); top.receiveShadow = top.castShadow = true; tableG.add(top);
+for (const [x, z] of [[-1.35, -.35], [-.05, -.35], [-1.35, .35], [-.05, .35]]) { const l = new THREE.Mesh(new THREE.BoxGeometry(.05, TY - .04, .05), M_(0x5a3a24)); l.position.set(x, (TY - .04) / 2, z); l.castShadow = true; tableG.add(l); }
+// stone ledge for the corbel preset
+const ledge = new THREE.Mesh(new THREE.BoxGeometry(3, TY, 2), M_(0xffffff, { map: stoneTex })); ledge.position.set(-1.5, TY / 2, 0); ledge.receiveShadow = true; ledge.visible = false; W.scene.add(ledge);
+
+// ---------- block types ----------
+const TYPES = {
+  book: { name: 'books', one: 'book', L: .24, h: .035, d: .17, m: .6 },
+  jenga: { name: 'jenga blocks', one: 'block', L: .075, h: .015, d: .025, m: .012 },
+  card: { name: 'playing cards', one: 'card', L: .089, h: .003, d: .064, m: .0018 },
+  stone: { name: 'limestone courses', one: 'course', L: 1.2, h: .35, d: .8, m: 900 },
+};
+const TK = Object.keys(TYPES), COVERS = [0x8a2a2a, 0x2a4a7a, 0x2f6b46, 0xc8a040, 0x5a3a6a, 0xd9d0c0, 0x3a6a6a];
+let type = 'book';
+const T = () => TYPES[type];
+function mkMesh() {
+  const t = T(), gr = new THREE.Group(), add = (geo, mat, x = 0, y = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, 0); m.castShadow = m.receiveShadow = true; gr.add(m); return m; };
+  if (type === 'book') { add(new THREE.BoxGeometry(t.L, t.h, t.d), M_(COVERS[Math.floor(Math.random() * COVERS.length)]), 0, t.h / 2); add(new THREE.BoxGeometry(t.L - .012, t.h - .008, t.d + .002), M_(0xf2efe6), .005, t.h / 2); }
+  else if (type === 'jenga') add(new THREE.BoxGeometry(t.L, t.h, t.d), M_(0xe8c090, { map: woodTex }), 0, t.h / 2);
+  else if (type === 'card') { add(new THREE.BoxGeometry(t.L, t.h * .5, t.d), M_(0xf4f0e8), 0, t.h * .25); add(new THREE.BoxGeometry(t.L - .006, t.h * .5, t.d - .006), M_(Math.random() < .5 ? 0xa02020 : 0x203a80), 0, t.h * .75); }
+  else add(new THREE.BoxGeometry(t.L, t.h - .01, t.d), M_(0xffffff, { map: stoneTex, roughness: .95 }), 0, t.h / 2);
+  return gr;
+}
+
+// ---------- stack state ----------
+let books = [], fallen = [], tippers = [], sel = -1, assisted = false, standT = 0, lastBank = '', guideOn = true, knockT = -9, idleClock = 0;
+let T0 = 0;
+const markers = [], guides = [];
+const mkMat = new THREE.MeshBasicMaterial({ color: 0xff6a4a, depthTest: false }), okMat = new THREE.MeshBasicMaterial({ color: 0x3ad070, depthTest: false });
+for (let i = 0; i < 16; i++) { const m = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), okMat); m.renderOrder = 9; m.visible = false; W.scene.add(m); markers.push(m); }
+const gMat = new THREE.LineBasicMaterial({ color: 0xf5e6c0, transparent: true, opacity: .35 });
+const Hn = n => { let s = 0; for (let j = 1; j <= n; j++) s += 1 / j; return s; };
+// harmonic centre positions (bottom → top) for n blocks
+const harmonic = n => { const L = T().L, xs = []; for (let k = 0; k < n; k++) { let R = 0; for (let j = n - k; j <= n; j++) R += L / (2 * j); xs.push(R - L / 2); } return xs; };
+function rebuildGuides() {
+  guides.forEach(gd => W.scene.remove(gd)); guides.length = 0; const t = T(), n = books.length, xs = harmonic(n);
+  xs.forEach((x, k) => { const e = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(t.L, t.h, t.d * 1.02)), gMat); e.position.set(x, TY + k * t.h + t.h / 2, 0); e.visible = guideOn; W.scene.add(e); guides.push(e); });
+}
+function setCam() { const t = T(), s = t.L / .24, n = Math.max(books.length, +sl.value); W.controls.target.set(0, TY + n * t.h / 2, 0); W.camera.position.set(.35 * s + n * t.h * .3, TY + n * t.h / 2 + .25 * s, 1.0 * s + n * t.h * 1.2); ledge.visible = type === 'stone'; tableG.visible = type !== 'stone'; }
+function addBook(x) {
+  if (books.length >= 15) { W.toast('fifteen is the limit here'); return; }
+  const t = T(), k = books.length, below = books[k - 1];
+  const b = { x: x !== undefined ? x : below ? below.x + rnd(-.02, .02) * t.L : -t.L / 2 - .02 * t.L, mesh: mkMesh() };
+  b.mesh.traverse(m => m.userData.book = b); W.scene.add(b.mesh); books.push(b); sl.value = books.length;
+  rebuildGuides(); stableCheck(); blip(420 + k * 30, .06, .04, 'triangle'); standT = 0;
+}
+function takeTop() { const b = books.pop(); if (!b) return; W.scene.remove(b.mesh); sl.value = Math.max(1, books.length); rebuildGuides(); sel = Math.min(sel, books.length - 1); blip(700, .05); standT = 0; }
+function newRound(n = +sl.value) {
+  [...books, ...fallen].forEach(b => W.scene.remove(b.mesh)); tippers.forEach(tp => W.scene.remove(tp.grp)); books = []; fallen = []; tippers = []; assisted = false; sel = -1; lastBank = '';
+  for (let i = 0; i < n; i++) addBook(-T().L / 2 - .02 * T().L + rnd(-.01, .01) * T().L);
+  setCam(); T0 = W.t;
+}
+function setType(t) { type = t; newRound(); W.toast(TYPES[t].name); }
+
+// ---------- statics: every sub-stack ----------
+function levels(shift = 0) {
+  const t = T(), n = books.length, out = []; let sum = 0;
+  for (let k = n - 1; k >= 0; k--) {
+    sum += books[k].x; const c = sum / (n - k) + shift; let lo, hi;
+    if (k === 0) { lo = Math.max(books[0].x - t.L / 2, type === 'stone' ? -3 : -1.4); hi = Math.min(books[0].x + t.L / 2, 0); }
+    else { lo = Math.max(books[k].x - t.L / 2, books[k - 1].x - t.L / 2); hi = Math.min(books[k].x + t.L / 2, books[k - 1].x + t.L / 2); }
+    const ok = hi >= lo && c <= hi + EPS && c >= lo - EPS;
+    out[k] = { c, lo, hi, ok, margin: Math.min(hi - c, c - lo), u: hi > lo ? Math.abs(c - (lo + hi) / 2) / ((hi - lo) / 2) : Infinity };
+  }
+  return out;
+}
+let dragging = null;
+function stableCheck(shift = 0) {
+  if (dragging) return false; const lv = levels(shift);
+  for (let k = 0; k < books.length; k++) if (!lv[k].ok) { startFall(k, lv[k]); return true; }
+  return false;
+}
+function startFall(k, l) {
+  const t = T(), dir = l.c > l.hi || l.hi < l.lo ? 1 : -1, edge = dir > 0 ? Math.max(l.lo, Math.min(l.hi, l.c)) : l.lo;
+  const grp = new THREE.Group(); grp.position.set(dir > 0 ? (l.hi < l.lo ? books[k].x - t.L / 2 : l.hi) : edge, TY + k * t.h, 0); W.scene.add(grp);
+  const L = books.splice(k); let Ip = 0, cx = 0, cy = 0;
+  for (let i = 0; i < L.length; i++) { const b = L[i]; grp.attach(b.mesh); const rx = b.x - grp.position.x, ry = (i + .5) * t.h; Ip += rx * rx + ry * ry + (t.L * t.L + t.h * t.h) / 12; cx += rx; cy += ry; }
+  tippers.push({ grp, L, Ip, r0: [cx / L.length, cy / L.length], phi: 0, w: -dir * .2 });
+  if (dir < 0) found('back'); if (W.t - knockT < .5) found('knock');
+  sl.value = Math.max(1, books.length); rebuildGuides(); standT = 0; blip(220, .3, .06, 'triangle');
+}
+const tmpV = new THREE.Vector3();
+function fallStep(dt) {
+  for (const tp of tippers) {
+    const c = Math.cos(tp.phi), s = Math.sin(tp.phi), rx = tp.r0[0] * c - tp.r0[1] * s;
+    tp.w += -g * rx / tp.Ip * tp.L.length * dt; tp.phi += tp.w * dt; tp.grp.rotation.z = tp.phi;
+    if (Math.abs(tp.phi) > 1.25) { tp.done = true; for (const b of tp.L) { W.scene.attach(b.mesh); b.vel = new THREE.Vector3(-Math.sign(tp.phi) * rnd(.3, .9) * T().L / .24, 0, rnd(-.2, .2)); b.spin = rnd(-5, 5); fallen.push(b); } W.scene.remove(tp.grp); }
+  }
+  tippers = tippers.filter(tp => !tp.done);
+  for (const b of fallen) if (b.vel) {
+    b.vel.y -= g * dt; b.mesh.position.addScaledVector(b.vel, dt); b.mesh.rotation.z += b.spin * dt; b.mesh.rotation.x += b.spin * .2 * dt;
+    if (b.mesh.position.y < .01 + rnd(0, .02)) { b.mesh.position.y = .01; b.mesh.rotation.set(0, rnd(-1, 1), Math.random() < .5 ? 0 : Math.PI); b.vel = null; blip(90 + rnd(0, 40), .2, .08, 'square'); }
+  }
+}
+
+// ---------- slider ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+for (let v = 1; v <= 15; v++) { const i = document.createElement('i'); i.style.left = (v - 1) / 14 * 100 + '%'; ticksEl.appendChild(i); }
+const hotT = document.createElement('i'); hotT.className = 'hot'; hotT.style.left = 3 / 14 * 100 + '%'; ticksEl.appendChild(hotT);
+sl.oninput = () => { const n = +sl.value; while (books.length < n) addBook(); while (books.length > n) takeTop(); setCam(); };
+
+// ---------- pointer ----------
+W.drag(() => books.map(b => b.mesh), {
+  start: (h, e) => { const b = h.object.userData.book; dragging = { b, x0: b.x, p0: h.point.x, sx: e.clientX, sy: e.clientY, moved: 0 }; sel = books.indexOf(b); },
+  move: (p, h, e) => {
+    const d = dragging; if (!d) return; d.moved = Math.max(d.moved, Math.hypot(e.clientX - d.sx, e.clientY - d.sy)); if (d.moved < 5) return;
+    let x = d.x0 + p.x - d.p0; const k = books.indexOf(d.b), gx = harmonic(books.length)[k];
+    if (guideOn && Math.abs(x - gx) < P.snap / 1000 * T().L / .24) { if (d.b.x !== gx) blip(1500, .03, .03); x = gx; }
+    d.b.x = x; standT = 0;
+  },
+  end: () => { const d = dragging; dragging = null; if (!d) return; if (d.moved < 5 && books.indexOf(d.b) === books.length - 1) takeTop(); stableCheck(); },
+});
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = dragging ? null : [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  if (W.pick(e, [top, ledge])) addBook();
+});
+function knock() { knockT = W.t; blip(120, .15, .08, 'square'); W.toast('knock'); }
+function bank() {
+  const n = books.length, ov = overhang(); if (n < 2) { W.toast('need two or more'); return; }
+  if (tippers.length || standT < 1.5) { W.toast('let it settle first'); return; }
+  if (assisted) { W.toast('the guide did that one · n for a fresh stack'); return; }
+  const key = type + books.map(b => b.x.toFixed(4)).join(','); if (key === lastBank) { W.toast('already banked'); return; } lastBank = key;
+  const bound = Hn(n) / 2, pts = Math.max(1, Math.round(100 * ov / bound * Math.min(1, n / 4) + Math.max(0, ov) * 20));
+  win(pts, `${ov.toFixed(3)} lengths with ${n} (bound ${bound.toFixed(3)})`, n, ov);
+  if (n >= 3 && ov >= .99 * bound) found('perfect');
+}
+W.addBtn('bank', 'bank the overhang (Enter)', bank);
+W.addBtn('knock', 'knock the table (K)', knock);
+function autoHarmonic() { const xs = harmonic(books.length); books.forEach((b, k) => b.x = (xs[k] + T().L / 2) * (1 - 1e-4) - T().L / 2); assisted = true; W.toast('harmonic stack (assisted)'); }
+function corbel() {
+  type = 'stone'; sl.value = 8; newRound(0);
+  for (let k = 0; k < 8; k++) addBook(-T().L / 2 - .3 + k * .12);
+  setCam(); assisted = true; W.toast('corbelled vault side · 8 courses × 1.2 m, steps of 0.12 m');
+}
+
+// ---------- keyboard ----------
+TK.forEach((t, i) => W.key(String(i + 1), TYPES[t].name, () => setType(t)));
+W.key('Space', 'add one on top', () => addBook());
+W.key('x', 'take the top one off', takeTop);
+W.key('ArrowUp', 'select the one above', () => { sel = Math.min(books.length - 1, sel + 1); });
+W.key('ArrowDown', 'select the one below', () => { sel = Math.max(0, sel - 1); });
+W.key('ArrowRight', 'slide the selected one out (1 mm·L/24 cm)', () => nudge(1));
+W.key('ArrowLeft', 'slide it back', () => nudge(-1));
+W.key('Enter', 'bank the overhang', bank);
+W.key('b', 'bank the overhang', bank);
+W.key('k', 'knock the table', knock);
+W.key('g', 'harmonic guide on/off', () => { guideOn = !guideOn; guides.forEach(gd => gd.visible = guideOn); });
+W.key('a', 'arrange harmonically (no score)', autoHarmonic);
+W.key('n', 'fresh stack', () => newRound());
+W.key('v', 'preset: corbelled vault (limestone)', corbel);
+function nudge(d) { if (sel < 0) sel = books.length - 1; const b = books[sel]; if (!b) return; b.x += d * .001 * T().L / .24; standT = 0; stableCheck(); }
+
+// ---------- idle ----------
+const idleD = new Drift(-1, 1, 3, 9);
+function idleStep(dt) {
+  idleClock += dt; idleD.update(dt);
+  if (idleClock > 40 || (!books.length && !tippers.length)) { idleClock = 0; type = TK[Math.floor(Math.random() * 3)]; sl.value = 3 + Math.floor(Math.random() * 8); newRound(); return; }
+  if (Math.random() < dt * 1.5 && books.length) { const xs = harmonic(books.length), k = Math.floor(Math.random() * books.length), b = books[k]; b.x += (xs[k] - b.x) * .35 + idleD.v * .004 * T().L; stableCheck(); }
+}
+const overhang = () => { let m = -Infinity; for (const b of books) m = Math.max(m, b.x + T().L / 2); return books.length ? m / T().L : 0; };
+
+// ---------- loop ----------
+newRound(5);
+W.run(dt => {
+  if (W.idle) idleStep(dt);
+  W.t += dt; fallStep(dt);
+  if (!dragging && Math.random() < dt / 150 && books.length > 2) knock();
+  if (W.t - knockT < .3) stableCheck(P.knock / 1000 * T().L / .24); else if (!dragging) stableCheck();
+  if (!tippers.length && !dragging) standT += dt;
+  const t = T(), n = books.length, lv = levels(), ov = overhang(), bound = Hn(n) / 2;
+  // markers: sub-stack CoM on its contact
+  markers.forEach((m, i) => { const l = lv[i]; m.visible = !!l; if (!l) return; m.position.set(l.c, TY + i * t.h + .002, t.d / 2 + .004 * t.L / .24); m.scale.setScalar(.004 * t.L / .24); m.material = l.u > 1 / 3 ? mkMat : okMat; });
+  books.forEach((b, k) => { b.mesh.position.set(b.x, TY + k * t.h, 0); b.mesh.scale.set(1, 1, k === sel ? 1.04 : 1); });
+  if (n >= 4 && ov > 1 && standT > 1) found('past');
+  if (n && standT > 1 && books[n - 1].x - t.L / 2 > 0) found('top');
+  if (type === 'card' && ov > 1 && standT > 1) found('cards');
+  if (n >= 15 && standT > 1) found('tower');
+  let worst = Infinity; lv.forEach(l => worst = Math.min(worst, l.margin));
+  goal(`max overhang with ${n} ${t.name}: ${Math.max(0, ov).toFixed(3)} / ${bound.toFixed(3)} lengths${assisted ? ' (assisted)' : ''} · bank with enter`);
+  tl.textContent = `${n} ${t.name} · overhang ${(Math.max(0, ov) * t.L * 100).toFixed(1)} cm = ${Math.max(0, ov).toFixed(3)} L · harmonic H_n/2 = ${bound.toFixed(3)} L${standT > 1 && n ? ' · standing' : ''}`;
+  W.record({ t: W.t, ov: Math.max(0, ov), Hn2: bound, margin: isFinite(worst) ? worst * 1000 : 0 });
+  if (Math.floor(W.t * 5) !== Math.floor((W.t - dt) * 5)) {
+    const rows = lv.map((l, k) => `  ${String(k + 1).padStart(2)}  x̄=${(l.c * 1000).toFixed(1).padStart(7)}  [${(l.lo * 1000).toFixed(1)}, ${(l.hi * 1000).toFixed(1)}]  margin ${(l.margin * 1000).toFixed(1).padStart(6)} mm  u=${(l.u * 100).toFixed(0).padStart(3)} % ${l.u <= 1 / 3 ? 'pass' : l.ok ? 'holds (outside middle third)' : 'FAIL'}`).reverse();
+    const xs = harmonic(n);
+    W.check(`levels top → bottom (mm, edge of table at 0), sub-stack CoM x̄ vs its contact:\n${rows.join('\n') || '  —'}\nall sub-stacks inside their contact: ${lv.every(l => l.ok) ? 'yes ✓' : 'no'}\noverhang D = ${(ov * t.L * 1000).toFixed(1)} mm = ${ov.toFixed(4)} L\nharmonic bound L·H_n/2 = ${(bound * t.L * 1000).toFixed(1)} mm = ${bound.toFixed(4)} L  (H_${n} = ${Hn(n).toFixed(4)}, ≈ ln n + γ = ${n ? (Math.log(n) + .5772).toFixed(4) : '—'})\nharmonic offsets d_j = L/2j: ${xs.slice(1).map((x, k) => ((x - xs[k]) / t.L).toFixed(3)).reverse().join(', ') || '—'}\nPaterson–Zwick (counterweighted, multi-wide stacks): overhang grows like n^{1/3}, e.g. ≈ 2.32 L with 20 blocks vs harmonic 1.80 L — not built here\nmass per ${t.one}: ${t.m} kg · ${n ? 'worst margin ' + (worst * 1000).toFixed(2) + ' mm' : ''}`);
+  }
+});
+</script></body></html>

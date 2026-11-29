@@ -94,8 +94,7 @@ const userThr = on => { autoThr = false; setThr(on); };
 thr.addEventListener('pointerdown', e => { thr.setPointerCapture(e.pointerId); if (landed) reset(); userThr(true); e.preventDefault(); });
 ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => thr.addEventListener(ev, () => userThr(false)));
 thr.addEventListener('contextmenu', e => e.preventDefault());
-addEventListener('keydown', e => { if (e.code === 'Space' && !e.repeat) { if (landed) reset(); userThr(true); e.preventDefault(); } });
-addEventListener('keyup', e => { if (e.code === 'Space') userThr(false); });
+W.key('Space', 'burn (let go to coast)', on => { if (on && landed) reset(); userThr(on); }, true);
 
 // ---------- tap the rocket: stages on the pad, separation in flight ----------
 function dropStage() {
@@ -117,6 +116,12 @@ W.drag([rocket], {
     else reset();
   },
 });
+
+[1, 2, 3].forEach(n => W.key(String(n), `${n} stage${n > 1 ? 's' : ''} (on the pad)`, () => {
+  if (flown && !landed) { W.toast('in flight — land first (or R)'); return; }
+  W.setParam('stages', n); reset(); W.toast(`${n} stage${n > 1 ? 's' : ''} · ideal Δv ${dvIdeal(n).toFixed(0)} m/s (1 stage: ${dvIdeal(1).toFixed(0)})`); }));
+W.key('d', 'drop the current stage (in flight)', () => { if (flown && !landed) dropStage(); else W.toast('drop a stage in flight'); });
+W.key('s', 'sound on / off', () => snd.click());
 
 // ---------- payload slider ----------
 const sl = document.getElementById('fr'), fl = document.getElementById('fl'), ticks = document.getElementById('ticks');

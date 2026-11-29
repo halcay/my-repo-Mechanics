@@ -1,0 +1,320 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="60" step=".1" value="15"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, YC = 2.6, CH = 3;   // tunnel centre height, chord drawn 3 units
+const W = world({
+  title: 'Lift', line: '1–3 hand out of a car window · paper plane · wing in a tunnel · drag the thing to tilt it · drag the smoke rake · tap the air for a puff · slider is the wind · p: a small aircraft taking off',
+  eq: '$$z=\\zeta+\\frac{a^2}{\\zeta},\\qquad \\zeta=\\mu+Re^{i\\theta},\\ \\ \\mu=-\\varepsilon+i f,\\ \\ R=|a-\\mu|,\\ \\ \\beta=\\arg(a-\\mu)$$$$W(\\zeta)=U\\Big(\\zeta\'e^{-i\\alpha}+\\frac{R^2e^{i\\alpha}}{\\zeta\'}\\Big)+\\frac{i\\Gamma}{2\\pi}\\ln\\zeta\',\\qquad \\Gamma=4\\pi UR\\sin(\\alpha+\\beta)\\ \\text{(Kutta)}$$$$L\'=\\rho U\\Gamma,\\qquad c_l=\\frac{8\\pi R\\sin(\\alpha+\\beta)}{c}\\approx2\\pi(\\alpha+\\beta),\\qquad C_L\\approx\\frac{c_l}{1+2/AR}$$$$L=\\tfrac12\\rho v^2SC_L,\\qquad v_s=\\sqrt{\\frac{2mg}{\\rho SC_{L,max}}},\\qquad m\\dot v=T-D-\\mu_r(mg-L)$$',
+  notes: '<b>in the world</b> · a hand out of a car window rises when tilted and drops when tilted too far; paper planes glide at a few m/s; wings, sails, propeller and wind-turbine blades, racing-car wings (upside down); stall warnings in aircraft; hot, high airports need longer runways because the air is thinner. Preset P: a four-seat single-engine aircraft (1111 kg, wing 16.2 m², C_L,max 1.5 with take-off flaps, 134 kW): stall speed, lift-off at 1.2 v_s, ground roll integrated with RK4 from T − D − μ(W − L), climb to 15 m, factored ×1.25 and compared with the runway; P again changes the airport.<br>Exact: the Joukowski section in ideal 2D flow (streamlines, circulation from the Kutta condition, surface pressure, lift; the check integrates the surface pressure numerically). Approximate: the 3D reduction 1/(1 + 2/AR) for hand and paper plane, the stall (angle per object, lift drop and the torn smoke above the wing are scripted), the tunnel walls (flow is unbounded), the visible smoke speed (not to scale). Aircraft: ISA atmosphere with temperature offset, power lapse 1.132σ − 0.132, thrust min(T₀, ηP/v), drag polar 0.031 + 0.045 C_L², rolling friction 0.04, air distance from the climb gradient at 1.3 v_s — rough, not a flight manual.',
+  params: { rho: { v: 1.225, min: .6, max: 1.4, step: .005, label: 'air density', unit: 'kg/m³' }, m: { v: 1111, min: 600, max: 1600, step: 1, label: 'aircraft mass', unit: 'kg' }, clmax: { v: 1.5, min: 1, max: 2.4, step: .05, label: 'C_L,max', unit: '' }, elev: { v: 0, min: 0, max: 4000, step: 10, label: 'elevation', unit: 'm' }, dT: { v: 0, min: -20, max: 30, step: 1, label: 'ISA + ΔT', unit: '°C' }, rwy: { v: 600, min: 200, max: 2500, step: 10, label: 'runway', unit: 'm' } },
+  plots: [{ label: 'lift coefficient vs angle of attack (°)', keys: ['alpha', 'CL'], xy: true }, { label: 'lift and target (N)', keys: ['L', 'Lt'] }],
+  cam: [1.6, YC + 1.4, 11.5], target: [0, YC, 0], integrator: null,
+  reset: () => { setObj(oi); },
+  onParam: () => { if (pre) inspect(true); },
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'lift', DISC = { stall: 'past the stall the lift collapses', zero: 'a cambered wing lifts at zero angle', down: 'below the zero-lift angle it pulls down', paper: 'a paper plane in level flight: lift = weight', hand: 'the hand holds up its own weight', mountain: 'same aircraft, high airport: runway too short', leaf: 'a leaf caught in the smoke', vertical: 'a hand straight up: just drag, no lift' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false, windG = null, windF = null, buffG = null;
+const snd = W.addBtn('♪', 'sounds', () => {
+  if (!actx) {
+    actx = new AudioContext(); const buf = actx.createBuffer(1, actx.sampleRate * 2, actx.sampleRate), d = buf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const src = actx.createBufferSource(); src.buffer = buf; src.loop = true; windF = actx.createBiquadFilter(); windF.type = 'bandpass'; windF.Q.value = .7; windG = actx.createGain(); windG.gain.value = 0;
+    src.connect(windF).connect(windG).connect(actx.destination);
+    const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 90; buffG = actx.createGain(); buffG.gain.value = 0; src.connect(lp).connect(buffG).connect(actx.destination); src.start();
+  }
+  actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; if (!soundOn) { windG.gain.value = 0; buffG.gain.value = 0; }
+});
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- objects: Joukowski parameters (a = 1) + real sizes ----------
+const OBJ = [
+  { key: 'hand', name: 'hand out of a car window', eps: .14, f: .1, S: .018, AR: 1.8, stall: 22, mass: .45, col: 0xe2b48f, depth: 1.1, U: 100 / 3.6, a0: 8,
+    targets: [['a phone', .2], ['an apple', .15], ['a can of soda', .35], ['the hand itself', .45], ['a full water bottle', .55]] },
+  { key: 'paper', name: 'paper plane', eps: .025, f: .03, S: .02, AR: 1.5, stall: 12, mass: .005, col: 0xf2f0ea, depth: 1.6, U: 5, a0: 5,
+    targets: [['the plane itself', .005], ['the plane plus a paperclip', .006], ['two sheets of paper', .009]] },
+  { key: 'wing', name: 'wing section in the tunnel', eps: .1, f: .08, S: .3 * .6, AR: Infinity, stall: 15, mass: 0, col: 0xb8c4d4, depth: 3.1, U: 20, a0: 4,
+    targets: [['a laptop', 1.5], ['a bag of flour', 1], ['a cat', 4], ['a car tyre', 9], ['a toddler', 12]] },
+];
+let oi = 2, O = OBJ[oi];
+let alpha = 4, U = 20, pre = false, apt = 0;
+const APT = [{ n: 'sea-level strip', elev: 0, rwy: 600, dT: 0 }, { n: 'high plateau field, hot day', elev: 1650, rwy: 600, dT: 20 }, { n: 'mountain airstrip', elev: 2850, rwy: 530, dT: 5 }];
+
+// Joukowski geometry for current object
+let J = {};
+function geom() {
+  const a = 1, mu = [-O.eps, O.f], R = Math.hypot(a + O.eps, O.f), beta = Math.atan2(O.f, a + O.eps), pts = [];
+  let xmin = Infinity, xmax = -Infinity;
+  for (let k = 0; k < 360; k++) { const th = k / 360 * 2 * Math.PI, zr = mu[0] + R * Math.cos(th), zi = mu[1] + R * Math.sin(th), d = zr * zr + zi * zi; const x = zr + zr / d, y = zi - zi / d; pts.push([x, y]); xmin = Math.min(xmin, x); xmax = Math.max(xmax, x); }
+  const c = xmax - xmin; J = { mu, R, beta, c, xm: (xmin + xmax) / 2, k: CH / c, pts };
+}
+// complex velocity in the body frame at body point (zx, zy); G = circulation (U = 1)
+const fv = { u: 0, v: 0, r: 0, ok: true };
+function vel(zx, zy, al, G) {
+  const ar = zx * zx - zy * zy - 4, ai = 2 * zx * zy, r = Math.hypot(ar, ai), sx = Math.sqrt(Math.max(0, (r + ar) / 2)), sy = (ai < 0 ? -1 : 1) * Math.sqrt(Math.max(0, (r - ar) / 2));
+  let x1 = (zx + sx) / 2 - J.mu[0], y1 = (zy + sy) / 2 - J.mu[1], x2 = (zx - sx) / 2 - J.mu[0], y2 = (zy - sy) / 2 - J.mu[1];
+  if (x2 * x2 + y2 * y2 > x1 * x1 + y1 * y1) { x1 = x2; y1 = y2; }
+  const px = x1, py = y1, r2 = px * px + py * py; fv.r = Math.sqrt(r2); fv.ok = fv.r > J.R * 1.005;
+  const ix = px / r2, iy = -py / r2, i2x = ix * ix - iy * iy, i2y = 2 * ix * iy, ca = Math.cos(al), sa = Math.sin(al), R2 = J.R * J.R;
+  // dW/dζ = e^{-iα} − R² e^{iα}/ζ'² + iG/(2π ζ')
+  const dWx = ca - R2 * (ca * i2x - sa * i2y) - G / (2 * Math.PI) * iy, dWy = -sa - R2 * (ca * i2y + sa * i2x) + G / (2 * Math.PI) * ix;
+  const zx_ = px + J.mu[0], zy_ = py + J.mu[1], zd = (zx_ * zx_ + zy_ * zy_) ** 2, z2x = (zx_ * zx_ - zy_ * zy_) / zd, z2y = -2 * zx_ * zy_ / zd;
+  const dzx = 1 - z2x, dzy = -z2y, dd = dzx * dzx + dzy * dzy + 1e-9;
+  const wx = (dWx * dzx + dWy * dzy) / dd, wy = (dWy * dzx - dWx * dzy) / dd;
+  fv.u = wx; fv.v = -wy; const s = Math.hypot(fv.u, fv.v); if (s > 4) { fv.u *= 4 / s; fv.v *= 4 / s; }
+  return fv;
+}
+// lift coefficient: potential (exact 2D) and with scripted stall
+const D2R = Math.PI / 180;
+function clPot(al) { return 8 * Math.PI * J.R * Math.sin(al + J.beta) / J.c; }
+function cl2d(aDeg) {
+  const ae = aDeg + J.beta / D2R, s = O.stall, sg = Math.sign(ae) || 1, aa = Math.abs(ae);
+  if (ae <= s && ae >= -s * .8) return { cl: clPot(aDeg * D2R), stalled: false };
+  const lim = ae > 0 ? s : s * .8, cls = sg * 8 * Math.PI * J.R * Math.sin(lim * D2R) / J.c, dlt = aa - lim, e = Math.exp(-dlt / 6);
+  return { cl: cls * .62 * e + (1 - e) * sg * Math.sin(2 * aa * D2R) * Math.abs(Math.cos(aa * D2R)) * 1.1, stalled: true };
+}
+const span3d = () => isFinite(O.AR) ? 1 / (1 + 2 / O.AR) : 1;
+// surface-pressure integration (exact potential flow) → c_l, for the check
+function clPressure(al) {
+  const G = 4 * Math.PI * J.R * Math.sin(al + J.beta), N = 2000; let Fx = 0, Fy = 0, prev = null;
+  const pt = th => { const zr = J.mu[0] + J.R * Math.cos(th), zi = J.mu[1] + J.R * Math.sin(th), d = zr * zr + zi * zi; return [zr + zr / d, zi - zi / d]; };
+  for (let k = 0; k <= N; k++) {
+    const th = (k + .5) / N * 2 * Math.PI, a = pt(k / N * 2 * Math.PI), b = pt((k + 1) / N * 2 * Math.PI);
+    // surface speed |dW/dζ| / |dz/dζ|; on |ζ'| = R: |dW/dζ| = |2 sin(θ−α) + Γ/(2πR)|
+    const zr = J.mu[0] + J.R * Math.cos(th), zi = J.mu[1] + J.R * Math.sin(th);
+    const qW = Math.abs(2 * Math.sin(th - al) + G / (2 * Math.PI * J.R));
+    const d2 = (zr * zr + zi * zi) ** 2, dzx = 1 - (zr * zr - zi * zi) / d2, dzy = 2 * zr * zi / d2, qz = Math.hypot(dzx, dzy);
+    const Cp = 1 - (qW / qz) ** 2, dx = b[0] - a[0], dy = b[1] - a[1];
+    if (k < N) { Fx += -Cp * dy; Fy += Cp * dx; }
+  }
+  // force per unit q in body frame; lift ⟂ freestream e^{iα}
+  return (-Fx * Math.sin(al) + Fy * Math.cos(al)) / J.c;
+}
+
+// ---------- scene ----------
+W.floor.material.color.set(0x14131a); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: 0, roughness: .6, ...o });
+const tunnel = new THREE.Group(); W.scene.add(tunnel);
+{
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(14, 4.4, 3.2), new THREE.MeshStandardMaterial({ color: 0x9fc0ff, transparent: true, opacity: .05, side: THREE.BackSide, depthWrite: false }));
+  glass.position.y = YC; tunnel.add(glass);
+  const ed = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(14, 4.4, 3.2)), new THREE.LineBasicMaterial({ color: 0x3a3f5a })); ed.position.y = YC; tunnel.add(ed);
+  for (const x of [-7, 7]) { const ring = new THREE.Mesh(new THREE.BoxGeometry(.15, 4.7, 3.5), M_(0x2a2a36, { metalness: .5 })); ring.position.set(x, YC, 0); ring.material.transparent = true; ring.material.opacity = .9; tunnel.add(ring); }
+  for (const x of [-5, 5]) { const leg = new THREE.Mesh(new THREE.BoxGeometry(.2, YC - 2.2, .2), M_(0x22222c)); leg.position.set(x, (YC - 2.2) / 2, 0); tunnel.add(leg); }
+  const fan = new THREE.Mesh(new THREE.TorusGeometry(1.6, .08, 8, 30), M_(0x444455, { metalness: .6 })); fan.rotation.y = Math.PI / 2; fan.position.set(7.2, YC, 0); tunnel.add(fan);
+}
+const fanBlades = new THREE.Group(); fanBlades.position.set(7.25, YC, 0); W.scene.add(fanBlades);
+for (let i = 0; i < 5; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(.04, 1.4, .3), M_(0x55556a, { metalness: .6 })); b.position.y = .75; const p = new THREE.Group(); p.rotation.x = i / 5 * Math.PI * 2; p.add(b); b.rotation.y = .4; fanBlades.add(p); }
+// smoke rake
+const rake = new THREE.Group(); W.scene.add(rake);
+{ const bar = new THREE.Mesh(new THREE.BoxGeometry(.14, 3.2, .14), M_(0x6a6a7a, { metalness: .6 })); rake.add(bar);
+  for (let j = 0; j < 11; j++) { const n = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .3, 8), M_(0x9a9aaa, { metalness: .6 })); n.rotation.z = Math.PI / 2; n.position.set(.18, (j - 5) * .28, 0); rake.add(n); }
+  rake.traverse(m => m.userData.rake = true); }
+let rakeY = 0; rake.position.set(-6.6, YC, 0);
+// the thing
+const foil = new THREE.Group(); foil.position.set(0, YC, 0); W.scene.add(foil);
+let foilMesh = null;
+function buildFoil() {
+  foil.clear(); const sh = new THREE.Shape(); J.pts.forEach(([x, y], i) => { const X = (x - J.xm) * J.k, Y = y * J.k; i ? sh.lineTo(X, Y) : sh.moveTo(X, Y); }); sh.closePath();
+  const geo = new THREE.ExtrudeGeometry(sh, { depth: O.depth, bevelEnabled: O.key === 'hand', bevelThickness: .08, bevelSize: .06, bevelSegments: 3, curveSegments: 4 }); geo.translate(0, 0, -O.depth / 2);
+  foilMesh = new THREE.Mesh(geo, M_(O.col, { roughness: O.key === 'paper' ? .9 : .45, metalness: O.key === 'wing' ? .15 : 0, emissive: O.col, emissiveIntensity: .12 })); foilMesh.castShadow = true; foil.add(foilMesh);
+  if (O.key === 'hand') {
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(.32, .38, 3, 14), M_(0xd8a882)); arm.rotation.x = Math.PI / 2; arm.position.set(.2, 0, -2); foil.add(arm);
+    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(.48, .48, 1.2, 14), M_(0x3a5a8a)); sleeve.rotation.x = Math.PI / 2; sleeve.position.set(.2, 0, -3.4); foil.add(sleeve);
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(.13, .7, 4, 8), M_(O.col)); thumb.rotation.z = Math.PI / 2.4; thumb.position.set(-.6, -.12, .62); foil.add(thumb);
+    for (let i = 0; i < 3; i++) { const gr = new THREE.Mesh(new THREE.BoxGeometry(1.3, .02, .02), M_(0xb88a6a)); gr.position.set(-.9, .12, -.5 + i * .27); foil.add(gr); }
+  } else if (O.key === 'paper') {
+    const keel = new THREE.Mesh(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1.5, -.02, 0), new THREE.Vector3(1.5, -.02, 0), new THREE.Vector3(1.4, -.45, 0)]), new THREE.MeshStandardMaterial({ color: O.col, side: THREE.DoubleSide, roughness: .9 }));
+    keel.geometry.computeVertexNormals(); foil.add(keel);
+    const fold = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1.5, .04, -.8), new THREE.Vector3(1.5, .04, -.8)]), new THREE.LineBasicMaterial({ color: 0xcfcac0 })); foil.add(fold);
+  } else {
+    for (const z of [-1.58, 1.58]) { const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.9, .03, 40), new THREE.MeshStandardMaterial({ color: 0x6a7a9a, transparent: true, opacity: .25, depthWrite: false })); disc.rotation.x = Math.PI / 2; disc.position.z = z; foil.add(disc); }
+  }
+  foil.traverse(m => m.userData.foil = true);
+}
+// lift arrow
+const arrow = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, YC, 0), 1, 0x8fd0ff, .3, .2); W.scene.add(arrow);
+// smoke: particles + faint streamlines
+const NPART = 1800, ppos = new Float32Array(NPART * 3), pcol = new Float32Array(NPART * 3), page = new Float32Array(NPART), psep = new Uint8Array(NPART);
+const pgeo = new THREE.BufferGeometry(); pgeo.setAttribute('position', new THREE.BufferAttribute(ppos, 3)); pgeo.setAttribute('color', new THREE.BufferAttribute(pcol, 3));
+const smoke = new THREE.Points(pgeo, new THREE.PointsMaterial({ size: .07, vertexColors: true, transparent: true, opacity: .85, depthWrite: false, blending: THREE.AdditiveBlending })); smoke.frustumCulled = false; W.scene.add(smoke);
+let pnext = 0;
+function spawn(x, y, z) { const i = pnext; pnext = (pnext + 1) % NPART; ppos[i * 3] = x; ppos[i * 3 + 1] = y; ppos[i * 3 + 2] = z; page[i] = 0; psep[i] = 0; }
+for (let i = 0; i < NPART; i++) { ppos[i * 3] = 99; ppos[i * 3 + 1] = -99; }
+const NSL = 13, SLN = 260, slines = [];
+for (let j = 0; j < NSL; j++) { const gg = new THREE.BufferGeometry(); gg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SLN * 3), 3)); const l = new THREE.Line(gg, new THREE.LineBasicMaterial({ color: 0x8fb8ff, transparent: true, opacity: .22 })); l.frustumCulled = false; W.scene.add(l); slines.push(l); }
+
+// ---------- flow state ----------
+let G = 0, cl = 0, stalled = false, CL3 = 0, Lift = 0, slKey = '';
+const al = () => alpha * D2R;
+function worldVel(X, Y) {   // scene coords → velocity in scene units per unit U
+  const x = X / J.k, y = (Y - YC) / J.k, ca = Math.cos(al()), sa = Math.sin(al());
+  const bx = x * ca - y * sa + J.xm, by = x * sa + y * ca;    // body = rot(+α)·world
+  const v = vel(bx, by, al(), G); const u = v.u * ca + v.v * sa, w = -v.u * sa + v.v * ca;   // world = rot(−α)·body
+  return [u, w, v.ok, bx, by];
+}
+function traceLines() {
+  const key = `${oi}|${alpha}|${rakeY.toFixed(2)}|${stalled}`; if (key === slKey) return; slKey = key;
+  slines.forEach((l, j) => { const a = l.geometry.attributes.position.array; let x = -6.4, y = YC + rakeY + (j - 6) * .3, z = (j % 3 - 1) * .7, h = .06;
+    for (let s = 0; s < SLN; s++) { a[s * 3] = x; a[s * 3 + 1] = y; a[s * 3 + 2] = z; if (x > 6.9 || Math.abs(y - YC) > 2.2) continue; const v1 = worldVel(x, y), xm = x + v1[0] * h / 2, ym = y + v1[1] * h / 2, v2 = worldVel(xm, ym); if (!v2[2]) continue; x += v2[0] * h; y += v2[1] * h; }
+    l.geometry.attributes.position.needsUpdate = true; });
+}
+
+function setObj(i) { oi = i; O = OBJ[i]; pre = false; geom(); buildFoil(); alpha = O.a0; U = O.U; sl.max = O.key === 'paper' ? 15 : 60; sl.value = U; slKey = ''; for (let k = 0; k < NPART; k++) ppos[k * 3] = 99; newTarget(); setTicks(); W.clear(); W.toast(O.name); }
+// ---------- slider: wind ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() { ticksEl.innerHTML = ''; const mx = +sl.max; for (let k = 10; k / 3.6 < mx; k += (mx > 20 ? 20 : 5)) { const i = document.createElement('i'); i.style.left = k / 3.6 / mx * 100 + '%'; ticksEl.appendChild(i); } if (pre) { const h = document.createElement('i'); h.className = 'hot'; h.style.left = Math.min(1, AC.vs / mx) * 100 + '%'; ticksEl.appendChild(h); } }
+sl.oninput = () => { U = +sl.value; };
+sl.onchange = () => { const kmh = U * 3.6, step = +sl.max > 20 ? 10 : 5, r = Math.round(kmh / step) * step; if (Math.abs(r - kmh) < 1.5) { U = r / 3.6; sl.value = U; blip(520, .04, .03); } };
+
+// ---------- game: hold up a target ----------
+let tgt = null, hold = 0, tStart = 0;
+function newTarget() { const T = O.targets[Math.floor(Math.random() * O.targets.length)]; tgt = { n: T[0], m: T[1], L: T[1] * g }; hold = 0; tStart = W.t; }
+
+// ---------- pointer ----------
+let drg = null, lastSnap = alpha;
+W.drag(() => [foil, rake], {
+  plane: h => new THREE.Plane(new THREE.Vector3(0, 0, 1), -h.point.z),
+  start: (h, e) => { drg = h.object.userData.rake ? { rake: true, y0: h.point.y, r0: rakeY } : { a0: alpha, ang0: Math.atan2(h.point.y - YC, h.point.x), sx: e.clientX, sy: e.clientY }; },
+  move: (p) => {
+    if (!drg) return; if (drg.rake) { rakeY = Math.max(-1.3, Math.min(1.3, drg.r0 + p.y - drg.y0)); rake.position.y = YC + rakeY; return; }
+    let d = Math.atan2(p.y - YC, p.x) - drg.ang0; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI;
+    setAlpha(Math.round(drg.a0 - d / D2R));
+  },
+  end: () => { drg = null; },
+});
+function setAlpha(a) { a = Math.max(-25, Math.min(O.key === 'hand' ? 90 : 40, a)); if (a !== alpha) { alpha = a; blip(stalledAt(a) ? 300 : 900 + a * 8, .03, .025, 'triangle'); } }
+const stalledAt = a => cl2d(a).stalled;
+// tap the air: a puff of smoke there
+W.renderer.domElement.addEventListener('click', e => {
+  if (W.pick(e, [foil, rake])) return; const p = W.rayPlane(e, new THREE.Plane(new THREE.Vector3(0, 0, 1), 0));
+  if (p && Math.abs(p.x) < 7 && Math.abs(p.y - YC) < 2.2) { for (let i = 0; i < 40; i++) spawn(p.x + rnd(-.12, .12), p.y + rnd(-.12, .12), rnd(-.3, .3)); blip(300, .08, .02); }
+  if (leaf && W.pick(e, [leaf])) { found('leaf'); W.toast('a leaf, riding the streamlines'); }
+});
+
+// ---------- keyboard ----------
+OBJ.forEach((o, i) => W.key(String(i + 1), o.name, () => setObj(i)));
+W.key('ArrowUp', 'nose up 1°', () => setAlpha(alpha + 1));
+W.key('ArrowDown', 'nose down 1°', () => setAlpha(alpha - 1));
+let gust = false; W.key('Space', 'more wind', on => { gust = on; }, true);
+W.key('Enter', 'a puff of smoke at the nose', () => { for (let i = 0; i < 60; i++) spawn(-2.6 + rnd(-.1, .1), YC + rnd(-.4, .4), rnd(-1, 1)); });
+W.key('n', 'a new thing to hold up', () => newTarget());
+W.key('u', 'smoke rake up / down', () => { rakeY = rakeY > 1 ? -1.2 : rakeY + .4; rake.position.y = YC + rakeY; });
+W.key('p', 'preset: small aircraft take-off (again: next airport)', () => {
+  if (oi !== 2 || !pre) setObj(2); pre = true; const A = APT[apt % APT.length]; apt++; W.setParam('elev', A.elev); W.setParam('rwy', A.rwy); W.setParam('dT', A.dT); W.setParam('m', 1111); W.setParam('clmax', 1.5);
+  inspect(true); alpha = Math.round(clmaxAlpha()); U = Math.min(+sl.max, AC.vs); sl.value = U; setTicks(); W.toast(`${A.n} · ${A.elev} m · runway ${A.rwy} m`);
+});
+
+// ---------- aircraft take-off ----------
+let AC = { vs: 0 };
+function isa(h, dT) { const T0 = 288.15 - .0065 * h, p = 101325 * (1 - .0065 * h / 288.15) ** 5.2559; return p / (287.05 * (T0 + dT)); }
+function inspect() {
+  const rho = isa(P.elev, P.dT), sig = rho / 1.225, m = P.m, S = 16.2, Pw = 134e3 * Math.max(0, 1.132 * sig - .132), T0 = .021 * 134e3 * Math.max(0, 1.132 * sig - .132), eta = .7, mu = .04, CLg = .5, CD = c => .031 + .045 * c * c;
+  const vs = Math.sqrt(2 * m * g / (rho * S * P.clmax)), vlo = 1.2 * vs, thr = v => Math.min(T0, eta * Pw / Math.max(v, 1));
+  const acc = v => { const q = .5 * rho * v * v; return (thr(v) - q * S * CD(CLg) - mu * (m * g - q * S * CLg)) / m; };
+  // RK4 on [s, v] in t
+  let s = 0, v = 0, t = 0; const h = .02; let ok = true;
+  while (v < vlo) { const k1v = acc(v), k1s = v, k2v = acc(v + h / 2 * k1v), k2s = v + h / 2 * k1v, k3v = acc(v + h / 2 * k2v), k3s = v + h / 2 * k2v, k4v = acc(v + h * k3v), k4s = v + h * k3v;
+    v += h / 6 * (k1v + 2 * k2v + 2 * k3v + k4v); s += h / 6 * (k1s + 2 * k2s + 2 * k3s + k4s); t += h; if (t > 300 || k1v <= 0) { ok = false; break; } }
+  const sMean = vlo * vlo / (2 * acc(.7 * vlo));
+  const v2 = 1.3 * vs, q2 = .5 * rho * v2 * v2, CL2 = m * g / (q2 * S), gam = (thr(v2) - q2 * S * CD(CL2)) / (m * g), sAir = gam > 0 ? 15 / gam : Infinity;
+  const tod = ok ? s + sAir : Infinity, req = 1.25 * tod;
+  AC = { rho, vs, vlo, s, t, sMean, gam, sAir, tod, req, ok: ok && gam > 0, pass: ok && gam > 0 && req <= P.rwy, util: req / P.rwy };
+  if (pre && !AC.pass && P.elev > 1000) found('mountain');
+  return AC;
+}
+function clmaxAlpha() { let best = 0, ab = 0; for (let a = -5; a <= 30; a++) { const c = cl2d(a).cl; if (c > best) { best = c; ab = a; } } return ab; }
+
+// ---------- leaf (rare) ----------
+let leaf = null;
+function spawnLeaf() { leaf = new THREE.Mesh(new THREE.CircleGeometry(.14, 6), new THREE.MeshStandardMaterial({ color: 0x8aa84a, side: THREE.DoubleSide })); leaf.scale.set(1.6, .7, 1); leaf.position.set(-6.4, YC + rakeY + rnd(-.8, .8), rnd(-1, 1)); W.scene.add(leaf); }
+
+// ---------- loop ----------
+const idleA = new Drift(-4, 18, 5, 14), idleU = new Drift(.3, .9, 6, 16); let idleNext = 0, emitAcc = 0, lastStall = false;
+setObj(2);
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { idleA.update(dt); idleU.update(dt); alpha = Math.round(idleA.v); U = idleU.v * +sl.max; sl.value = U; if (W.t > idleNext) { idleNext = W.t + rnd(25, 50); if (Math.random() < .5) setObj(Math.floor(Math.random() * 3)); } }
+  if (gust) { U = Math.min(+sl.max, U + +sl.max * .25 * dt); sl.value = U; }
+  const r = cl2d(alpha); cl = r.cl; stalled = r.stalled; CL3 = cl * span3d();
+  const rho = pre ? AC.rho : P.rho, q = .5 * rho * U * U; Lift = q * O.S * CL3;
+  if (pre) Lift = q * 16.2 * Math.min(P.clmax, CL3 / Math.max(.01, cl2d(clmaxAlpha()).cl * span3d()) * P.clmax);
+  G = cl * J.c / 2;   // circulation that gives this c_l (Kutta value below the stall)
+  if (stalled && !lastStall && U > 2) { found('stall'); blip(110, .4, .08, 'sawtooth'); } lastStall = stalled;
+  if (alpha === 0 && O.f > 0 && cl > .05 && U > 2) found('zero');
+  if (Lift < -.01 && U > 2 && !stalled) found('down');
+  if (O.key === 'hand' && alpha >= 85) found('vertical');
+  traceLines();
+  // smoke
+  const vis = 1.2 + 3 * Math.sqrt(U / 60);
+  emitAcc += dt * (U > .3 ? 26 : 0); while (emitAcc > 1) { emitAcc--; for (let j = 0; j < 11; j++) spawn(-6.3, YC + rakeY + (j - 5) * .28 + rnd(-.01, .01), [-.9, 0, .9][j % 3] + rnd(-.05, .05)); }
+  const ca = Math.cos(al()), sa = Math.sin(al()), hTE = J.c / 2;
+  for (let i = 0; i < NPART; i++) {
+    let x = ppos[i * 3], y = ppos[i * 3 + 1]; if (x > 50) continue;
+    const v1 = worldVel(x, y); if (!v1[2]) { ppos[i * 3] = 99; continue; }
+    const hh = dt * vis * (U > .3 ? 1 : 0), v2 = worldVel(x + v1[0] * hh / 2, y + v1[1] * hh / 2);
+    x += v2[0] * hh; y += v2[1] * hh;
+    if (stalled) { const bx = v1[3] - J.xm, by = v1[4]; if (bx > -J.c * .2 && by > 0 && by < J.c * .6 + (bx + J.c * .2) * .5 && bx < J.c * 1.6) psep[i] = 1; }
+    if (psep[i]) { x -= v2[0] * hh * .55; y += rnd(-1, 1) * hh * 1.6 - v2[1] * hh * .5; x += rnd(-.4, 1) * hh * .6; }
+    page[i] += dt; ppos[i * 3] = x; ppos[i * 3 + 1] = y;
+    if (x > 6.9 || Math.abs(y - YC) > 2.15) ppos[i * 3] = 99;
+    const fade = Math.max(.15, 1 - page[i] / 9); pcol[i * 3] = fade * (psep[i] ? 1 : .85); pcol[i * 3 + 1] = fade * (psep[i] ? .7 : .9); pcol[i * 3 + 2] = fade * (psep[i] ? .55 : 1);
+  }
+  pgeo.attributes.position.needsUpdate = true; pgeo.attributes.color.needsUpdate = true;
+  // leaf
+  if (!leaf && U > 3 && Math.random() < dt / 70) spawnLeaf();
+  if (leaf) { const v = worldVel(leaf.position.x, leaf.position.y); if (!v[2]) { v[0] = .3; v[1] = .6; } leaf.position.x += v[0] * vis * dt; leaf.position.y += v[1] * vis * dt; leaf.rotation.z += dt * 3; leaf.rotation.y += dt * 2; if (leaf.position.x > 6.9 || Math.abs(leaf.position.y - YC) > 2.2) { W.scene.remove(leaf); leaf = null; } }
+  // pose
+  foil.rotation.z = -al(); if (stalled) foil.position.y = YC + Math.sin(W.t * 40) * .012 * Math.min(1, U / 20); else foil.position.y = YC;
+  fanBlades.rotation.x += dt * U * .6;
+  const Lmag = Math.abs(Lift), len = Math.min(2.4, .25 + .55 * Math.log10(1 + Lmag / (pre ? 500 : tgt ? tgt.L * .1 : 1)));
+  arrow.setDirection(new THREE.Vector3(0, Lift >= 0 ? 1 : -1, 0)); arrow.setLength(Math.max(.05, len), .3, .2); arrow.position.set(0, YC + (Lift >= 0 ? .5 : -.5), 0); arrow.setColor(stalled ? 0xff8a5a : 0x8fd0ff);
+  // sound
+  if (soundOn && windG) { windG.gain.value = Math.min(.12, (U / 60) ** 2 * .12); windF.frequency.value = 200 + U * 25; buffG.gain.value = stalled ? Math.min(.5, U / 30) * .6 : 0; }
+  // game / readouts
+  const Lg = Lift / g * 1000;
+  if (!pre && tgt) {
+    const err = Math.abs(Lift - tgt.L) / tgt.L;
+    if (err > .12) tgt.armed = true;
+    if (err < .04 && !stalled && tgt.armed) { hold += dt; if (hold > 1.5) { const t = W.t - tStart; win(Math.round(10 + 20 * Math.max(0, 1 - t / 30)), `${tgt.n} held up in ${t.toFixed(0)} s`); newTarget(); } } else hold = 0;
+    goal(`hold up ${tgt.n} (${tgt.m >= 1 ? tgt.m + ' kg' : tgt.m * 1000 + ' g'}) · lift within 4 % for 1.5 s${hold > 0 ? ` · ${(hold / 1.5 * 100).toFixed(0)} %` : ''}`);
+    if (O.key === 'paper' && Math.abs(Lift - O.mass * g) / (O.mass * g) < .03 && !stalled) found('paper');
+    if (O.key === 'hand' && Lift >= O.mass * g) found('hand');
+  } else if (pre) goal(`take-off · ${APT[(apt - 1) % APT.length].n}<br>stall ${(AC.vs * 3.6).toFixed(0)} km/h · needs ${AC.ok ? AC.req.toFixed(0) : '∞'} m of ${P.rwy} m · ${AC.pass ? 'pass' : 'FAIL'}`);
+  tl.textContent = `wind ${(U * 3.6).toFixed(0)} km/h · α ${alpha}° · C_L ${(pre ? Lift / Math.max(1e-9, q * 16.2) : CL3).toFixed(2)} · lift ${Math.abs(Lift) < 100 ? Lift.toFixed(2) + ' N' : (Lift / 1000).toFixed(2) + ' kN'} (≈ ${Math.abs(Lg) < 1000 ? Lg.toFixed(0) + ' g' : (Lg / 1000).toFixed(1) + ' kg'})${stalled ? ' · stalled' : ''}`;
+  W.record({ t: W.t, alpha, CL: CL3, L: Lift, Lt: pre ? 1111 * g : tgt ? tgt.L : 0 });
+  if (Math.floor(W.t * 3) !== Math.floor((W.t - dt) * 3)) {
+    const a = al(), kj = clPot(a), pr = clPressure(a), thin = 2 * Math.PI * (a + J.beta);
+    let txt = `${O.name}: Joukowski ε/a = ${O.eps}, f/a = ${O.f}, t/c ≈ ${(J.pts.reduce((m, p, i) => i < 180 ? Math.max(m, p[1] - J.pts[359 - i][1]) : m, 0) / J.c * 100).toFixed(0)} %, β = ${(J.beta / D2R).toFixed(2)}° (zero-lift angle −β)\nα = ${alpha}°   potential flow, 2D:\n  Kutta–Joukowski 8πR sin(α+β)/c = ${kj.toFixed(4)}\n  surface pressure ∮Cp (2000 panels) = ${pr.toFixed(4)}  ratio ${(pr / kj).toFixed(5)} ${Math.abs(pr / kj - 1) < .002 ? '✓' : ''}\n  thin airfoil 2π(α+β) = ${thin.toFixed(4)}\nmodel c_l ${cl.toFixed(3)}${stalled ? ' (stalled, scripted)' : ''} · 3D factor ${span3d().toFixed(2)} · C_L ${CL3.toFixed(3)}\nq = ½ρv² = ${q.toFixed(1)} Pa · S = ${O.S} m² · L = ${Lift.toFixed(3)} N`;
+    if (pre) { const A = AC; txt += `\n\naircraft · ${A.rho.toFixed(3)} kg/m³ (σ = ${(A.rho / 1.225).toFixed(3)}) · m = ${P.m} kg · S = 16.2 m² · C_L,max ${P.clmax}\n  stall v_s = √(2mg/ρSC_L,max) = ${(A.vs * 3.6).toFixed(1)} km/h (${(A.vs / .5144).toFixed(0)} kt) · lift-off 1.2 v_s = ${(A.vlo * 3.6).toFixed(0)} km/h\n  ground roll RK4 ${A.ok ? A.s.toFixed(0) + ' m in ' + A.t.toFixed(1) + ' s' : 'never reaches lift-off'} · closed form v²/2ā(0.7 v_LO) = ${A.sMean.toFixed(0)} m\n  climb gradient ${(A.gam * 100).toFixed(1)} % → to 15 m ${isFinite(A.sAir) ? A.sAir.toFixed(0) : '∞'} m · take-off distance ${isFinite(A.tod) ? A.tod.toFixed(0) : '∞'} m\ninspector: required ×1.25 = ${isFinite(A.req) ? A.req.toFixed(0) : '∞'} m vs runway ${P.rwy} m → utilisation ${isFinite(A.util) ? (A.util * 100).toFixed(0) : '∞'} % · ${A.pass ? 'pass' : 'FAIL'}`; }
+    W.check(txt);
+  }
+});
+</script></body></html>

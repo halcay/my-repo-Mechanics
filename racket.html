@@ -23,11 +23,12 @@ const W = world({
   notes: 'Torque-free rigid body in microgravity (Landau & Lifshitz §37). I₁ < I₂ < I₃ are computed from the same boxes the objects are drawn from: phone 71×147×8 mm, 170 g; racket = handle, throat, a 16-piece elliptic frame and the string bed, 310 g; T-handle (Dzhanibekov’s wing nut) = 90 mm bar + 60 mm stem, 55 g. For L² < 2EI₂ swap indices 1 ↔ 3. ω₂ (the intermediate component) changes sign once per T_flip; K(k) by the arithmetic–geometric mean. The hand error rotates the spin axis by the chosen angle in a random direction. The ghost copy starts with the axis turned a further 0.05°. Bumping a wall only reverses the drift velocity (spin unchanged). Verlet does not apply to this first-order state and falls back to rk4.',
   params: { spin: { v: 12, min: 3, max: 30, step: .5, label: 'toss spin', unit: 'rad/s' }, twin: { v: .05, min: 0, max: 1, step: .01, label: 'ghost offset', unit: '°' } },
   plots: [{ label: 'body ω₁ ω₂ ω₃ (rad/s)', keys: ['w1', 'w2', 'w3'] }, { label: 'polhode: ω₂ vs ω₁', keys: ['w1', 'w2'], xy: true }],
-  cam: [0, 2.6, 6.2], target: [0, 2, 0], integrator: 'rk4', dt: .002,
+  cam: [0, 2.5, 4.3], target: [0, 2, 0], integrator: 'rk4', dt: .002,
   reset: () => { choose(cur); },
 });
 const { P } = W;
 W.floor.visible = W.grid.visible = false; W.scene.fog = null;
+W.noFit = true; W.controls.maxDistance = 4.8; W.camera.position.set(0, 2.5, innerWidth < innerHeight ? 4.7 : 4.3);  // stay inside the cabin
 
 // ---------- discoveries, score, sound ----------
 const PAGE = 'racket', DISC = { flip: 'it flips by itself', major: 'steady about the largest axis', minor: 'steady about the smallest axis', patient: 'a very steady hand: 8 s before the first flip', twin: 'twins disagree', tee: 'the wing nut flipped ten times', racket: 'the racket flips — the theorem’s namesake' };
@@ -50,14 +51,14 @@ function blip(f = 660, d = .12, v = .05) { if (!soundOn || !actx) return; const 
 const tex = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
 const panelTex = tex(256, 256, (c, w, h) => { c.fillStyle = '#c9ccd2'; c.fillRect(0, 0, w, h); c.strokeStyle = '#9a9ea8'; c.lineWidth = 3; c.strokeRect(4, 4, w - 8, h - 8); c.fillStyle = '#8a8e98'; for (const [x, y] of [[14, 14], [w - 14, 14], [14, h - 14], [w - 14, h - 14]]) { c.beginPath(); c.arc(x, y, 4, 0, 7); c.fill(); } c.fillStyle = '#e2e4e8'; c.fillRect(30, 40, 90, 50); c.fillStyle = '#5a6a8a'; c.fillRect(150, 150, 60, 12); });
 panelTex.wrapS = panelTex.wrapT = THREE.RepeatWrapping; panelTex.repeat.set(4, 3);
-const cabin = new THREE.Mesh(new THREE.BoxGeometry(9, 6, 9), W.mat(0xffffff, { map: panelTex, side: THREE.BackSide, metalness: .1, roughness: .7 })); cabin.position.y = 2; cabin.receiveShadow = true; W.scene.add(cabin);
-W.scene.add(new THREE.PointLight(0xfff2e0, 18, 20)).position.set(0, 4.5, 2);
+const cabin = new THREE.Mesh(new THREE.BoxGeometry(10, 6, 12), W.mat(0x8a8e98, { map: panelTex, side: THREE.BackSide, metalness: .1, roughness: .7 })); cabin.position.set(0, 2, -1); cabin.receiveShadow = true; W.scene.add(cabin);
+{ const pl = new THREE.PointLight(0xfff2e0, 18, 20); pl.position.set(0, 4.5, 2); W.scene.add(pl); }
 const earthTex = tex(512, 256, (c, w, h) => { c.fillStyle = '#1d4f9a'; c.fillRect(0, 0, w, h); c.fillStyle = '#3f7a3a'; for (let i = 0; i < 18; i++) { c.beginPath(); c.ellipse(rnd(0, w), rnd(40, h - 40), rnd(20, 70), rnd(10, 40), rnd(0, 3), 0, 7); c.fill(); } c.fillStyle = '#ffffffaa'; for (let i = 0; i < 40; i++) { c.beginPath(); c.ellipse(rnd(0, w), rnd(0, h), rnd(10, 50), rnd(3, 8), rnd(-.3, .3), 0, 7); c.fill(); } });
 earthTex.wrapS = THREE.RepeatWrapping;
-const win1 = new THREE.Mesh(new THREE.CircleGeometry(1.1, 48), new THREE.MeshBasicMaterial({ map: earthTex })); win1.position.set(-1.6, 2.6, -4.48); W.scene.add(win1);
+const win1 = new THREE.Mesh(new THREE.CircleGeometry(1.1, 48), new THREE.MeshBasicMaterial({ map: earthTex })); win1.position.set(-1.6, 2.6, -6.95); W.scene.add(win1);
 const frame = new THREE.Mesh(new THREE.TorusGeometry(1.15, .08, 12, 48), W.mat(0x8a8e98, { metalness: .8 })); frame.position.copy(win1.position); W.scene.add(frame);
 const rail = W.mat(0xe0b040, { metalness: .3, roughness: .5 });
-for (const [x, z, ry] of [[-4.4, 0, 0], [4.4, 0, 0], [0, -4.4, Math.PI / 2]]) { const r = new THREE.Mesh(new THREE.CylinderGeometry(.04, .04, 6, 10), rail); r.rotation.z = Math.PI / 2; r.rotation.y = ry + Math.PI / 2; r.position.set(x, 1.0, z); W.scene.add(r); }
+for (const [x, z, ry] of [[-4.9, -1, 0], [4.9, -1, 0], [0, -6.9, Math.PI / 2]]) { const r = new THREE.Mesh(new THREE.CylinderGeometry(.04, .04, 6, 10), rail); r.rotation.z = Math.PI / 2; r.rotation.y = ry + Math.PI / 2; r.position.set(x, 1.0, z); W.scene.add(r); }
 // floating clutter (drifting)
 const pen = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .5, 10), W.mat(0x2a5ad0, { metalness: .2 })); W.scene.add(pen);
 const note = new THREE.Mesh(new THREE.PlaneGeometry(.3, .3), W.mat(0xf5e070, { metalness: 0, side: THREE.DoubleSide })); W.scene.add(note);

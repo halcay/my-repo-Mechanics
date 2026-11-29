@@ -1,0 +1,268 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums;text-align:center}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.ticks i.hot{background:#ff6a4a;height:10px}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="-90" max="90" step=".5" value="0"><span id="tl">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const W = world({
+  title: "Mohr's Circle", line: 'drag the sticky note to turn it · drag the yellow handles to load the part · drag the dot on the board · 1–5 cases',
+  eq: "$$\\sigma_{x'}=\\frac{\\sigma_x+\\sigma_y}2+\\frac{\\sigma_x-\\sigma_y}2\\cos2\\theta+\\tau_{xy}\\sin2\\theta$$$$\\tau_{x'y'}=-\\frac{\\sigma_x-\\sigma_y}2\\sin2\\theta+\\tau_{xy}\\cos2\\theta$$$$C=\\frac{\\sigma_x+\\sigma_y}2,\\quad R=\\sqrt{\\Big(\\frac{\\sigma_x-\\sigma_y}2\\Big)^2+\\tau_{xy}^2},\\quad \\sigma_{1,2}=C\\pm R,\\quad \\tan2\\theta_p=\\frac{2\\tau_{xy}}{\\sigma_x-\\sigma_y}$$$$\\sigma_{vM}=\\sqrt{\\sigma_x^2-\\sigma_x\\sigma_y+\\sigma_y^2+3\\tau_{xy}^2},\\qquad \\text{shaft: }\\sigma=\\frac{32M}{\\pi d^3},\\ \\tau=\\frac{16T}{\\pi d^3}$$",
+  notes: "<b>in the world</b> · the same stress state looks different on every cut through it, and materials fail on the cut that suits them: ductile steel slips along planes of maximum shear (45° to the pull, the Lüders bands on a pulled strip), chalk and cast iron crack across the largest tension (twisted chalk breaks on a 45° helix). Pressure vessels and drink cans carry hoop stress pr/t, twice the axial pr/2t, which is why an overfilled can or a frozen sausage splits lengthwise. Preset P: a drive shaft Ø50 mm in S355 under bending M = 1.5 kN·m and torque T = 2.0 kN·m at the outer fibre: σ = 122.2 MPa, τ = 81.5 MPa, von Mises 186.7 MPa → utilisation 0.53. The inspector line uses von Mises against f<sub>y</sub> (ductile) or largest principal stress against tensile strength (chalk).<br>The rotated stresses come from the tensor transform σ' = RσRᵀ, cross-checked against the double-angle formulas and the circle. Plane stress, sign convention: tension +, τ<sub>xy</sub> + on the +x face toward +y, θ counter-clockwise seen from above; the board plots τ positive downward so the dot turns the same way as the note, at twice the angle. The note's deformation uses Hooke's law (E = 200 GPa, ν = 0.3), exaggerated for view.",
+  params: { sx: { v: 120, min: -300, max: 300, step: .1, label: 'σx', unit: 'MPa' }, sy: { v: 0, min: -300, max: 300, step: .1, label: 'σy', unit: 'MPa' }, txy: { v: 0, min: -300, max: 300, step: .1, label: 'τxy', unit: 'MPa' } },
+  plots: [{ label: "σx', σy', τx'y' (MPa) as the note turns", keys: ['sxp', 'syp', 'txp'] }],
+  cam: [.4, 3.1, 3.3], target: [0, .5, -.35], integrator: null,
+  onParam: () => { changed(); },
+  reset: () => setCase(ci),
+});
+const { P } = W;
+
+// ---------- discoveries, score, sound ----------
+const PAGE = 'mohr', DISC = { pure: 'pure shear, turned 45°, is pure tension and compression', point: 'equal pull both ways: the circle shrinks to a point', max45: 'maximum shear sits 45° from the principal axes', double: 'half a turn of the note is a full lap on the circle', square: 'on the principal axes the note stays square', can: 'a can wall carries twice the stress around as along', helix: 'twisted chalk cracks on a 45° helix', curl: 'the sticky note curls up' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); blip(1320, .25); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); setTimeout(() => W.toast('found · ' + DISC[id]), 900); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- cases ----------
+const SH = { d: .05, M: 1500, T: 2000 }; SH.s = 32 * SH.M / (Math.PI * SH.d ** 3) / 1e6; SH.t = 16 * SH.T / (Math.PI * SH.d ** 3) / 1e6;
+const CASES = [
+  { name: 'steel strip, pulled', body: 'plate', sx: 120, sy: 0, txy: 0, fy: 355, mat: 'S355' },
+  { name: 'chalk, twisted', body: 'chalk', sx: 0, sy: 0, txy: 1.2, ft: 2.0, mat: 'chalk (tension ≈ 2 MPa)' },
+  { name: 'soda can wall, 6.2 bar', body: 'can', sx: .62 * 33 / (2 * .1), sy: .62 * 33 / .1, txy: 0, fy: 285, mat: 'Al 3004-H19' },
+  { name: 'sheet, equal pull both ways', body: 'plate', sx: 80, sy: 80, txy: 0, fy: 355, mat: 'S355' },
+  { name: 'drive shaft Ø50, bending + torsion', body: 'shaft', sx: SH.s, sy: 0, txy: SH.t, fy: 355, mat: 'S355' },
+];
+let ci = 0, C = CASES[0], th = 0, chalkBroken = false, turned = 0, hidden = false, puzzle = null;
+
+// ---------- scene ----------
+W.floor.material.color.set(0x16151c); W.grid.visible = false;
+const M_ = (c, o = {}) => W.mat(c, { metalness: .3, roughness: .5, ...o });
+const H = .52; // top surface height
+const table = new THREE.Mesh(new THREE.BoxGeometry(3.2, .06, 2.4), M_(0x4a3424, { metalness: 0, roughness: .85 })); table.position.y = .05; table.receiveShadow = true; W.scene.add(table);
+const plate = new THREE.Mesh(new THREE.BoxGeometry(2, .04, 2), M_(0x8a929c, { metalness: .7, roughness: .35 })); plate.position.y = H - .02; plate.castShadow = plate.receiveShadow = true; W.scene.add(plate);
+const plateStand = new THREE.Mesh(new THREE.BoxGeometry(1.6, H - .1, 1.6), M_(0x2a2a34)); plateStand.position.y = (H - .1) / 2 + .08; W.scene.add(plateStand);
+const cyl = (r, L, c, o) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L, 48), M_(c, o)); m.rotation.z = Math.PI / 2; m.position.y = H - r; m.castShadow = true; W.scene.add(m); return m; };
+const chalk = cyl(.34, 2.4, 0xf4f0e8, { metalness: 0, roughness: .95 }), shaft = cyl(.34, 2.8, 0x9aa2ae, { metalness: .85, roughness: .25 });
+const can = new THREE.Mesh(new THREE.CylinderGeometry(.42, .42, 2.2, 48), M_(0xc8303a, { metalness: .6, roughness: .3 })); can.rotation.z = Math.PI / 2; can.position.y = H - .42; can.castShadow = true; W.scene.add(can);
+const crackLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: 0x222222 })); W.scene.add(crackLine); crackLine.visible = false;
+// world (u, v) in the stress plane → (x, y, z) = (u, H, −v)
+const wv = (u, v, y = H + .004) => new THREE.Vector3(u, y, -v);
+// sticky note
+const a = .32, noteGeo = new THREE.BufferGeometry(); const npos = new Float32Array(4 * 3); noteGeo.setAttribute('position', new THREE.BufferAttribute(npos, 3)); noteGeo.setIndex([0, 1, 2, 0, 2, 3]);
+const note = new THREE.Mesh(noteGeo, new THREE.MeshStandardMaterial({ color: 0xf7e36a, roughness: .8, side: THREE.DoubleSide, emissive: 0x2a2400 })); note.castShadow = true; note.frustumCulled = false; W.scene.add(note);
+const edge = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x6a5a10 })); edge.frustumCulled = false; W.scene.add(edge);
+const axisL = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x8a6a10 })); axisL.frustumCulled = false; W.scene.add(axisL);
+const tab = new THREE.Mesh(new THREE.CylinderGeometry(.045, .045, .02, 20), M_(0xf5e6c0, { emissive: 0x3a3420 })); tab.userData.note = true; note.userData.note = true; W.scene.add(tab);
+const arrows = [], arrow = c => { const h = new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), .1, c, .06, .04); W.scene.add(h); arrows.push(h); return h; };
+const nA = [0, 1, 2, 3].map(() => arrow(0x8fb8ff)), tA = [0, 1, 2, 3].map(() => arrow(0xffb38f));
+const loadA = { sx: [arrow(0x9aa0b0), arrow(0x9aa0b0)], sy: [arrow(0x9aa0b0), arrow(0x9aa0b0)], t: [0, 1, 2, 3].map(() => arrow(0x9aa0b0)) };
+const hMat = M_(0xf5e6c0, { emissive: 0x4a4020 }), mkH = k => { const m = new THREE.Mesh(new THREE.SphereGeometry(.06, 16, 12), hMat); m.userData.h = k; W.scene.add(m); return m; };
+const hand = { sx: mkH('sx'), sy: mkH('sy'), txy: mkH('txy') };
+// Mohr board
+const bcv = document.createElement('canvas'); bcv.width = 640; bcv.height = 512; const bg = bcv.getContext('2d'); const btex = new THREE.CanvasTexture(bcv); btex.colorSpace = THREE.SRGBColorSpace;
+const board = new THREE.Mesh(new THREE.PlaneGeometry(2, 1.6), new THREE.MeshBasicMaterial({ map: btex })); board.position.set(0, 1.55, -1.45); board.rotation.x = -.18; W.scene.add(board);
+const bframe = new THREE.Mesh(new THREE.BoxGeometry(2.08, 1.68, .04), M_(0x1a1a22)); bframe.position.copy(board.position); bframe.rotation.x = -.18; bframe.translateZ(-.025); W.scene.add(bframe);
+
+// ---------- stress math ----------
+const st = () => ({ sx: P.sx, sy: P.sy, t: P.txy });
+function rot(s, q) { const c = Math.cos(2 * q), n = Math.sin(2 * q), m = (s.sx + s.sy) / 2, d = (s.sx - s.sy) / 2; return { sx: m + d * c + s.t * n, sy: m - d * c - s.t * n, t: -d * n + s.t * c }; }
+function rotT(s, q) { // tensor: σ' = R σ Rᵀ with rows of R = e_x', e_y'
+  const c = Math.cos(q), n = Math.sin(q), R = [[c, n], [-n, c]], S = [[s.sx, s.t], [s.t, s.sy]];
+  const RS = R.map(r => [r[0] * S[0][0] + r[1] * S[1][0], r[0] * S[0][1] + r[1] * S[1][1]]);
+  const o = RS.map(r => R.map(q2 => r[0] * q2[0] + r[1] * q2[1])); return { sx: o[0][0], sy: o[1][1], t: o[0][1] };
+}
+const circ = s => { const Cc = (s.sx + s.sy) / 2, R = Math.hypot((s.sx - s.sy) / 2, s.t); return { C: Cc, R, s1: Cc + R, s2: Cc - R, tp: .5 * Math.atan2(2 * s.t, s.sx - s.sy) }; };
+const vm = s => Math.sqrt(s.sx * s.sx - s.sx * s.sy + s.sy * s.sy + 3 * s.t * s.t);
+const deg = r => r * 180 / Math.PI, wrap90 = x => ((x + 90) % 180 + 180) % 180 - 90;
+
+// ---------- case / state ----------
+const sl = document.getElementById('sl'), tl = document.getElementById('tl'), ticksEl = document.getElementById('ticks');
+function setTicks() { ticksEl.innerHTML = ''; const k = circ(st()); const marks = [[wrap90(deg(k.tp)), 1], [wrap90(deg(k.tp) + 45), 0], [wrap90(deg(k.tp) - 45), 0]]; for (let v = -90; v <= 90; v += 15) marks.push([v, 2]); for (const [v, h] of marks) { const i = document.createElement('i'); if (h === 1) i.className = 'hot'; if (h === 2) i.style.opacity = .4; i.style.left = (v + 90) / 180 * 100 + '%'; ticksEl.appendChild(i); } }
+function setCase(i) {
+  ci = i; C = CASES[i]; W.setParam('sx', +C.sx.toFixed(1)); W.setParam('sy', +C.sy.toFixed(1)); W.setParam('txy', +C.txy.toFixed(1));
+  plate.visible = plateStand.visible = C.body === 'plate'; chalk.visible = C.body === 'chalk'; shaft.visible = C.body === 'shaft'; can.visible = C.body === 'can';
+  chalkBroken = false; crackLine.visible = false; puzzle = null; hidden = false; setTheta(0); changed();
+  if (C.body === 'can') found('can');
+  W.toast(C.name);
+}
+function changed() { setTicks(); W.clear(); if (C.body === 'plate' && Math.abs(P.sx - P.sy) < .5 && Math.abs(P.txy) < .5 && Math.abs(P.sx) > 1) found('point'); }
+let lastSnapT = 0;
+function setTheta(d, snapSnd) { const prev = th; th = wrap90(d) * Math.PI / 180; turned += Math.abs(wrap90(deg(th - prev))); sl.value = deg(th); if (turned >= 180) found('double'); }
+function snapTheta(d) { // snap to principal, max shear, and 15° marks
+  const k = circ(st()), cands = [deg(k.tp), deg(k.tp) + 45, deg(k.tp) - 45, deg(k.tp) + 90]; for (let v = -90; v <= 90; v += 15) cands.push(v);
+  let best = d, bd = 2.5; for (const c of cands) { const dd = Math.abs(wrap90(c - d)); if (dd < bd) { bd = dd; best = c; } }
+  if (best !== d) { setTheta(best); blip(700, .05); if (Math.random() < .025) curlUp(); afterSnap(); } else setTheta(d);
+}
+function afterSnap() {
+  const s = rot(st(), th), k = circ(st());
+  if (k.R > 1e-6 && Math.abs(s.t) < 1e-6 * k.R + 1e-9) { found('square'); if (ci === 1 && Math.abs(Math.abs(deg(th)) - 45) < .1) found('pure'); }
+  if (k.R > 1e-6 && Math.abs(Math.abs(s.t) - k.R) < 1e-6 * k.R) found('max45');
+}
+let curlT = 0; function curlUp() { curlT = 3; found('curl'); }
+
+// ---------- pointer ----------
+let drg = null;
+const hz = new THREE.Plane(new THREE.Vector3(0, 1, 0), -H);
+W.drag(() => [note, tab, board, hand.sx, hand.sy, hand.txy], {
+  plane: h => h.object === board ? new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 0, 1).applyQuaternion(board.quaternion), board.position) : hz,
+  start: h => {
+    const o = h.object; turned = 0;
+    if (o === board) drg = { board: true }; else if (o.userData.h) drg = { h: o.userData.h, p0: h.point.clone(), v0: P[o.userData.h] };
+    else drg = { note: true, off: Math.atan2(-h.point.z, h.point.x) - th };
+    if (drg.board) boardTo(h.point);
+  },
+  move: p => {
+    if (!drg) return;
+    if (drg.note) setTheta(deg(Math.atan2(-p.z, p.x) - drg.off));
+    else if (drg.board) boardTo(p);
+    else { const sc = scale() * 1.2, du = p.x - drg.p0.x, dv = -(p.z - drg.p0.z); const v = drg.h === 'sx' ? du : drg.h === 'sy' ? dv : dv; W.setParam(drg.h, +(drg.v0 + v * sc).toFixed(C.body === 'chalk' ? 2 : 1)); changed(); }
+  },
+  end: () => { if (drg && (drg.note || drg.board)) snapTheta(deg(th)); drg = null; },
+});
+function boardTo(p) {
+  const loc = board.worldToLocal(p.clone()), px = (loc.x / 2 + .5) * 640, py = (.5 - loc.y / 1.6) * 512, B = bmap();
+  const sg = (px - B.ox) / B.k, tg = (py - B.oy) / B.k, k = circ(st()); if (k.R < 1e-9) return;
+  const phi = Math.atan2(-tg, sg - k.C); setTheta(deg((phi + 2 * k.tp) / 2));
+}
+sl.oninput = () => setTheta(+sl.value);
+sl.onchange = () => snapTheta(+sl.value);
+
+// ---------- keyboard ----------
+CASES.forEach((c, i) => W.key(String(i + 1), c.name, () => setCase(i)));
+W.key('ArrowLeft', 'turn the note −1°', () => snapStep(-1));
+W.key('ArrowRight', 'turn the note +1°', () => snapStep(1));
+W.key(',', 'turn −15°', () => snapTheta(deg(th) - 15));
+W.key('.', 'turn +15°', () => snapTheta(deg(th) + 15));
+W.key('a', 'snap to the principal axes', () => { setTheta(deg(circ(st()).tp)); blip(700, .05); afterSnap(); });
+W.key('s', 'snap to maximum shear', () => { setTheta(deg(circ(st()).tp) + 45); blip(700, .05); afterSnap(); });
+W.key('ArrowUp', 'more torque / shear', () => { W.setParam('txy', +(P.txy + scale() * .02).toFixed(2)); changed(); });
+W.key('ArrowDown', 'less torque / shear', () => { W.setParam('txy', +(P.txy - scale() * .02).toFixed(2)); changed(); });
+W.key('k', 'puzzle: find the principal direction blind', startPuzzle);
+W.key('Enter', 'lock the answer', lockPuzzle);
+W.key('c', 'hide / show the circle', () => { hidden = !hidden; });
+W.key('p', 'preset: drive shaft, M 1.5 kN·m + T 2 kN·m', () => setCase(4));
+function snapStep(d) { setTheta(deg(th) + d); const k = circ(st()); if (Math.abs(wrap90(deg(th) - deg(k.tp))) < .6) { setTheta(deg(k.tp)); blip(700, .05); afterSnap(); } }
+
+// ---------- game ----------
+function startPuzzle() {
+  ci = 0; C = CASES[0]; plate.visible = plateStand.visible = true; chalk.visible = shaft.visible = can.visible = false; crackLine.visible = false;
+  const q = { sx: Math.round(rnd(-150, 200)), sy: Math.round(rnd(-150, 200)), t: Math.round(rnd(-120, 120)) };
+  W.setParam('sx', q.sx); W.setParam('sy', q.sy); W.setParam('txy', q.t); changed(); setTheta(0); hidden = true; puzzle = { t0: performance.now() };
+  W.toast('turn the note until it carries only the largest pull, then enter');
+}
+function lockPuzzle() {
+  if (!puzzle) return; const k = circ(st()), err = Math.abs(wrap90(deg(th) - deg(k.tp))), secs = (performance.now() - puzzle.t0) / 1000;
+  hidden = false; puzzle = null;
+  if (err < 5) win(Math.max(5, Math.round(25 - 4 * err + Math.max(0, 10 - secs))), `${err.toFixed(1)}° off the principal axis`); else W.toast(`${err.toFixed(1)}° off · θ_p = ${deg(k.tp).toFixed(1)}°`);
+}
+
+// ---------- drawing ----------
+function scale() { const k = circ(st()); return Math.max(Math.abs(k.s1), Math.abs(k.s2), k.R, C.body === 'chalk' ? .5 : 5); }
+function bmap() { const k = circ(st()), m = Math.max(Math.abs(k.s1), Math.abs(k.s2), 1e-6) * 1.25; const kk = 280 / m; return { k: kk, ox: 320, oy: 270 }; }
+function drawBoard(s, k) {
+  const g = bg, B = bmap(), X = x => B.ox + x * B.k, Y = y => B.oy + y * B.k; g.fillStyle = '#f2f0e8'; g.fillRect(0, 0, 640, 512);
+  g.strokeStyle = '#00000044'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(10, B.oy); g.lineTo(630, B.oy); g.moveTo(B.ox, 40); g.lineTo(B.ox, 505); g.stroke();
+  g.fillStyle = '#444'; g.font = '17px sans-serif'; g.fillText('σ', 612, B.oy - 8); g.fillText('τ (down +)', B.ox + 8, 505); g.fillText(C.name, 14, 26);
+  if (!hidden) {
+    g.strokeStyle = '#2a4a8a'; g.lineWidth = 3; g.beginPath(); g.arc(X(k.C), Y(0), Math.max(1, k.R * B.k), 0, 7); g.stroke();
+    g.fillStyle = '#2a4a8a'; for (const [v, n] of [[k.s1, 'σ₁'], [k.s2, 'σ₂']]) { g.beginPath(); g.arc(X(v), Y(0), 5, 0, 7); g.fill(); g.fillText(`${n} ${v.toPrecision(3)}`, X(v) - 30, Y(0) - 10 + (n === 'σ₂' ? 30 : 0)); }
+    const sxy = { x: X(s.sx), y: Y(s.t) }, syy = { x: X(s.sy), y: Y(-s.t) };
+    g.strokeStyle = '#c87a20'; g.lineWidth = 2; g.beginPath(); g.moveTo(sxy.x, sxy.y); g.lineTo(syy.x, syy.y); g.stroke();
+    g.fillStyle = '#c87a20'; g.beginPath(); g.arc(sxy.x, sxy.y, 10, 0, 7); g.fill(); g.fillStyle = '#7a6a60'; g.beginPath(); g.arc(syy.x, syy.y, 7, 0, 7); g.fill();
+    g.fillStyle = '#c87a20'; g.fillText(`x' (${s.sx.toPrecision(3)}, ${s.t.toPrecision(3)})`, Math.min(500, sxy.x + 12), sxy.y - 12); g.fillStyle = '#7a6a60'; g.fillText("y'", syy.x + 10, syy.y + 18);
+    g.strokeStyle = '#c87a2088'; g.beginPath(); g.arc(X(k.C), Y(0), 36, 0, -(2 * (th - k.tp)), 2 * (th - k.tp) > 0); g.stroke();
+    g.fillStyle = '#555'; g.fillText(`2θ = ${(2 * deg(th)).toFixed(1)}°`, 14, 50);
+  } else { g.fillStyle = '#777'; g.font = '22px sans-serif'; g.fillText('circle hidden · find σ₁ by turning the note', 120, 140); }
+  btex.needsUpdate = true;
+}
+function placeArrow(h, o, dir, mag, sc, gap = .03) { // tension: away from o, compression: pointing at o
+  const L = Math.min(.6, Math.abs(mag) * sc); if (L < .015) { h.visible = false; return; } h.visible = true;
+  if (mag >= 0) { h.position.copy(o).addScaledVector(dir, gap); h.setDirection(dir); } else { h.position.copy(o).addScaledVector(dir, gap + L); h.setDirection(dir.clone().negate()); }
+  h.setLength(L, Math.min(.07, L * .45), Math.min(.045, L * .3));
+}
+const E = 200e3, nu = .3;
+let lastT = 0, tAcc = 0, lastRec = null;
+setCase(0);
+const idleT = new Drift(-90, 90, 5, 14); let idleNext = 0;
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { setTheta(idleT.update(dt)); if (W.t > idleNext) { idleNext = W.t + rnd(18, 35); setCase(Math.floor(Math.random() * CASES.length)); } }
+  const s0 = st(), s = rot(s0, th), k = circ(s0), sc = .45 / scale(), c = Math.cos(th), n = Math.sin(th);
+  // deformed note corners (strain exaggerated)
+  const eu = (s0.sx - nu * s0.sy) / E, ev = (s0.sy - nu * s0.sx) / E, euv = (1 + nu) * s0.t / E, emx = Math.max(1e-12, Math.abs((eu + ev) / 2) + Math.hypot((eu - ev) / 2, euv)), kx = .12 / emx * Math.min(1, scale() / (C.body === 'chalk' ? 2 : 150));
+  const corners = [[-a, -a], [a, -a], [a, a], [-a, a]].map(([x, y]) => { const u = x * c - y * n, v = x * n + y * c; return [u + kx * (eu * u + euv * v), v + kx * (euv * u + ev * v)]; });
+  if (curlT > 0) curlT -= dt;
+  corners.forEach(([u, v], i) => { const lift = i === 2 && curlT > 0 ? .12 * Math.sin(Math.min(1, curlT) * Math.PI / 2) : 0; npos.set([u, H + .006 + lift, -v], i * 3); });
+  noteGeo.attributes.position.needsUpdate = true; noteGeo.computeVertexNormals(); noteGeo.computeBoundingSphere();
+  edge.geometry.setFromPoints(corners.map(([u, v]) => wv(u, v, H + .008)));
+  axisL.geometry.setFromPoints([wv(0, 0, H + .01), wv(a * .8 * c, a * .8 * n, H + .01)]);
+  tab.position.copy(wv(a * 1.15 * c - a * .0 * n, a * 1.15 * n, H + .01));
+  // arrows on the note faces
+  const ex = new THREE.Vector3(c, 0, -n), ey = new THREE.Vector3(-n, 0, -c), ctr = wv(0, 0, H + .03);
+  const faces = [[ex, ey, s.sx], [ex.clone().negate(), ey.clone().negate(), s.sx], [ey, ex.clone().negate(), s.sy], [ey.clone().negate(), ex, s.sy]];
+  faces.forEach(([nrm, tg, sg], i) => {
+    const mid = ctr.clone().addScaledVector(nrm, a);
+    placeArrow(nA[i], mid, nrm, sg, sc * .7, .04);
+    // shear: on +x' face toward +y'; on +y' face toward +x'
+    const tdir = i < 2 ? ey.clone().multiplyScalar(i === 0 ? 1 : -1) : ex.clone().multiplyScalar(i === 2 ? 1 : -1);
+    const L = Math.min(.5, Math.abs(s.t) * sc * .7); if (L < .015) tA[i].visible = false; else { tA[i].visible = true; const d2 = s.t >= 0 ? tdir : tdir.clone().negate(); tA[i].position.copy(mid).addScaledVector(nrm, .05).addScaledVector(d2, -L / 2); tA[i].setDirection(d2); tA[i].setLength(L, Math.min(.07, L * .4), Math.min(.045, L * .3)); }
+  });
+  // load arrows on the part + handles
+  const R0 = C.body === 'plate' ? 1.02 : 1.15;
+  placeArrow(loadA.sx[0], wv(R0, 0, H + .03), new THREE.Vector3(1, 0, 0), s0.sx, sc * .6); placeArrow(loadA.sx[1], wv(-R0, 0, H + .03), new THREE.Vector3(-1, 0, 0), s0.sx, sc * .6);
+  const showY = C.body === 'plate' || C.body === 'can';
+  if (showY) { placeArrow(loadA.sy[0], wv(0, R0, H + .03), new THREE.Vector3(0, 0, -1), s0.sy, sc * .6); placeArrow(loadA.sy[1], wv(0, -R0, H + .03), new THREE.Vector3(0, 0, 1), s0.sy, sc * .6); } else loadA.sy.forEach(h => h.visible = false);
+  [[R0, 0, 0, 1], [-R0, 0, 0, -1], [0, R0, 1, 0], [0, -R0, -1, 0]].forEach(([u, v, du, dv], i) => { const h = loadA.t[i], L = Math.min(.5, Math.abs(s0.t) * sc * .6); if (L < .015 || (!showY && i > 1)) { h.visible = false; return; } h.visible = true; const sgn = Math.sign(s0.t); const d = new THREE.Vector3(du * sgn, 0, -dv * sgn); h.position.copy(wv(u + (u ? Math.sign(u) * .12 : 0), v + (v ? Math.sign(v) * .12 : 0), H + .03)).addScaledVector(d, -L / 2); h.setDirection(d); h.setLength(L, Math.min(.07, L * .4), Math.min(.045, L * .3)); });
+  hand.sx.position.copy(wv(R0 + .1 + Math.min(.6, Math.abs(s0.sx) * sc * .6) * (s0.sx >= 0 ? 1 : 0) + .03, 0, H + .03));
+  hand.sy.visible = showY; hand.sy.position.copy(wv(0, R0 + .1 + Math.min(.6, Math.abs(s0.sy) * sc * .6) * (s0.sy >= 0 ? 1 : 0) + .03, H + .03));
+  hand.txy.position.copy(wv(R0 + .25, .45 + s0.t * sc * .3, H + .03));
+  // chalk failure: largest principal tension
+  if (C.body === 'chalk' && !chalkBroken && k.s1 >= C.ft) {
+    chalkBroken = true; const q = k.tp + Math.PI / 2, L = 1.2; crackLine.geometry.setFromPoints([wv(-L * Math.cos(q), -L * Math.sin(q), H + .012), wv(L * Math.cos(q), L * Math.sin(q), H + .012)]); crackLine.visible = true;
+    blip(2000, .1, .08, 'square'); W.toast(`cracked across σ₁ = ${k.s1.toFixed(2)} MPa, at ${deg(q).toFixed(0)}° to the axis`); if (Math.abs(Math.abs(wrap90(deg(q))) - 45) < 5) found('helix');
+  }
+  if ((tAcc += dt) > .05) { tAcc = 0; drawBoard(s, k); }
+  if (lastRec !== th + s0.sx + s0.sy + s0.t) { lastRec = th + s0.sx + s0.sy + s0.t; W.record({ t: W.t, theta: deg(th), sxp: s.sx, syp: s.sy, txp: s.t }); }
+  // readouts
+  const v = vm(s0), u = C.ft ? k.s1 / C.ft : v / C.fy;
+  goal(puzzle ? 'blind: turn the note onto σ₁ (only the biggest pull, no shear) · enter' : `${C.name} · k for a blind puzzle`);
+  tl.textContent = `θ ${deg(th).toFixed(1)}° · σx' ${s.sx.toPrecision(3)} · τ ${s.t.toPrecision(3)} MPa · ${C.ft ? 'σ₁/f_t' : 'σ_vM/f_y'} ${u.toFixed(2)} · ${u <= 1 ? 'pass' : 'fail'}`;
+  if (Math.floor(W.t * 4) !== Math.floor((W.t - dt) * 4)) {
+    const sT = rotT(s0, th), ang = 2 * (th - k.tp), pc = { sx: k.C + k.R * Math.cos(ang), t: -k.R * Math.sin(ang) };
+    const vmP = Math.sqrt(k.s1 * k.s1 - k.s1 * k.s2 + k.s2 * k.s2), tres = Math.max(Math.abs(k.s1 - k.s2), Math.abs(k.s1), Math.abs(k.s2));
+    const ok = (x, y) => Math.abs(x - y) < 1e-9 * (1 + Math.abs(y)) ? '✓' : '✗';
+    let sh = ''; if (C.body === 'shaft') sh = `\nshaft Ø${SH.d * 1000} mm: σ = 32M/πd³ = ${SH.s.toFixed(1)} MPa, τ = 16T/πd³ = ${SH.t.toFixed(1)} MPa`;
+    if (C.body === 'can') sh = `\ncan p = 0.62 MPa, r = 33 mm, t = 0.10 mm: hoop pr/t = ${(.62 * 33 / .1).toFixed(1)} MPa, axial pr/2t = ${(.62 * 33 / .2).toFixed(1)} MPa`;
+    W.check(`state σx = ${s0.sx.toFixed(2)}, σy = ${s0.sy.toFixed(2)}, τxy = ${s0.t.toFixed(2)} MPa, θ = ${deg(th).toFixed(2)}°
+tensor RσRᵀ:   σx' ${sT.sx.toFixed(4)}  σy' ${sT.sy.toFixed(4)}  τ' ${sT.t.toFixed(4)}
+double angle:  σx' ${s.sx.toFixed(4)} ${ok(s.sx, sT.sx)}  σy' ${s.sy.toFixed(4)} ${ok(s.sy, sT.sy)}  τ' ${s.t.toFixed(4)} ${ok(s.t, sT.t)}
+circle point:  σ ${pc.sx.toFixed(4)} ${ok(pc.sx, sT.sx)}  τ ${pc.t.toFixed(4)} ${ok(pc.t, sT.t)}
+invariant σx'+σy' = ${(s.sx + s.sy).toFixed(4)} (σx+σy = ${(s0.sx + s0.sy).toFixed(4)})
+C = ${k.C.toFixed(3)}, R = ${k.R.toFixed(3)}, σ₁ = ${k.s1.toFixed(3)}, σ₂ = ${k.s2.toFixed(3)} MPa, θp = ${deg(k.tp).toFixed(2)}°, τmax = ${k.R.toFixed(3)} MPa at θp ± 45°
+von Mises: components ${v.toFixed(3)}, principal ${vmP.toFixed(3)} ${ok(v, vmP)} · Tresca ${tres.toFixed(3)} MPa${sh}
+inspector (${C.mat}): ${C.ft ? `σ₁/f_t = ${(k.s1 / C.ft).toFixed(2)}` : `σ_vM/f_y = ${(v / C.fy).toFixed(2)} · Tresca/f_y = ${(tres / C.fy).toFixed(2)}`} · ${u <= 1 ? 'pass' : 'FAIL'}`);
+  }
+});
+</script></body></html>

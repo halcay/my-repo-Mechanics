@@ -99,6 +99,22 @@ const snd = W.addBtn('♪', 'hear the selected listener', () => {
 });
 snd.style.opacity = .6;
 
+// ---------- keyboard ----------
+[0, 1].forEach(i => W.key(String(i + 1), `listen through listener ${i + 1}`, () => selectObs(i)));
+const kmove = (dx, dz) => { const p = obs[sel].m.position; p.set(Math.max(-14, Math.min(14, p.x + dx)), .4, Math.max(-9, Math.min(9, p.z + dz))); };
+W.key('ArrowLeft', 'move the selected listener left', () => kmove(-.4, 0));
+W.key('ArrowRight', 'move the selected listener right', () => kmove(.4, 0));
+W.key('ArrowUp', 'move the selected listener away', () => kmove(0, -.4));
+W.key('ArrowDown', 'move the selected listener closer', () => kmove(0, .4));
+W.key('Space', 'glide to mach 1 (sound barrier)', () => { glide = 1; });
+const PATHS = [['circle', () => setPath(Array.from({ length: 64 }, (_, i) => [5 * Math.cos(i / 64 * 2 * Math.PI), 4 * Math.sin(i / 64 * 2 * Math.PI)]), true)],
+  ['figure eight', () => setPath(Array.from({ length: 96 }, (_, i) => { const a = i / 96 * 2 * Math.PI; return [6 * Math.sin(a), 3.5 * Math.sin(2 * a)]; }), true)],
+  ['zig-zag', () => setPath([[-8, -3], [-4, 3], [0, -3], [4, 3], [8, -3]], false)]];
+let kp = -1;
+W.key('p', 'next drawn path (circle, eight, zig-zag)', () => { kp = (kp + 1) % PATHS.length; PATHS[kp][1](); W.toast(PATHS[kp][0]); });
+W.key('t', 'straight track', () => { kp = -1; straight(); });
+W.key('s', 'sound on/off', () => snd.onclick());
+
 const vd = new Drift(.3, 5, 8, 20);
 const thAvg = o => (o.fTh > 0 && o.fThPrev > 0) ? 2 / (1 / o.fTh + 1 / o.fThPrev) : NaN;
 let prevX = src.position.x, prevZ = 0, svx = 0, svz = 0;

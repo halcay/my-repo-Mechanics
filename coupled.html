@@ -73,6 +73,19 @@ W.drag(() => [...bobs.slice(0, N), ...knobHits.slice(0, N), ...(N === 2 ? [ghost
   },
 });
 
+// ---------- keyboard ----------
+let ksel = 0;
+[0, 1, 2].forEach(i => W.key(String(i + 1), `select bob ${i + 1}`, () => { if (i >= N) { W.toast('only two pendulums — press N'); return; } ksel = i; W.toast(`bob ${i + 1}`); }));
+const kswing = d => { ksel = Math.min(ksel, N - 1); y[ksel] = cl(y[ksel] + d, -.6, .6); maxErr = 0; W.clear(); rebase(); };
+W.key('ArrowLeft', 'swing the selected bob left', () => kswing(-.05));
+W.key('ArrowRight', 'swing the selected bob right', () => kswing(.05));
+W.key('Space', 'push the selected bob', () => { ksel = Math.min(ksel, N - 1); y[N + ksel] += .5 * (ksel === N - 1 ? -1 : 1); rebase(); });
+const kslide = d => { const s = cl(sFrac() + d, .08, 1); W.setParam('kap', +(KMAX * s * s).toFixed(3)); rebase(); W.toast(`κ = ${P.kap.toFixed(2)} s⁻²`); };
+W.key('ArrowUp', 'slide the spring up (weaker coupling)', () => kslide(-.04));
+W.key('ArrowDown', 'slide the spring down (stronger coupling)', () => kslide(.04));
+W.key('n', 'two or three pendulums', () => nb.onclick());
+W.key('s', 'sound on/off', () => snd.onclick());
+
 let idleT = 0;
 W.run(dt => {
   if (W.idle && (idleT += dt) > 40) { idleT = 0; if (Math.random() < .3) setN(N === 2 ? 3 : 2), nb.textContent = N === 2 ? '3' : '2'; W.setParam('kap', +(.1 + Math.random() * .8).toFixed(2)); reset(.15 + Math.random() * .2, Math.random() < .5 ? 0 : N - 1); }

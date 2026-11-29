@@ -145,6 +145,21 @@ W.drag([bob1, bob2], {
 
 W.addBtn('fan', 'spawn 100 ghosts from the current state', () => { gs.value = NG >= 100 ? 0 : 3; refan(); });
 
+// ---------- keyboard: pick an arm, swing it with ← →, Space lets go ----------
+let kSel = 1, kTurn = 0;
+const kHint = () => W.toast(`arm ${kSel} selected · ← → to pose · Space to release`);
+W.key('1', 'select the upper arm', () => { kSel = 1; kHint(); });
+W.key('2', 'select the lower arm', () => { kSel = 2; kHint(); });
+W.key('ArrowLeft', 'swing the selected arm left (hold)', on => { kTurn = on ? -1 : kTurn === -1 ? 0 : kTurn; if (on) { dragging = kSel; S[2] = S[3] = 0; } }, true);
+W.key('ArrowRight', 'swing the selected arm right (hold)', on => { kTurn = on ? 1 : kTurn === 1 ? 0 : kTurn; if (on) { dragging = kSel; S[2] = S[3] = 0; } }, true);
+W.key('Space', 'release (from the pose, or a fresh random throw)', () => {
+  kTurn = 0;
+  if (dragging) { dragging = null; release(S[0], S[1], 0, 0); }
+  else release(rnd(.4, 1) * Math.PI * (Math.random() < .5 ? 1 : -1), rnd(-1, 1) * Math.PI, 0, 0);
+});
+W.key('f', 'fan of 100 ghosts on / off', () => { gs.value = NG >= 100 ? 0 : 3; refan(); });
+W.key('m', 'sound on / off', () => snd.click());
+
 // ---------- idle: new releases from a drifting energy, sometimes a fan, rarely a handstand ----------
 const eDrift = new Drift(.4, 1, 8, 20);
 let idleNext = 6;
@@ -161,6 +176,7 @@ function idleLaunch() {
 W.run(dt => {
   W.controls.autoRotate = W.idle; W.controls.autoRotateSpeed = .25;
   if (W.idle) { eDrift.update(dt); if ((idleNext -= dt) < 0) idleLaunch(); }
+  if (kTurn && dragging) { S[dragging - 1] += kTurn * 1.6 * dt; S[2] = S[3] = 0; }
   if (!dragging) {
     // big fans step the whole family (real one included) at ≥ 4 ms so the frame stays light
     const h = NG > 300 ? Math.max(W.dt, .004) : W.dt, n = Math.max(1, Math.min(200, Math.round(dt / h)));

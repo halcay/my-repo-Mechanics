@@ -1,0 +1,266 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+.tlab{position:fixed;z-index:3;transform:translate(-50%,-50%);font-size:11px;font-variant-numeric:tabular-nums;color:#f5e6c0;pointer-events:none;text-shadow:0 0 4px #000;white-space:nowrap}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0.5" max="5" step=".01" value="2"><span id="sv">—</span></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const g = 9.81, H = 3.2, XW = 2.6, YW = .9, D2R = Math.PI / 180;
+const W = world({
+  title: 'Equilibrium', line: 'drag the hooks along the ceiling and walls · tap the load to hang a sandbag, tap a bag to take it off · tap a rope to pick it, the slider sets its length',
+  eq: '$$\\sum_i T_i\\,\\hat{\\mathbf u}_i+m\\mathbf g=\\mathbf 0\\qquad T_i=k\\,\\max(0,\\ell_i-L_i)$$$$\\text{two ropes (Lami): }\\frac{T_1}{\\sin\\alpha_1}=\\frac{T_2}{\\sin\\alpha_2}=\\frac{mg}{\\sin\\alpha_3}$$$$\\begin{pmatrix}u_{1x}&u_{2x}\\\\u_{1y}&u_{2y}\\end{pmatrix}\\begin{pmatrix}T_1\\\\T_2\\end{pmatrix}=\\begin{pmatrix}0\\\\mg\\end{pmatrix}\\qquad\\text{symmetric: }T=\\frac{mg}{2\\cos\\theta}$$',
+  notes: 'The ring where the ropes meet is a point mass m (load + sandbags) moving in the wall plane under gravity and the rope forces; each rope is a stiff, tension-only spring with rest length L (it can go slack, it snaps above the breaking load). The ring is integrated with semi-implicit Euler in 2 ms steps with light damping, so it swings and then settles. The check solves the statics directly from the current rope directions: with two taut ropes the 2×2 vector system (equivalently Lami’s theorem) gives the tensions uniquely; with three taut ropes the problem is statically indeterminate (3 unknowns, 2 equations) and the sharing is fixed by rope stretch, so only ΣF is checked. α_i is the angle between the other two forces.<br><br><b>in the world</b> · crane slings and lifting bridles (leg load grows as 1/cos of the half angle — riggers avoid included angles above 120°) · hanging shop signs and traffic lights on span wires · chandeliers on chains · rope-rescue anchors that share load between bolts (a wide “v” overloads both). Key 7 / “sling” loads a 1000 kg crate on a two-leg sling at 60° included angle; slings are rated with a working load limit of about one fifth of the breaking load, and the check reads out each leg against it.',
+  params: { k: { v: 8000, min: 1000, max: 30000, step: 500, label: 'rope stiffness', unit: 'N/m' }, Tmax: { v: 220, min: 60, max: 600, step: 10, label: 'breaking load', unit: 'N' }, damp: { v: 2.5, min: .2, max: 10, step: .1, label: 'damping', unit: '1/s' }, bag: { v: 2, min: .5, max: 10, step: .5, label: 'sandbag', unit: 'kg' } },
+  plots: [{ label: 'rope tensions T₁ T₂ T₃ (N) and weight', keys: ['T1', 'T2', 'T3', 'mg'] }, { label: '|ΣF| on the ring (N)', keys: ['res'] }],
+  cam: [0, 1.9, 7.4], target: [0, 1.8, 0], integrator: null,
+  reset: () => resetAll(),
+});
+const { P } = W;
+
+// ---------- discoveries & score ----------
+const PAGE = 'equilibrium', DISC = { flat: 'a nearly flat rope pulls far more than the weight', snap: 'a rope snapped', swing: 'one rope left: a pendulum', slack: 'three ropes, only two working', y120: 'two ropes at 120°: each carries the full weight', floor: 'it hit the floor', heavy: '20 kg hanging and holding' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- room ----------
+W.floor.material.color.set(0x1d1813); W.grid.visible = false;
+const wallM = W.mat(0x2a2633, { metalness: 0, roughness: .95 });
+const back = new THREE.Mesh(new THREE.BoxGeometry(2 * XW + .4, H + .2, .1), wallM); back.position.set(0, H / 2, -.6); back.receiveShadow = true; W.scene.add(back);
+const ceil = new THREE.Mesh(new THREE.BoxGeometry(2 * XW + .4, .16, 1.4), W.mat(0x3a3442, { metalness: 0 })); ceil.position.set(0, H + .08, 0); W.scene.add(ceil);
+for (const s of [-1, 1]) { const w = new THREE.Mesh(new THREE.BoxGeometry(.16, H, 1.4), W.mat(0x332e3c, { metalness: 0 })); w.position.set(s * (XW + .08), H / 2, 0); w.receiveShadow = true; W.scene.add(w); }
+const rail = new THREE.MeshBasicMaterial({ color: 0x5a5470 });
+// hook track (perimeter): left wall up, ceiling across, right wall down
+const LW = H - YW, S = 2 * LW + 2 * XW;
+function hookXY(s) { s = Math.max(0, Math.min(S, s)); if (s < LW) return [-XW, YW + s]; if (s < LW + 2 * XW) return [-XW + (s - LW), H]; return [XW, H - (s - LW - 2 * XW)]; }
+function nearestS(x, y) {
+  const c = [[Math.max(0, Math.min(LW, y - YW)), 0], [LW + Math.max(0, Math.min(2 * XW, x + XW)), 0], [LW + 2 * XW + Math.max(0, Math.min(LW, H - y)), 0]];
+  let best = 0, bd = 1e9; for (const [s] of c) { const [hx, hy] = hookXY(s), d = Math.hypot(hx - x, hy - y); if (d < bd) { bd = d; best = s; } } return best;
+}
+{ const pts = []; for (let s = 0; s <= S; s += .05) { const [x, y] = hookXY(s); pts.push(new THREE.Vector3(x, y, -.01)); } W.scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x5a5470 }))); }
+
+// ---------- loads ----------
+const TYPES = [
+  { name: 'picture frame', m: 3, h: .85 },
+  { name: 'shop sign', m: 5, h: .7 },
+  { name: 'chandelier', m: 8, h: .75 },
+  { name: 'steel crate on a two-leg sling', m: 1000, h: .75 },
+];
+function paintTex(fn, w = 256, h = 192) { const c = document.createElement('canvas'); c.width = w; c.height = h; fn(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; }
+const paint = paintTex((x, w, h) => { const gr = x.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#f2b27a'); gr.addColorStop(.6, '#e27a5a'); gr.addColorStop(.61, '#2d4f6a'); gr.addColorStop(1, '#173044'); x.fillStyle = gr; x.fillRect(0, 0, w, h); x.fillStyle = '#ffe9a8'; x.beginPath(); x.arc(w * .62, h * .55, 26, Math.PI, 0); x.fill(); x.fillStyle = '#0d1b26'; x.fillRect(w * .1, h * .7, 40, 4); });
+const signT = paintTex((x, w, h) => { x.fillStyle = '#6b4226'; x.fillRect(0, 0, w, h); x.strokeStyle = '#e8d3a0'; x.lineWidth = 6; x.strokeRect(10, 10, w - 20, h - 20); x.fillStyle = '#f2e2b8'; x.font = 'italic 64px Georgia,serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('open', w / 2, h / 2); });
+const brass = W.mat(0xc9a24a, { metalness: .9, roughness: .3 });
+function build(t) {
+  const gr = new THREE.Group(); const add = (geo, mat, x, y, z = 0) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; gr.add(m); return m; };
+  if (t === 0) {
+    const gold = W.mat(0xb8913a, { metalness: .8, roughness: .35 }), fw = 1, fh = .7, y0 = -.15 - fh / 2;
+    add(new THREE.PlaneGeometry(fw - .1, fh - .1), W.mat(0xffffff, { map: paint, metalness: 0, roughness: .8 }), 0, y0);
+    add(new THREE.BoxGeometry(fw, .06, .05), gold, 0, y0 + fh / 2); add(new THREE.BoxGeometry(fw, .06, .05), gold, 0, y0 - fh / 2);
+    add(new THREE.BoxGeometry(.06, fh, .05), gold, -fw / 2, y0); add(new THREE.BoxGeometry(.06, fh, .05), gold, fw / 2, y0);
+    const wire = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-.4, y0 + fh / 2, 0), new THREE.Vector3(0, 0, 0), new THREE.Vector3(.4, y0 + fh / 2, 0)]), new THREE.LineBasicMaterial({ color: 0xaaaaaa })); gr.add(wire);
+  } else if (t === 1) {
+    add(new THREE.BoxGeometry(.9, .5, .05), W.mat(0xffffff, { map: signT, metalness: 0, roughness: .8 }), 0, -.45);
+    for (const s of [-1, 1]) { const c = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(s * .35, -.2, 0), new THREE.Vector3(0, 0, 0)]), new THREE.LineBasicMaterial({ color: 0x999999 })); gr.add(c); }
+  } else if (t === 3) {
+    add(new THREE.BoxGeometry(.9, .6, .6), W.mat(0x5a6a7a, { metalness: .7, roughness: .5 }), 0, -.45);
+    add(new THREE.BoxGeometry(.92, .04, .62), W.mat(0xe0b020, { metalness: .3 }), 0, -.2);
+    for (const s of [-1, 1]) { const c = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(s * .42, -.15, 0), new THREE.Vector3(0, 0, 0)]), new THREE.LineBasicMaterial({ color: 0xbbbbbb })); gr.add(c); }
+  } else {
+    add(new THREE.CylinderGeometry(.01, .01, .25, 6), brass, 0, -.125);
+    add(new THREE.SphereGeometry(.09, 18, 12), brass, 0, -.35);
+    add(new THREE.ConeGeometry(.05, .12, 12), brass, 0, -.5).rotation.x = Math.PI;
+    for (let i = 0; i < 6; i++) { const a = i / 6 * Math.PI * 2, x = Math.cos(a) * .3, z = Math.sin(a) * .3;
+      const arm = add(new THREE.CylinderGeometry(.012, .012, .3, 6), brass, x / 2, -.38, z / 2); arm.rotation.set(0, -a, Math.PI / 2);
+      add(new THREE.CylinderGeometry(.035, .025, .04, 10), brass, x, -.36, z);
+      add(new THREE.CylinderGeometry(.015, .015, .1, 8), W.mat(0xf2ead8, { metalness: 0 }), x, -.29, z);
+      const fl = add(new THREE.SphereGeometry(.018, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffc860 }), x, -.225, z); fl.scale.y = 1.8; fl.userData.flame = true; }
+    const pl = new THREE.PointLight(0xffb060, 2, 4); pl.position.y = -.25; gr.add(pl);
+  }
+  return gr;
+}
+const loadGrp = new THREE.Group(); W.scene.add(loadGrp);
+const ring = new THREE.Mesh(new THREE.TorusGeometry(.05, .014, 8, 20), W.mat(0xd0d0d8, { metalness: .9 })); W.scene.add(ring);
+let typ = 0, objMesh = null, bags = [];
+const bagGeo = new THREE.SphereGeometry(.1, 14, 10), bagMat = W.mat(0xb59a6a, { metalness: 0, roughness: .95 });
+function setType(t) {
+  if (t === 3) { W.setParam('k', 2e6); W.setParam('Tmax', 31500); W.setParam('bag', 10); }
+  else if (typ === 3) { W.setParam('k', 8000); W.setParam('Tmax', 220); W.setParam('bag', 2); }
+  typ = t; if (objMesh) loadGrp.remove(objMesh); objMesh = build(t); objMesh.traverse(m => m.userData.load = true); loadGrp.add(objMesh); layoutBags(); W.toast(TYPES[t].name); }
+function layoutBags() { bags.forEach((b, i) => { b.position.set((i % 2 ? .12 : -.12) * (i > 0), -TYPES[typ].h - .1 - Math.floor(i / 2) * .19 - (i % 2 ? .05 : 0), 0); }); }
+function addBag() { if (bags.length >= 14) { W.toast('no more room for bags'); return; } const b = new THREE.Mesh(bagGeo, bagMat); b.scale.set(1, .85, .9); b.castShadow = true; b.userData.bag = true; loadGrp.add(b); bags.push(b); layoutBags(); blip(300 + bags.length * 20, .08, .05, 'triangle'); }
+function dropBag(b) { b = b || bags[bags.length - 1]; if (!b) return; loadGrp.remove(b); bags = bags.filter(q => q !== b); layoutBags(); blip(500, .05); }
+const mass = () => TYPES[typ].m + bags.length * P.bag;
+const bottom = () => TYPES[typ].h + .1 + Math.ceil(bags.length / 2) * .19;
+
+// ---------- ropes ----------
+const ropeGeo = new THREE.CylinderGeometry(.014, .014, 1, 8);
+const ropes = [0, 1, 2].map(i => {
+  const mat = new THREE.MeshStandardMaterial({ color: 0xd9cfb8, roughness: .8, emissive: 0x000000 });
+  const mesh = new THREE.Mesh(ropeGeo, mat); mesh.castShadow = true; W.scene.add(mesh); mesh.userData.rope = i;
+  const stub = new THREE.Mesh(ropeGeo, mat); W.scene.add(stub); stub.visible = false;
+  const hook = new THREE.Mesh(new THREE.SphereGeometry(.07, 14, 10), W.mat(0x8fb8ff, { metalness: .7 })); hook.userData.hook = i; W.scene.add(hook);
+  const lab = document.createElement('div'); lab.className = 'tlab'; document.body.appendChild(lab);
+  return { i, s: 0, L: 2, on: true, used: true, T: 0, mesh, stub, hook, lab, mat, drift: new Drift(-.6, .6, 6, 16) };
+});
+const p = new THREE.Vector2(0, 1.8), v = new THREE.Vector2();
+let sel = 0, snapped = 0, landed = false, stillT = 0, eqT = 0, eqDone = false, lastSnapT = -9;
+function preset(n) {
+  const S0 = [[LW + 1.3, LW + 2 * XW - 1.3], [LW + .9, LW + 2 * XW - .9, LW + XW]][n === 3 ? 1 : 0];
+  ropes.forEach((r, i) => { r.used = i < n; r.on = r.used; r.s = S0[i] ?? r.s; r.base = r.s; });
+  p.set(0, 1.9); v.set(0, 0); landed = false;
+  ropes.forEach(r => { const [hx, hy] = hookXY(r.s); r.L = Math.hypot(hx - p.x, hy - p.y) * .99; });
+  snapped = 0; syncSlider();
+}
+function resetAll() { bags.forEach(b => loadGrp.remove(b)); bags = []; preset(2); setType(typ); }
+function retie() { ropes.forEach(r => { if (r.used && !r.on) { r.on = true; const [hx, hy] = hookXY(r.s); r.L = Math.max(.5, Math.hypot(hx - p.x, hy - p.y)); } }); landed = false; snapped = 0; W.toast('ropes re-tied'); }
+function toggleThird() { const r = ropes[2]; if (r.used) { r.used = r.on = false; W.toast('two ropes'); } else { r.used = r.on = true; r.s = r.base = LW + XW; const [hx, hy] = hookXY(r.s); r.L = Math.hypot(hx - p.x, hy - p.y); W.toast('three ropes'); } if (sel === 2 && !r.used) sel = 0; syncSlider(); }
+
+// ---------- slider: selected rope length ----------
+const sl = document.getElementById('sl'), sv = document.getElementById('sv'), ticksEl = document.getElementById('ticks');
+for (let a = 1; a < 5; a += .5) { const i = document.createElement('i'); i.style.left = (a - .5) / 4.5 * 100 + '%'; ticksEl.appendChild(i); }
+function syncSlider() { sl.value = ropes[sel].L; }
+sl.oninput = () => { ropes[sel].L = +sl.value; };
+sl.onchange = () => { const r = Math.round(+sl.value * 4) / 4; if (Math.abs(r - sl.value) < .04) { sl.value = r; ropes[sel].L = r; } };
+function choose(i) { if (!ropes[i].used) { W.toast('only two ropes — T adds a third'); return; } sel = i; syncSlider(); W.toast('rope ' + (i + 1)); blip(700 + i * 90, .06); }
+
+// ---------- pointer ----------
+W.drag(() => ropes.filter(r => r.used).map(r => r.hook), {
+  start: h => { sel = h.object.userData.hook; syncSlider(); },
+  move: q => { const r = ropes[sel]; r.s = r.base = nearestS(q.x, q.y); },
+});
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  const hb = W.pick(e, bags); if (hb) { dropBag(hb.object); return; }
+  const hr = W.pick(e, ropes.filter(r => r.on).map(r => r.mesh)); if (hr) { choose(hr.object.userData.rope); return; }
+  const hl = W.pick(e, [objMesh]); if (hl) addBag();
+});
+W.addBtn('+bag', 'hang a sandbag (Space)', addBag);
+W.addBtn('3rd rope', 'add / remove the third rope (T)', toggleThird);
+W.addBtn('re-tie', 'tie snapped ropes again (N)', retie);
+W.addBtn('bank', 'bank the load (Enter)', () => bank());
+W.key('Space', 'hang a sandbag', addBag);
+W.key('x', 'take a sandbag off', () => dropBag());
+['1', '2', '3'].forEach((k, i) => W.key(k, 'choose rope ' + (i + 1), () => choose(i)));
+['4', '5', '6'].forEach((k, i) => W.key(k, TYPES[i].name, () => setType(i)));
+function slingPreset() { bags.forEach(b => loadGrp.remove(b)); bags = []; ropes[2].used = ropes[2].on = false; setType(3); sel = 0;
+  const dx = 1.3 * Math.tan(30 * D2R); ropes[0].s = ropes[0].base = LW + XW - dx; ropes[1].s = ropes[1].base = LW + XW + dx; ropes[0].used = ropes[1].used = ropes[0].on = ropes[1].on = true;
+  p.set(0, H - 1.3); v.set(0, 0); landed = false; snapped = 0; ropes.forEach(r => { const [hx, hy] = hookXY(r.s); r.L = Math.hypot(hx - p.x, hy - p.y); }); syncSlider(); W.toast('1000 kg crate · two legs at 60° included · leg WLL 6.3 kN'); }
+W.key('7', 'rigging preset: 1 t crate on a 60° two-leg sling', slingPreset);
+W.addBtn('sling', 'rigging preset (7)', slingPreset);
+let mvKey = 0, lenKey = 0;
+W.key('ArrowLeft', 'slide the chosen hook back', on => { mvKey = on ? -1 : 0; }, true);
+W.key('ArrowRight', 'slide the chosen hook on', on => { mvKey = on ? 1 : 0; }, true);
+W.key('ArrowUp', 'shorten the chosen rope', on => { lenKey = on ? -1 : 0; }, true);
+W.key('ArrowDown', 'lengthen the chosen rope', on => { lenKey = on ? 1 : 0; }, true);
+W.key('t', 'third rope on / off', toggleThird);
+W.key('n', 're-tie snapped ropes', retie);
+W.key('Enter', 'bank the load', () => bank());
+function bank() {
+  if (typ === 3) { W.toast('rigging preset — pick 4, 5 or 6 to play'); return; }
+  if (snapped) { W.toast('a rope snapped — re-tie first'); return; }
+  if (landed || v.length() > .02) { W.toast('wait until it hangs still'); return; }
+  const pts = Math.round(mass()); win(pts, `${mass().toFixed(1)} kg held`); bags.forEach(b => loadGrp.remove(b)); bags = []; layoutBags();
+}
+
+// ---------- physics ----------
+const F = new THREE.Vector2(), d = new THREE.Vector2();
+function forces() {
+  const m = mass(); F.set(0, -m * g);
+  for (const r of ropes) { r.T = 0; if (!r.on) continue; const [hx, hy] = hookXY(r.s); d.set(hx - p.x, hy - p.y); const l = d.length(); r.len = l; r.u = [d.x / l, d.y / l]; const ext = l - r.L; if (ext > 0) { r.T = P.k * ext; F.x += r.T * r.u[0]; F.y += r.T * r.u[1]; } }
+  return m;
+}
+function step(dt) {
+  const m = forces();
+  for (const r of ropes) if (r.on && r.T > P.Tmax) { r.on = false; snapped++; lastSnapT = W.t; found('snap'); blip(110, .35, .1, 'sawtooth'); W.toast(`rope ${r.i + 1} snapped at ${r.T.toFixed(0)} N`); r.T = 0; }
+  if (landed) { v.set(0, 0); if (F.y > 0) landed = false; else return; }
+  v.x += (F.x / m - P.damp * v.x) * dt; v.y += (F.y / m - P.damp * v.y) * dt; p.addScaledVector(v, dt);
+  const fl = bottom() + .02; if (p.y < fl) { p.y = fl; if (v.length() > .5) { blip(70, .3, .1, 'square'); found('floor'); } v.set(0, 0); landed = true; }
+  p.x = Math.max(-XW + .1, Math.min(XW - .1, p.x));
+}
+
+// ---------- idle ----------
+let idleT = 0;
+
+// ---------- loop ----------
+setType(0); preset(2);
+const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpP = new THREE.Vector3();
+function labelAt(el, v3) { tmpP.copy(v3).project(W.camera); el.style.left = (tmpP.x * .5 + .5) * innerWidth + 'px'; el.style.top = (-tmpP.y * .5 + .5) * innerHeight + 'px'; }
+let resid = 0;
+W.run(dt => {
+  if (W.idle) {
+    for (const r of ropes) if (r.used) r.s = Math.max(.1, Math.min(S - .1, r.base + r.drift.update(dt)));
+    if ((idleT += dt) > rnd(9, 30)) { idleT = 0; if (snapped || landed) { retie(); } else if (Math.random() < .55) addBag(); else dropBag(); }
+  }
+  if (mvKey) { const r = ropes[sel]; r.s = r.base = Math.max(0, Math.min(S, r.s + mvKey * dt * .8)); }
+  if (lenKey) { const r = ropes[sel]; r.L = Math.max(.5, Math.min(5, r.L + lenKey * dt * .4)); syncSlider(); }
+  W.substeps(dt, step);
+  const m = forces(); resid = Math.hypot(F.x, F.y);
+  // visuals
+  ring.position.set(p.x, p.y, 0); loadGrp.position.set(p.x, p.y, 0); loadGrp.rotation.z = Math.max(-.25, Math.min(.25, -v.x * .08));
+  const t = performance.now() / 1000;
+  if (typ === 2) objMesh.traverse(o => { if (o.userData.flame) o.scale.x = 1 + .25 * Math.sin(t * 17 + o.position.x * 40); });
+  tmpB.set(p.x, p.y, 0);
+  const mg = m * g, taut = ropes.filter(r => r.on && r.T > 1e-6);
+  for (const r of ropes) {
+    const [hx, hy] = hookXY(r.s); r.hook.visible = r.used; r.hook.position.set(hx, hy, 0); tmpA.set(hx, hy, 0);
+    r.hook.material.color.set(r.i === sel ? 0xffe08a : 0x8fb8ff);
+    r.mesh.visible = r.on; r.stub.visible = r.used && !r.on; r.lab.style.display = r.on ? '' : 'none';
+    if (r.on) { W.setRod(r.mesh, tmpA, tmpB); const u = Math.min(1.2, r.T / P.Tmax); r.mat.color.setHSL(.6 - .6 * Math.min(1, u), .7, r.T > 0 ? .62 : .45); r.mat.emissive.setHSL(.6 - .6 * Math.min(1, u), 1, .5 * u * u); r.mesh.scale.x = r.mesh.scale.z = r.T > 0 ? 1 : .7;
+      labelAt(r.lab, tmpP.set((hx + p.x) / 2, (hy + p.y) / 2 + .1, 0)); r.lab.textContent = r.T > 0 ? r.T.toFixed(0) + ' N' : 'slack'; r.lab.style.color = u > .85 ? '#ff7a5a' : '#f5e6c0'; }
+    else if (r.used) W.setRod(r.stub, tmpA, tmpA.clone().add(new THREE.Vector3(Math.sin(t * 1.3 + r.i) * .05, -.6, 0)));
+  }
+  // discoveries
+  const still = v.length() < .01 && !landed; stillT = still ? stillT + dt : 0;
+  for (const r of taut) if (Math.abs(r.u[1]) < Math.sin(8 * D2R) && r.T > 3 * mg) found('flat');
+  if (ropes.filter(r => r.on).length === 1 && v.length() > .4) found('swing');
+  if (stillT > 1 && ropes.filter(r => r.on).length === 3 && taut.length === 2) found('slack');
+  if (stillT > 1 && taut.length === 2 && ropes.filter(r => r.on).length === 2) { const c = taut[0].u[0] * taut[1].u[0] + taut[0].u[1] * taut[1].u[1]; if (Math.abs(Math.acos(Math.max(-1, Math.min(1, c))) / D2R - 120) < 1.5 && Math.abs(taut[0].T - taut[1].T) < .03 * mg) found('y120'); }
+  if (stillT > 1 && !snapped && m >= 20 && typ !== 3) found('heavy');
+  // game: equal tensions
+  const ts = taut.map(r => r.T), mean = ts.reduce((a, b) => a + b, 0) / (ts.length || 1), spread = ts.length >= 2 ? (Math.max(...ts) - Math.min(...ts)) / mean : 1;
+  if (stillT > .5 && ts.length >= 2 && ts.length === ropes.filter(r => r.on).length && spread < .03) { eqT += dt; if (eqT > 2 && !eqDone) { eqDone = true; win(5 * ts.length, `${ts.length} equal tensions`); } } else { eqT = 0; if (spread > .15) eqDone = false; }
+  goal(`hang the most without a snap, then bank (Enter): ${m.toFixed(1)} kg${snapped ? ' · snapped' : ''}<br>or make every tension equal: ${ts.length >= 2 ? (spread * 100).toFixed(1) + '% apart' : '—'}`);
+  sv.textContent = `rope ${sel + 1} length ${ropes[sel].L.toFixed(2)} m · load ${m.toFixed(1)} kg · weight ${mg.toFixed(0)} N`;
+  // check
+  W.record({ t: W.t, T1: ropes[0].T, T2: ropes[1].T, T3: ropes[2].T, mg, res: resid });
+  let chk = `load m = ${m.toFixed(2)} kg, mg = ${mg.toFixed(2)} N, ring (${p.x.toFixed(3)}, ${p.y.toFixed(3)}) m, |v| = ${v.length().toExponential(1)} m/s\nΣF on ring = (${F.x.toFixed(3)}, ${F.y.toFixed(3)}) N, |ΣF|/mg = ${(resid / mg).toExponential(2)}${landed ? '  (resting on the floor: floor reaction not included)' : ''}\n`;
+  for (const r of ropes) if (r.used) chk += `rope ${r.i + 1}: ${r.on ? `T = ${r.T.toFixed(2)} N, ℓ = ${(r.len || 0).toFixed(3)} m, L = ${r.L.toFixed(3)} m, angle above horizontal ${(Math.asin(Math.abs(r.u ? r.u[1] : 0)) / D2R).toFixed(1)}°` : 'snapped'}\n`;
+  if (taut.length === 2 && !landed) {
+    const [a, b] = taut, det = a.u[0] * b.u[1] - b.u[0] * a.u[1];
+    const T1 = (0 * b.u[1] - b.u[0] * mg) / det, T2 = (a.u[0] * mg - 0 * a.u[1]) / det;
+    const ang = (x, y) => Math.acos(Math.max(-1, Math.min(1, x[0] * y[0] + x[1] * y[1]))), gd = [0, -1];
+    const a1 = ang(b.u, gd), a2 = ang(a.u, gd), a3 = ang(a.u, b.u);
+    chk += `2×2 statics from rope directions: T${a.i + 1} = ${T1.toFixed(2)} N (spring ${a.T.toFixed(2)}, Δ ${(a.T - T1).toExponential(1)}), T${b.i + 1} = ${T2.toFixed(2)} N (spring ${b.T.toFixed(2)}, Δ ${(b.T - T2).toExponential(1)})\nLami: T/sin α = ${(a.T / Math.sin(a1)).toFixed(2)}, ${(b.T / Math.sin(a2)).toFixed(2)}, mg/sin α₃ = ${(mg / Math.sin(a3)).toFixed(2)} N  (α = ${(a1 / D2R).toFixed(1)}°, ${(a2 / D2R).toFixed(1)}°, ${(a3 / D2R).toFixed(1)}°)`;
+    if (Math.abs(a.u[1] - b.u[1]) < 1e-3) chk += `\nsymmetric: mg/(2 cos θ) = ${(mg / (2 * a.u[1])).toFixed(2)} N`;
+  } else if (taut.length === 3) chk += `three taut ropes: statically indeterminate (3 unknowns, 2 equations); sharing set by stretch, ΣF residual above`;
+  else if (taut.length === 1 && !landed) chk += `one rope: T = mg when still → ${(taut[0].T / mg).toFixed(4)} mg (swinging adds m v²/ℓ)`;
+  if (taut.length) { const wll = P.Tmax / 5, um = Math.max(...taut.map(r => r.T)) / wll;
+    chk += `\ninspection: working load limit = breaking load / 5 = ${wll.toFixed(0)} N per leg; worst leg at ${(um * 100).toFixed(0)}% → ${um <= 1 ? 'pass' : um < 5 ? 'over the rated load (still below breaking)' : 'fail'}`;
+    if (typ === 3) chk += `\nrigging rule of thumb: leg load = (mg/2)/cos(half included angle) → at 60°: ${(mg / 2 / Math.cos(30 * D2R) / 1000).toFixed(2)} kN, vs ${(Math.max(...taut.map(r => r.T)) / 1000).toFixed(2)} kN here`; }
+  W.check(chk);
+});
+</script></body></html>

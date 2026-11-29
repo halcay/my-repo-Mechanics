@@ -1,0 +1,261 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>mechanics</title>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<style>
+.fbar{position:fixed;z-index:5;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(56vw,440px);display:flex;flex-direction:column;gap:6px;align-items:center;opacity:.75;transition:opacity .3s}
+.fbar:hover{opacity:1}
+.fbar input{width:100%;accent-color:#f5e6c0}
+.fbar span{font-size:11px;letter-spacing:.2em;color:#8d8aa8;font-variant-numeric:tabular-nums}
+.ticks{position:relative;width:100%;height:8px}
+.ticks i{position:absolute;top:0;width:1px;height:8px;background:#f5e6c055}
+.goal{position:fixed;z-index:4;right:20px;top:max(18px,env(safe-area-inset-top));font-size:11px;letter-spacing:.15em;color:#f5e6c0;opacity:.75;text-align:right;max-width:46vw;line-height:1.6;pointer-events:none}.goal b{font-weight:400;color:#8d8aa8}.goal.win{animation:pop .6s}@keyframes pop{50%{transform:scale(1.15);opacity:1}}
+.found{position:fixed;z-index:4;left:20px;bottom:max(18px,env(safe-area-inset-bottom));font-size:10px;letter-spacing:.25em;color:#8d8aa8;opacity:.55;cursor:default}
+.meter{position:fixed;z-index:4;right:20px;top:calc(max(18px,env(safe-area-inset-top)) + 70px);width:150px;height:5px;background:#ffffff14;border-radius:3px;pointer-events:none}.meter i{display:block;height:100%;border-radius:3px;background:#a8f0b0;width:0}
+@media (max-width:600px){.fbar{width:calc(100vw - 32px);bottom:64px}.found{bottom:110px}}
+</style></head><body>
+<div class="fbar"><div class="ticks" id="ticks"></div><input id="sl" type="range" min="0" max="40" step=".1" value="4"><span id="sv">—</span></div>
+<div class="meter"><i id="mi"></i></div>
+<script type="module">
+import { world, THREE, Drift, rnd } from './mech-core.js';
+
+const L = 20, NE = 40, NN = NE + 1, LE = L / NE, DY = 7, EI = 4.5e5, W0 = 8;   // m, elements, kN·m², kN/m dead load
+const W = world({
+  title: 'Bridges', line: 'tap the left road for a car, the right bank for a truck · tap a vehicle to stop or go · tap the windsock for a gust · the slider is the wind',
+  eq: '$$EI\\,w^{\\prime\\prime\\prime\\prime}+k(x)\\,w=q(x)\\qquad M=EI\\,w^{\\prime\\prime}$$$$\\delta_{P}=\\frac{PL^3}{48EI},\\qquad \\delta_{q}=\\frac{5qL^4}{384EI}\\qquad(\\text{simply supported, mid-span})$$$$H=\\frac{M_0(L/2)}{f}\\;\\xrightarrow{\\;q\\text{ uniform}\\;}\\;\\frac{qL^2}{8f}\\qquad(\\text{cable or arch of rise } f)$$',
+  notes: 'One girder line of a 20 m single-lane bridge, solved as an Euler–Bernoulli beam with 40 cubic (Hermite) elements, pinned at both abutments. The other structure enters as springs under the deck: arch columns every 2 m, suspension hangers every 0.5 m, stays at 2 m spacing from a central pylon (k = EA sin²θ / L_s). The dead load (8 kN/m) is assumed carried by the pre-shaped cable or arch and by the girder of the plain beam; vehicles are live load. The main cable or arch thrust follows from the moment of everything it carries about mid-span, H = M₀/f. Limits: girder 1000 kN·m, arch thrust 200 kN, cable pull 240 kN, stay 150 kN; above 100 % it goes. The check solves textbook cases on the same element model: a point load and a uniform load on the plain beam against PL³/48EI and 5qL⁴/384EI, and a uniform load on the suspension version against qL²/8f. Wind only shakes the picture (sway ∝ v², vortex buffeting); torsional flutter is a scripted instability, not computed aerodynamics.<br><br><b>in the world</b> · beam and girder bridges up to ~300 m (stolma, 301 m box girder) · arches: sydney harbour bridge 503 m, chaotianmen 552 m · suspension: akashi kaikyō 1991 m main span, golden gate 1280 m · cable-stayed: russky 1104 m · tacoma narrows (853 m) twisted itself apart in 1940 in a steady 19 m/s wind. Inspectors load-test new bridges with parked trucks and compare deflection with a limit such as L/800 (25 mm here): key 5 runs that test.',
+  params: { amp: { v: 40, min: 1, max: 200, step: 1, label: 'deflection ×', unit: '' }, vmax: { v: 5, min: 1, max: 12, step: .5, label: 'cruise speed', unit: 'm/s' }, truck: { v: 40, min: 10, max: 120, step: 5, label: 'truck weight', unit: 'kN' }, car: { v: 15, min: 5, max: 40, step: 1, label: 'car weight', unit: 'kN' } },
+  plots: [{ label: 'mid-span deflection (mm)', keys: ['dmid'] }, { label: 'utilisation (%)', keys: ['util'] }],
+  cam: [0, 9, 30], target: [0, 6, 0], integrator: null,
+  reset: () => { clearVehicles(); setType(0); fail = null; crossed = 0; roundPts = 0; flut = 0; },
+});
+const { P } = W;
+
+// ---------- discoveries & score ----------
+const PAGE = 'bridges', DISC = { flutter: 'the deck began to twist', tacoma: 'galloping gertie', collapse: 'too much at once', jam: 'a traffic jam on the bridge', allfour: 'all four kinds', storm: 'a storm and still standing', loadtest: 'a load test passed' };
+const loadJ = k => { try { const v = JSON.parse(localStorage.getItem(k)); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } };
+const saveJ = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const fEl = document.createElement('div'); fEl.className = 'found'; document.body.appendChild(fEl);
+const showF = () => { const m = loadJ('mech-found')[PAGE] || {}, ks = Object.keys(DISC).filter(k => m[k]); fEl.textContent = `found ${ks.length}/${Object.keys(DISC).length}`; fEl.title = ks.map(k => DISC[k]).join(' · '); };
+showF();
+const goalEl = document.createElement('div'); goalEl.className = 'goal'; document.body.appendChild(goalEl);
+const bestOf = o => +(o && typeof o === 'object' ? o.best : o) || 0;
+let score = 0, bestV = bestOf(loadJ('mech-score')[PAGE]), goalH = '';
+function goal(txt) { const h = `${txt}<br><b>score ${score} · best ${bestV}</b>`; if (h !== goalH) goalEl.innerHTML = goalH = h; }
+function win(pts, msg) { score += pts; const b = loadJ('mech-score'), o = b[PAGE] && typeof b[PAGE] === 'object' ? b[PAGE] : {}; bestV = Math.max(bestV, bestOf(b[PAGE]), score); b[PAGE] = { ...o, best: bestV }; saveJ('mech-score', b); goalH = ''; goalEl.classList.remove('win'); void goalEl.offsetWidth; goalEl.classList.add('win'); W.toast(`+${pts} · ${msg}`); setTimeout(() => blip(1320, .25), 0); }
+function found(id) { const a = loadJ('mech-found'), m = a[PAGE] && typeof a[PAGE] === 'object' ? a[PAGE] : {}; if (m[id]) return; m[id] = true; a[PAGE] = m; saveJ('mech-found', a); showF(); W.toast('found · ' + DISC[id]); blip(990, .4); }
+let actx = null, soundOn = false;
+const snd = W.addBtn('♪', 'sounds', () => { if (!actx) actx = new AudioContext(); actx.resume(); soundOn = !soundOn; snd.style.opacity = soundOn ? 1 : .6; });
+function blip(f = 660, d = .12, v = .05, type = 'sine') { if (!soundOn || !actx) return; const o = actx.createOscillator(), gg = actx.createGain(); o.type = type; o.frequency.value = f; gg.gain.setValueAtTime(v, actx.currentTime); gg.gain.exponentialRampToValueAtTime(1e-4, actx.currentTime + d); o.connect(gg).connect(actx.destination); o.start(); o.stop(actx.currentTime + d); }
+
+// ---------- finite elements ----------
+function ke(l) { const a = EI / l ** 3; return [[12 * a, 6 * l * a, -12 * a, 6 * l * a], [6 * l * a, 4 * l * l * a, -6 * l * a, 2 * l * l * a], [-12 * a, -6 * l * a, 12 * a, -6 * l * a], [6 * l * a, 2 * l * l * a, -6 * l * a, 4 * l * l * a]]; }
+const KE = ke(LE), ND = 2 * NN;
+function factor(springs, fixedNodes) { // dense LU with partial pivoting
+  const A = Array.from({ length: ND }, () => new Float64Array(ND));
+  for (let e = 0; e < NE; e++) { const d = [2 * e, 2 * e + 1, 2 * e + 2, 2 * e + 3]; for (let p = 0; p < 4; p++) for (let q = 0; q < 4; q++) A[d[p]][d[q]] += KE[p][q]; }
+  for (const [i, k] of springs) A[2 * i][2 * i] += k;
+  for (const i of fixedNodes) { const d = 2 * i; for (let q = 0; q < ND; q++) { A[d][q] = 0; A[q][d] = 0; } A[d][d] = 1; }
+  const piv = new Int32Array(ND); for (let i = 0; i < ND; i++) piv[i] = i;
+  for (let c = 0; c < ND; c++) { let p = c; for (let r = c + 1; r < ND; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r; [A[c], A[p]] = [A[p], A[c]]; [piv[c], piv[p]] = [piv[p], piv[c]];
+    for (let r = c + 1; r < ND; r++) { const f = A[r][c] /= A[c][c]; if (f) for (let k = c + 1; k < ND; k++) A[r][k] -= f * A[c][k]; } }
+  return { A, piv, fixed: new Set(fixedNodes), springs };
+}
+function lusolve(F, b) { const n = ND, x = new Float64Array(n), bb = Float64Array.from(b); for (const i of F.fixed) bb[2 * i] = 0; for (let i = 0; i < n; i++) x[i] = bb[F.piv[i]];
+  for (let i = 0; i < n; i++) for (let k = 0; k < i; k++) x[i] -= F.A[i][k] * x[k];
+  for (let i = n - 1; i >= 0; i--) { for (let k = i + 1; k < n; k++) x[i] -= F.A[i][k] * x[k]; x[i] /= F.A[i][i]; } return x; }
+function curvature(u) { const c = new Float64Array(NN), cnt = new Float64Array(NN); for (let e = 0; e < NE; e++) { const [w1, t1, w2, t2] = [u[2 * e], u[2 * e + 1], u[2 * e + 2], u[2 * e + 3]], l = LE;
+  c[e] += (-6 * w1 - 4 * l * t1 + 6 * w2 - 2 * l * t2) / (l * l); cnt[e]++; c[e + 1] += (6 * w1 + 2 * l * t1 - 6 * w2 + 4 * l * t2) / (l * l); cnt[e + 1]++; } for (let i = 0; i < NN; i++) c[i] /= cnt[i]; return c; }
+const xOf = i => -L / 2 + i * LE;
+
+// ---------- bridge types ----------
+const FS = 5.5, FA = 5.5, PYL = 10;     // cable sag, arch rise, pylon height above deck
+const TYPES = [
+  { name: 'beam', springs: [], fixed: [0, NE] },
+  { name: 'arch', springs: Array.from({ length: 9 }, (_, j) => [4 + 4 * j, 8000]).filter(([i]) => i < NE), fixed: [0, NE] },
+  { name: 'suspension', springs: Array.from({ length: NE - 1 }, (_, j) => [j + 1, 300]), fixed: [0, NE] },
+  { name: 'cable-stayed', springs: [4, 8, 12, 16, 24, 28, 32, 36].map(i => { const dx = Math.abs(xOf(i)), Ls = Math.hypot(dx, PYL); return [i, 2e5 * PYL * PYL / Ls ** 3]; }), fixed: [0, NE / 2, NE] },
+];
+TYPES.forEach(t => t.F = factor(t.springs, t.fixed));
+let typ = 0; const usedTypes = new Set([0]);
+
+// ---------- scene ----------
+W.grid.visible = false; W.floor.material.color.set(0x0e1410);
+const water = new THREE.Mesh(new THREE.PlaneGeometry(L + 1, 30), new THREE.MeshStandardMaterial({ color: 0x1a4560, roughness: .2, metalness: .3 })); water.rotation.x = -Math.PI / 2; water.position.y = .3; W.scene.add(water);
+const rock = W.mat(0x4a4038, { metalness: 0, roughness: 1 });
+for (const s of [-1, 1]) { const b = new THREE.Mesh(new THREE.BoxGeometry(14, DY, 12), rock); b.position.set(s * (L / 2 + 7), DY / 2, 0); b.receiveShadow = true; b.userData.bank = s; W.scene.add(b); const r = new THREE.Mesh(new THREE.BoxGeometry(14, .06, 3), W.mat(0x2e2e34, { metalness: 0 })); r.position.set(s * (L / 2 + 7), DY + .03, 0); r.userData.bank = s; W.scene.add(r); }
+const banks = W.scene.children.filter(o => o.userData.bank);
+// windsock
+const sock = new THREE.Group(); sock.position.set(-L / 2 - 2, DY, -2.5); W.scene.add(sock);
+{ const pole = new THREE.Mesh(new THREE.CylinderGeometry(.04, .04, 3, 8), W.mat(0xcccccc)); pole.position.y = 1.5; sock.add(pole); const c = new THREE.Mesh(new THREE.ConeGeometry(.25, 1.2, 12, 1, true), W.mat(0xff6a2a, { side: THREE.DoubleSide, metalness: 0 })); c.rotation.z = Math.PI / 2; c.position.set(.6, 2.9, 0); sock.add(c); sock.userData.cone = c; }
+sock.traverse(m => m.userData.sock = true);
+// deck segments
+const deckM = W.mat(0x7a7a84, { metalness: .2, roughness: .7 }), deck = [];
+for (let e = 0; e < NE; e++) { const m = new THREE.Mesh(new THREE.BoxGeometry(LE * 1.02, .4, 3), deckM); m.castShadow = m.receiveShadow = true; W.scene.add(m); deck.push(m); }
+const struct = new THREE.Group(); W.scene.add(struct);
+const cableM = new THREE.LineBasicMaterial({ color: 0xd8d8e8 });
+let dyn = {}; // dynamic line objects per type
+function setType(t) {
+  typ = t; usedTypes.add(t); if (usedTypes.size === 4) found('allfour');
+  struct.clear(); dyn = {};
+  const steel = W.mat(0x9a3a2a, { metalness: .5, roughness: .5 }), conc = W.mat(0x9a9a92, { metalness: 0, roughness: .8 });
+  deck.forEach(m => { m.scale.y = t === 0 ? 3 : 1; });
+  if (t === 1) { const pts = []; for (let i = 0; i <= 60; i++) { const x = -L / 2 + L * i / 60; pts.push(new THREE.Vector3(x, 1 + FA * (1 - (2 * x / L) ** 2), 0)); }
+    for (const z of [-1.2, 1.2]) { const tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p => p.clone().setZ(z))), 60, .22, 8), steel); tube.castShadow = true; struct.add(tube); }
+    dyn.cols = TYPES[1].springs.map(([i]) => { const x = xOf(i), y0 = 1 + FA * (1 - (2 * x / L) ** 2); return [-1.2, 1.2].map(z => { const c = new THREE.Mesh(new THREE.CylinderGeometry(.08, .08, 1, 8), steel); c.userData = { i, y0, z }; struct.add(c); return c; }); }).flat(); }
+  if (t === 2) { for (const s of [-1, 1]) for (const z of [-1.6, 1.6]) { const tw = new THREE.Mesh(new THREE.BoxGeometry(.5, DY + 7, .5), conc); tw.position.set(s * L / 2, (DY + 7) / 2, z); tw.castShadow = true; struct.add(tw); }
+    dyn.cab = [-1.6, 1.6].map(z => { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 61 }, () => new THREE.Vector3())), cableM); l.userData.z = z; struct.add(l); return l; });
+    dyn.hang = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array((NN - 2) * 2 * 2 * 3), 3)), new THREE.LineBasicMaterial({ color: 0x9a9aac })); dyn.hang.frustumCulled = false; struct.add(dyn.hang); }
+  if (t === 3) { for (const z of [-1.7, 1.7]) { const py = new THREE.Mesh(new THREE.BoxGeometry(.6, DY + PYL + 1, .5), conc); py.position.set(0, (DY + PYL + 1) / 2, z); py.castShadow = true; struct.add(py); }
+    dyn.stay = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(8 * 2 * 2 * 3), 3)), new THREE.LineBasicMaterial({ color: 0xe8e8f0 })); dyn.stay.frustumCulled = false; struct.add(dyn.stay); }
+  W.toast(TYPES[t].name); blip(440 + t * 110, .1);
+}
+
+// ---------- vehicles ----------
+let veh = [];
+const COLS = [0xd04040, 0x3a7ad0, 0xe0c040, 0x40a070, 0xe8e8e8, 0x303038];
+function makeCar(truck) { const g = new THREE.Group(), add = (geo, m, x, y, z = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.castShadow = true; g.add(o); return o; };
+  const body = W.mat(COLS[Math.floor(Math.random() * COLS.length)], { metalness: .5 }), dk = W.mat(0x1a1a1e), gl = new THREE.MeshStandardMaterial({ color: 0x9ad0ff, roughness: .1 });
+  if (truck) { add(new THREE.BoxGeometry(1.4, 1.3, 1.6), body, 2.1, 1.05); add(new THREE.BoxGeometry(.1, .5, 1.4), gl, 2.8, 1.3); add(new THREE.BoxGeometry(4, 1.8, 1.7), W.mat(0xe8e4dc, { metalness: .1 }), -.6, 1.35); for (const x of [-2, -1, 2.1]) for (const z of [-.75, .75]) { const w = add(new THREE.CylinderGeometry(.38, .38, .3, 14), dk, x, .38, z); w.rotation.x = Math.PI / 2; } }
+  else { add(new THREE.BoxGeometry(3.6, .6, 1.6), body, 0, .6); add(new THREE.BoxGeometry(1.8, .55, 1.45), gl, -.2, 1.15); for (const x of [-1.2, 1.2]) for (const z of [-.75, .75]) { const w = add(new THREE.CylinderGeometry(.32, .32, .25, 14), dk, x, .32, z); w.rotation.x = Math.PI / 2; } }
+  g.traverse(m => m.userData.veh = g); W.scene.add(g); return g; }
+function spawn(truck) {
+  if (fail) return; const last = veh.filter(v => !v.fall).reduce((m, v) => Math.min(m, v.x - v.len / 2), 1e9);
+  if (last < -L / 2 - 14 + 2) { W.toast('the road is backed up'); return; }
+  const len = truck ? 6 : 4, v = { x: -L / 2 - 16, s: P.vmax, len, truck, P: truck ? P.truck : P.car, axles: truck ? [-2, 2.1] : [-1.2, 1.2], mesh: makeCar(truck), stop: false };
+  veh.push(v); blip(truck ? 140 : 300, .1, .05, 'triangle');
+}
+function clearVehicles() { veh.forEach(v => W.scene.remove(v.mesh)); veh = []; }
+
+// ---------- wind slider ----------
+const sl = document.getElementById('sl'), sv = document.getElementById('sv'), ticksEl = document.getElementById('ticks');
+for (let a = 5; a < 40; a += 5) { const i = document.createElement('i'); i.style.left = a / 40 * 100 + '%'; ticksEl.appendChild(i); }
+let wind = 4; sl.oninput = () => { wind = +sl.value; };
+sl.onchange = () => { const r = Math.round(wind / 5) * 5; if (Math.abs(r - wind) < .4) { wind = r; sl.value = r; } };
+let gustT = -9; function gust() { gustT = W.t; blip(90, .6, .05, 'sawtooth'); W.toast('gust'); }
+
+// ---------- pointer & keys ----------
+let tapAt = null;
+W.renderer.domElement.addEventListener('pointerdown', e => { tapAt = [e.clientX, e.clientY]; });
+W.renderer.domElement.addEventListener('pointerup', e => {
+  if (!tapAt || Math.hypot(e.clientX - tapAt[0], e.clientY - tapAt[1]) > 6) { tapAt = null; return; } tapAt = null;
+  const hv = W.pick(e, veh.map(v => v.mesh)); if (hv) { const v = veh.find(q => q.mesh === hv.object.userData.veh); if (v) { v.stop = !v.stop; blip(v.stop ? 520 : 660, .15, .05, 'square'); } return; }
+  if (W.pick(e, [sock])) { gust(); return; }
+  const hb = W.pick(e, banks); if (hb) spawn(hb.object.userData.bank > 0);
+});
+let throttle = 0, testing = false;
+W.addBtn('car', 'send a car (Space)', () => spawn(false));
+W.addBtn('truck', 'send a truck (T)', () => spawn(true));
+W.addBtn('load test', 'park two trucks at mid-span (5)', () => loadTest());
+W.key('Space', 'send a car', () => spawn(false));
+W.key('t', 'send a truck', () => spawn(true));
+['1', '2', '3', '4'].forEach((k, i) => W.key(k, TYPES[i].name, () => { if (!fail) setType(i); }));
+W.key('5', 'load test: two trucks parked at mid-span', () => loadTest());
+W.key('ArrowRight', 'drive faster', on => { throttle = on ? 1 : 0; }, true);
+W.key('ArrowLeft', 'brake (traffic stops)', on => { throttle = on ? -1 : 0; }, true);
+W.key('ArrowUp', 'everyone go', () => veh.forEach(v => v.stop = false));
+W.key('ArrowDown', 'everyone stop', () => veh.forEach(v => v.stop = true));
+W.key('g', 'gust of wind', gust);
+function loadTest() {
+  if (fail) return; clearVehicles(); W.setParam('truck', 40);
+  for (const x of [-3.2, 3.2]) { const v = { x, s: 0, len: 6, truck: true, P: 40, axles: [-2, 2.1], mesh: makeCar(true), stop: true, test: true }; veh.push(v); }
+  testing = true; testT = 0; W.toast('load test · two 40 kN trucks at mid-span · limit L/800 = 25 mm');
+}
+let testT = 0;
+
+// ---------- state ----------
+let u = new Float64Array(ND), curv = new Float64Array(NN), fail = null, failT = 0, crossed = 0, roundPts = 0, flut = 0, flutPh = 0, bandT = 0, stormT = 0, util = 0, utilWhy = '', H = 0;
+const ROUND = 10;
+const swayD = new Drift(-1, 1, 2, 6), buffD = new Drift(-1, 1, .5, 2);
+let idleT = 0; const idleWind = new Drift(0, 26, 10, 30);
+function analyse() {
+  const t = TYPES[typ], b = new Float64Array(ND);
+  for (const v of veh) { if (v.fall) continue; for (const ax of v.axles) { const x = v.x + ax + L / 2; if (x <= 0 || x >= L) continue; const e = Math.min(NE - 1, Math.floor(x / LE)), s = x / LE - e; b[2 * e] -= v.P / 2 * (1 - s); b[2 * e + 2] -= v.P / 2 * s; } }
+  u = lusolve(t.F, b); curv = curvature(u);
+  // girder moment
+  let Mmax = 0; for (let i = 0; i < NN; i++) { const x = i * LE, Md = typ === 0 ? W0 * x * (L - x) / 2 : 0; Mmax = Math.max(Mmax, Math.abs(EI * curv[i] + Md)); }
+  const parts = [[Mmax / 1000, `girder ${Mmax.toFixed(0)} / 1000 kN·m`]];
+  const R = t.springs.map(([i, k]) => [i, -k * u[2 * i]]);  // upward on deck = load into cable / arch / stay
+  const M0 = R.reduce((a, [i, r]) => { const x = i * LE; return a + r * Math.min(x, L - x) / 2; }, 0);
+  H = 0;
+  if (typ === 1) { H = (M0 + W0 * L * L / 8) / FA; parts.push([H / 200, `arch thrust ${H.toFixed(0)} / 200 kN`]); }
+  if (typ === 2) { H = (M0 + W0 * L * L / 8) / FS; parts.push([H / 240, `cable pull ${H.toFixed(0)} / 240 kN`]); }
+  if (typ === 3) { let worst = 0; for (const [i, r] of R) { const Ls = Math.hypot(xOf(i), PYL), Fs = (r + W0 * 4 * LE * 2 / 2) * Ls / PYL; worst = Math.max(worst, Fs); } parts.push([worst / 150, `worst stay ${worst.toFixed(0)} / 150 kN`]); }
+  parts.sort((a, b) => b[0] - a[0]); util = parts[0][0]; utilWhy = parts.map(p => p[1]).join(', ');
+  return { R, M0, Mmax };
+}
+const deckY = x => { const s = (x + L / 2) / LE; if (s <= 0 || s >= NE) return 0; const e = Math.floor(s), f = s - e; return u[2 * e] * (1 - f) + u[2 * e + 2] * f; };
+// textbook checks on the same element model (computed once)
+const CHK = (() => {
+  const F = TYPES[0].F, Pm = 100, b = new Float64Array(ND); b[NE] = -Pm; const uP = lusolve(F, b);
+  const q = 10, bq = new Float64Array(ND); for (let e = 0; e < NE; e++) { bq[2 * e] -= q * LE / 2; bq[2 * e + 1] -= q * LE * LE / 12; bq[2 * e + 2] -= q * LE / 2; bq[2 * e + 3] += q * LE * LE / 12; }
+  const uq = lusolve(F, bq), us = lusolve(TYPES[2].F, bq);
+  const Rs = TYPES[2].springs.map(([i, k]) => [i, -k * us[2 * i]]), share = Rs.reduce((a, [, r]) => a + r, 0) / (q * L), M0 = Rs.reduce((a, [i, r]) => a + r * Math.min(i * LE, L - i * LE) / 2, 0);
+  return `plain beam, P = ${Pm} kN at mid-span: FE δ = ${(-uP[NE] * 1000).toFixed(4)} mm vs PL³/48EI = ${(Pm * L ** 3 / (48 * EI) * 1000).toFixed(4)} mm
+plain beam, q = ${q} kN/m: FE δ = ${(-uq[NE] * 1000).toFixed(4)} mm vs 5qL⁴/384EI = ${(5 * q * L ** 4 / (384 * EI) * 1000).toFixed(4)} mm
+suspension, q = ${q} kN/m live: hangers take ${(share * 100).toFixed(1)}% (the girder the rest), H = M₀/f = ${(M0 / FS).toFixed(2)} kN vs uniform-hanger estimate share·qL²/8f = ${(share * q * L * L / (8 * FS)).toFixed(2)} kN (pure cable: ${(q * L * L / (8 * FS)).toFixed(2)} kN; hanger forces peak at mid-span, so M₀ sits between the two)
+dead load ${W0} kN/m on the cable: wL²/8f = ${(W0 * L * L / (8 * FS)).toFixed(1)} kN (beam: wL²/8 = ${(W0 * L * L / 8).toFixed(0)} kN·m, δ = ${(5 * W0 * L ** 4 / (384 * EI) * 1000).toFixed(1)} mm pre-cambered out)`;
+})();
+
+// ---------- loop ----------
+setType(0);
+const tv = new THREE.Vector3(); let lastChk = -1;
+W.run(dt => {
+  W.t += dt;
+  if (W.idle) { wind = idleWind.update(dt); sl.value = wind; if ((idleT += dt) > rnd(1.5, 6)) { idleT = 0; const r = Math.random(); if (r < .6) spawn(false); else if (r < .85) spawn(true); else if (r < .9 && !fail) setType(Math.floor(Math.random() * 4)); } }
+  // traffic
+  const sorted = veh.filter(v => !v.fall).sort((a, b) => b.x - a.x);
+  for (let k = 0; k < sorted.length; k++) { const v = sorted[k], ahead = sorted[k - 1];
+    const tgt = v.stop ? 0 : throttle > 0 ? P.vmax * 1.8 : throttle < 0 ? 0 : P.vmax;
+    v.s += Math.max(-6 * dt, Math.min(2 * dt, tgt - v.s));
+    if (ahead) { const gap = (ahead.x - ahead.len / 2) - (v.x + v.len / 2); if (gap < 1.5) v.s = Math.min(v.s, ahead.s, Math.max(0, gap - .5)); }
+    v.x += v.s * dt; }
+  for (const v of veh) if (!v.fall && v.x > L / 2 + 14) { W.scene.remove(v.mesh); v.gone = true; if (!fail) { crossed++; roundPts += v.truck ? 3 : 1; blip(880, .06); if (crossed >= ROUND) { win(roundPts, `${ROUND} across on the ${TYPES[typ].name} bridge`); crossed = 0; roundPts = 0; } } }
+  veh = veh.filter(v => !v.gone);
+  const onB = veh.filter(v => !v.fall && Math.abs(v.x) < L / 2 + v.len / 2);
+  if (onB.length >= 5) found('jam');
+  const A = analyse();
+  // wind & flutter
+  const gusting = W.t - gustT < 2.5, wv = wind + (gusting ? 12 * Math.sin(Math.PI * (W.t - gustT) / 2.5) : 0);
+  if (typ === 2 && wv > 17 && wv < 21 && !fail) { bandT += dt; if (bandT > 4) flut = Math.min(.6, Math.max(flut, .01) * Math.exp(.35 * dt)); } else { bandT = 0; flut *= Math.exp(-.4 * dt); }
+  if (flut > .15) found('flutter');
+  if (flut > .5 && !fail) { fail = 'flutter'; failT = 0; found('tacoma'); W.toast('torsional flutter — the deck tore'); }
+  if (wv >= 35 && !fail) { stormT += dt; if (stormT > 5) found('storm'); } else stormT = 0;
+  if (util > 1 && !fail) { fail = 'overload'; failT = 0; found('collapse'); W.toast(`over the limit: ${utilWhy.split(',')[0]}`); blip(70, .8, .12, 'sawtooth'); }
+  flutPh += dt * 2 * Math.PI * .2;
+  // load test
+  if (testing) { testT += dt; if (testT > 2) { testing = false; const dm = -deckY(0) * 1000, ok = dm <= L / 800 * 1000 && util <= 1; W.toast(`load test: ${dm.toFixed(1)} mm vs 25 mm, utilisation ${(util * 100).toFixed(0)}% → ${ok ? 'pass' : 'fail'}`); if (ok) found('loadtest'); veh.forEach(v => { if (v.test) v.stop = false; }); } }
+  // failure animation and rebuild
+  if (fail) { failT += dt; if (failT > 5) { fail = null; flut = 0; clearVehicles(); crossed = 0; roundPts = 0; W.toast('rebuilt'); } }
+  // draw deck
+  const sway = swayD.update(dt) * (typ === 2 ? .0012 : typ === 3 ? .0006 : .0002) * wv * wv, buff = buffD.update(dt) * (typ === 2 ? .002 : .0007) * wv;
+  for (let e = 0; e < NE; e++) { const m = deck[e], x = xOf(e) + LE / 2, s = Math.sin(Math.PI * (e + .5) / NE), wy = (u[2 * e] + u[2 * e + 2]) / 2 * P.amp, slope = (u[2 * e + 2] - u[2 * e]) / LE * P.amp;
+    let y = DY - (typ === 0 ? .6 : .2) + wy + buff * s, rx = flut * Math.sin(2 * Math.PI * (e + .5) / NE) * Math.sin(flutPh), dz = sway * s;
+    if (fail) { const ft = Math.max(0, failT - .3 - (fail === 'flutter' ? Math.abs(x) * .03 : .05 * Math.abs(e - NE / 2) / NE)); y -= 4.9 * ft * ft; rx += ft * (e % 2 ? 1.2 : -.9); if (y < .3) y = .3; }
+    m.position.set(x, y, dz); m.rotation.set(rx, 0, Math.atan(slope)); m.material.color.setHSL(.33 - .33 * Math.min(1, util), util > .8 ? .6 : .05, .5); }
+  // structure lines
+  if (typ === 1 && dyn.cols) dyn.cols.forEach(c => { const yt = DY - .4 + u[2 * c.userData.i] * P.amp; c.position.set(xOf(c.userData.i), (c.userData.y0 + yt) / 2, c.userData.z); c.scale.y = Math.max(.01, yt - c.userData.y0); c.visible = !fail; });
+  if (typ === 2 && dyn.cab) { const cy = x => DY + 7 - FS * (1 - (2 * x / L) ** 2) - (fail ? 0 : 0);
+    dyn.cab.forEach(l => { const pa = l.geometry.attributes.position; for (let i = 0; i <= 60; i++) { const x = -L / 2 + L * i / 60; pa.setXYZ(i, x, cy(x) + deckY(x) * P.amp * .3, l.userData.z); } pa.needsUpdate = true; });
+    const ha = dyn.hang.geometry.attributes.position; let j = 0; for (let i = 1; i < NN - 1; i++) { const x = xOf(i), yd = deck[Math.min(NE - 1, i)].position.y + .2; for (const z of [-1.6, 1.6]) { ha.setXYZ(j++, x, cy(x) + u[2 * i] * P.amp * .3, z); ha.setXYZ(j++, x, fail ? cy(x) - 1 : yd, z); } } ha.needsUpdate = true; }
+  if (typ === 3 && dyn.stay) { const sa = dyn.stay.geometry.attributes.position; let j = 0; TYPES[3].springs.forEach(([i], k) => { for (const z of [-1.7, 1.7]) { sa.setXYZ(j++, 0, DY + PYL - .4 * (k % 4), z); const ft = fail ? Math.max(0, failT - .3) : 0; sa.setXYZ(j++, xOf(i), fail ? DY + PYL - 2 : DY + u[2 * i] * P.amp - 4.9 * ft * ft, z); } }); sa.needsUpdate = true; }
+  // vehicles
+  for (const v of veh) { if (!v.fall && fail && Math.abs(v.x) < L / 2 + 1) { v.fall = true; v.vy = 0; }
+    if (v.fall) { v.vy -= 9.81 * dt; v.mesh.position.y = Math.max(.1, v.mesh.position.y + v.vy * dt); v.mesh.rotation.z += dt * .6; continue; }
+    const onDeck = Math.abs(v.x) < L / 2, y = onDeck ? deck[Math.max(0, Math.min(NE - 1, Math.floor((v.x + L / 2) / LE)))].position.y + .2 * (typ === 0 ? 3 : 1) : DY + .06;
+    v.mesh.position.set(v.x, y, onDeck ? deck[Math.max(0, Math.min(NE - 1, Math.floor((v.x + L / 2) / LE)))].position.z + .7 : .7); v.mesh.rotation.z = onDeck ? deck[Math.max(0, Math.min(NE - 1, Math.floor((v.x + L / 2) / LE)))].rotation.z : 0; }
+  sock.userData.cone.rotation.y = Math.sin(W.t * 3) * .05 * (1 + wv / 10); sock.userData.cone.scale.set(1, .4 + Math.min(.6, wv / 25), .4 + Math.min(.6, wv / 25));
+  // ui
+  const mi = document.getElementById('mi'); mi.style.width = Math.min(100, util * 100) + '%'; mi.style.background = util > .9 ? '#ff6a4a' : util > .7 ? '#f5e08a' : '#a8f0b0';
+  goal(`get ${ROUND} vehicles across the ${TYPES[typ].name} bridge: ${crossed}/${ROUND} (${roundPts} pts)<br>load ${(util * 100).toFixed(0)}% of the limit${fail ? ' · ' + fail : ''}`);
+  sv.textContent = `wind ${wv.toFixed(1)} m/s · ${onB.length} on the bridge · mid-span ${(-deckY(0) * 1000).toFixed(1)} mm`;
+  W.record({ t: W.t, dmid: -deckY(0) * 1000, util: util * 100 });
+  if (W.t - lastChk > .3) { lastChk = W.t;
+    const live = onB.reduce((a, v) => a + v.P, 0);
+    let c = `${TYPES[typ].name}: ${onB.length} vehicles, ${live.toFixed(0)} kN on the span, wind ${wv.toFixed(1)} m/s${flut > .01 ? `, flutter amplitude ${(flut * 57.3).toFixed(1)}°` : ''}
+live mid-span deflection ${(-deckY(0) * 1000).toFixed(2)} mm (L/800 = ${(L / 800 * 1000).toFixed(0)} mm → ${-deckY(0) <= L / 800 ? 'ok' : 'exceeded'})
+inspection: ${utilWhy} → utilisation ${(util * 100).toFixed(0)}%, safety factor ${util > 0 ? (1 / util).toFixed(2) : '∞'} → ${util <= 1 / 1.5 ? 'pass' : util <= 1 ? 'marginal' : 'fail'}\n`;
+    if (typ === 2 || typ === 1) c += `H = (M₀ live ${A.M0.toFixed(1)} + wL²/8 ${(W0 * L * L / 8).toFixed(0)}) / ${typ === 2 ? FS : FA} m = ${H.toFixed(1)} kN; springs carry ${A.R.reduce((a, [, r]) => a + r, 0).toFixed(1)} of ${live.toFixed(1)} kN\n`;
+    const fs = onB.length === 1 && typ === 0 && Math.abs(onB[0].x) < .05 ? `\none vehicle at mid-span on the plain beam: PL³/48EI = ${(onB[0].P * L ** 3 / (48 * EI) * 1000).toFixed(2)} mm (axles spread → slightly less)` : '';
+    W.check(c + CHK + fs);
+  }
+});
+</script></body></html>

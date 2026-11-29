@@ -91,6 +91,22 @@ const snd = W.addBtn('♪', 'hear the string', () => {
 });
 snd.style.opacity = .6;
 
+// ---------- keyboard ----------
+let kWas = null, kTimer = 0;
+W.key('Space', 'shake the left end by hand (hold = up, release = down; tap in rhythm)', on => {
+  clearTimeout(kTimer);
+  if (hand === null) { kWas = driveOn; driveOn = false; db.style.opacity = .5; hand = Y0 + y[0]; }
+  hand = Y0 + (on ? .15 : -.15);
+  if (!on) kTimer = setTimeout(() => { hand = null; endY = y[0]; if (kWas) { driveOn = true; db.style.opacity = 1; } }, 1500);
+}, true);
+W.key('p', 'pluck the string at L/5', () => { driveOn = false; db.style.opacity = .5; const j = N / 5, a = .3; for (let i = 0; i <= N; i++) y[i] = yo[i] = i <= j ? a * i / j : a * (N - i) / (N - j); });
+for (let k = 2; k <= 8; k++) W.key(String(k), `finger at L/${k}`, () => setFinger(Math.round(N / k)));
+W.key('ArrowLeft', 'move the finger left', () => setFinger(Math.max(2, (finger > 0 ? finger : N / 2) - 5)));
+W.key('ArrowRight', 'move the finger right', () => setFinger(Math.min(N - 2, (finger > 0 ? finger : N / 2) + 5)));
+W.key('l', 'lift the finger', () => setFinger(-1));
+W.key('d', 'drive on/off', () => db.onclick());
+W.key('s', 'sound on/off', () => snd.onclick());
+
 const fd = new Drift(.2, 2.2, 10, 25);
 const m4 = new THREE.Matrix4();
 let hs = 0, lastHand = Y0, fHand = NaN, handCross = [], idleT = 0;
